@@ -124,6 +124,7 @@ impl OxygenPortWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::prelude::v1::*;
 
     fn bar0(kind: PciResourceKind, start: u64, length: u32) -> PciResourceDescriptor {
         PciResourceDescriptor {
