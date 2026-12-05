@@ -57,8 +57,11 @@ NTSTATUS DgxStartDevice(
     KeInitializeSpinLock(&context->RegisterLock);
     context->RunningChannels = 0;
     context->InterruptMask = 0;
-    context->StreamActive = 0;
-    context->ActiveStream = nullptr;
+    KeInitializeMutex(&context->StreamStateMutex, 0);
+    context->RenderStreamActive = 0;
+    context->CaptureStreamActive = 0;
+    context->ActiveRenderStream = nullptr;
+    context->ActiveCaptureStream = nullptr;
 
     // Register the WaveRT render filter and initialize the miniport resources.
     status = DgxInstallWaveFilter(DeviceObject, Irp, ResourceList, context);
