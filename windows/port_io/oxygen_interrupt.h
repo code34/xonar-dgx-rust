@@ -42,6 +42,7 @@ typedef struct _DGX_INTERRUPT_STATE {
     USHORT RunningChannels;
     volatile LONG PendingStatus;
     volatile LONG PendingElapsedChannels;
+    volatile LONG DeferredDpcActive;
     KDPC DeferredDpc;
     DGX_INTERRUPT_DEFERRED_CALLBACK DeferredCallback;
     PVOID DeferredContext;
