@@ -190,7 +190,7 @@ pub const DGX_POWER_ON_PLAN: DgxPowerOnPlan = DgxPowerOnPlan {
     gpio_direction: gpio::OUTPUT_ENABLE | gpio::HP_REAR | gpio::INPUT_ROUTE,
     gpio_data_after_anti_pop: gpio::OUTPUT_ENABLE | gpio::INPUT_ROUTE,
     anti_pop_delay_ms: 2_500,
-}
+};
 
 /// Oxygen DMA engine variants. The multichannel engine has a wider counter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
