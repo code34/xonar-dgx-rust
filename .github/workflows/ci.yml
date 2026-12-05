@@ -25,6 +25,11 @@ jobs:
     runs-on: windows-2025-vs2026
     steps:
       - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Build Rust no_std kernel core
+        run: cargo build -p dgx-kernel-ffi --target x86_64-pc-windows-msvc --release
       - name: Add MSBuild to PATH
         uses: microsoft/setup-msbuild@v2
       - name: Build PortCls probe with WDK
