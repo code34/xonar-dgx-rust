@@ -142,11 +142,14 @@ impl<I: RegisterIo> OxygenController<I> {
         Err(SpiError::Timeout)
     }
 
-    pub fn read_cs4245_register(&mut self, address: u8) -> Result<u8, SpiError> {
+    pub fn read_cs4245_register(
+        &mut self,
+        register: Cs4245Register,
+    ) -> Result<u8, SpiError> {
         let control = CS4245_SPI_CONTROL_READ;
         self.write_spi(
             control,
-            (u32::from(CS4245_SPI_ADDRESS_WRITE) << 8) | u32::from(address),
+            (u32::from(CS4245_SPI_ADDRESS_WRITE) << 8) | u32::from(register as u8),
         )?;
         self.write_spi(
             control,
@@ -415,7 +418,7 @@ mod tests {
             ..MockIo::default()
         };
         let mut controller = OxygenController::new(io);
-        assert_eq!(controller.read_cs4245_register(0x03), Ok(0x5A));
+        assert_eq!(controller.read_cs4245_register(Cs4245Register::DacControl1), Ok(0x5A));
         let io = controller.into_inner();
         assert_eq!(
             io.writes,
