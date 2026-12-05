@@ -27,6 +27,7 @@ pub mod reg {
     pub const DMA_RESET: u8 = 0x42;
     pub const PLAY_CHANNELS: u8 = 0x43;
     pub const INTERRUPT_MASK: u8 = 0x44;
+    pub const INTERRUPT_STATUS: u8 = 0x46;
     pub const FUNCTION: u8 = 0x50;
     pub const SPI_CONTROL: u8 = 0x98;
     pub const SPI_DATA1: u8 = 0x99;
