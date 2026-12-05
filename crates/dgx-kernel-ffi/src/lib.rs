@@ -7,7 +7,104 @@ extern crate std;
 #[cfg(not(test))]
 use core::panic::PanicInfo;
 use dgx_hw::interrupt::OxygenInterruptPlan;
-use dgx_hw::oxygen::{DmaEngine, DmaTransferConfig};
+use core::ffi::c_void;
+use dgx_hw::oxygen::{
+    configure_dac_clock, Cs4245Register, DmaEngine, DmaTransferConfig, OxygenController, RegisterIo,
+};
+
+type DgxRead8 = extern "system" fn(*mut c_void, u8) -> u8;
+type DgxRead32 = extern "system" fn(*mut c_void, u8) -> u32;
+type DgxWrite8 = extern "system" fn(*mut c_void, u8, u8);
+type DgxWrite16 = extern "system" fn(*mut c_void, u8, u16);
+type DgxWrite32 = extern "system" fn(*mut c_void, u8, u32);
+type DgxDelay = extern "system" fn(*mut c_void, u32);
+
+#[repr(C)]
+pub struct DgxRegisterIoCallbacks {
+    pub context: *mut c_void,
+    pub read8: DgxRead8,
+    pub read32: DgxRead32,
+    pub write8: DgxWrite8,
+    pub write16: DgxWrite16,
+    pub write32: DgxWrite32,
+    pub delay_us: DgxDelay,
+    pub delay_ms: DgxDelay,
+}
+
+struct CallbackRegisterIo {
+    callbacks: DgxRegisterIoCallbacks,
+}
+
+impl RegisterIo for CallbackRegisterIo {
+    fn read8(&mut self, register: u8) -> u8 {
+        (self.callbacks.read8)(self.callbacks.context, register)
+    }
+
+    fn read32(&mut self, register: u8) -> u32 {
+        (self.callbacks.read32)(self.callbacks.context, register)
+    }
+
+    fn write8(&mut self, register: u8, value: u8) {
+        (self.callbacks.write8)(self.callbacks.context, register, value);
+    }
+
+    fn write16(&mut self, register: u8, value: u16) {
+        (self.callbacks.write16)(self.callbacks.context, register, value);
+    }
+
+    fn write32(&mut self, register: u8, value: u32) {
+        (self.callbacks.write32)(self.callbacks.context, register, value);
+    }
+
+    fn delay_us(&mut self, microseconds: u32) {
+        (self.callbacks.delay_us)(self.callbacks.context, microseconds);
+    }
+
+    fn delay_ms(&mut self, milliseconds: u32) {
+        (self.callbacks.delay_ms)(self.callbacks.context, milliseconds);
+    }
+}
+
+/// Initialize the DGX CS4245 codec and its anti-pop GPIO sequence.
+/// The caller must provide WDK callbacks and invoke this at PASSIVE_LEVEL.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "system" fn dgx_oxygen_initialize(
+    callbacks: DgxRegisterIoCallbacks,
+) -> u32 {
+    let mut controller = OxygenController::new(CallbackRegisterIo { callbacks });
+    if controller.initialize_dgx().is_ok() { 1 } else { 0 }
+}
+
+/// Apply the CS4245 DAC speed-family and MCLK settings for a supported rate.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "system" fn dgx_oxygen_configure_dac_rate(
+    callbacks: DgxRegisterIoCallbacks,
+    rate_hz: u32,
+) -> u32 {
+    let mut controller = OxygenController::new(CallbackRegisterIo { callbacks });
+    let Ok(dac_control) = controller.read_cs4245_register(Cs4245Register::DacControl1) else {
+        return 0;
+    };
+    let Ok(mclk) = controller.read_cs4245_register(Cs4245Register::MclkFrequency) else {
+        return 0;
+    };
+    let Some((next_dac_control, next_mclk)) = configure_dac_clock(dac_control, mclk, rate_hz)
+    else {
+        return 0;
+    };
+    if controller
+        .write_cs4245_register(Cs4245Register::DacControl1, next_dac_control)
+        .is_err()
+        || controller
+            .write_cs4245_register(Cs4245Register::MclkFrequency, next_mclk)
+            .is_err()
+    {
+        return 0;
+    }
+    1
+}
 
 /// Packed result bits returned to the WDK ISR:
 /// - bit 63: claimed
