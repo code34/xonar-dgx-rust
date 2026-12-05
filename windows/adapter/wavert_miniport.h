@@ -8,6 +8,10 @@ public:
     DgxWaveMiniport() noexcept;
     ~DgxWaveMiniport();
 
+    static void* operator new(size_t Size, POOL_FLAGS PoolFlags, ULONG Tag) noexcept;
+    static void operator delete(void* Memory) noexcept;
+    static void operator delete(void* Memory, POOL_FLAGS PoolFlags, ULONG Tag) noexcept;
+
     STDMETHODIMP QueryInterface(REFIID InterfaceId, PVOID* Object) override;
     STDMETHODIMP_(ULONG) AddRef() override;
     STDMETHODIMP_(ULONG) Release() override;
