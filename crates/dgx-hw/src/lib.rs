@@ -1,5 +1,7 @@
-//! Hardware identity and verified, side-effect-free hardware protocol models.\npub mod oxygen;\n
+//! Hardware identity and verified, side-effect-free hardware protocol models.
 #![forbid(unsafe_code)]
+
+pub mod oxygen;
 
 pub use dgx_protocol::{
     ASUS_SUBSYSTEM_ID, DEVICE_REVISION, PCI_DEVICE_ID, PCI_VENDOR_ID,
