@@ -1,0 +1,90 @@
+#include <ntddk.h>
+#include <portcls.h>
+
+#include "../port_io/oxygen_port_io.h"
+
+namespace {
+
+constexpr ULONG kMaximumMiniports = 3; // render, capture, topology
+
+struct DGX_DEVICE_CONTEXT {
+    PUCHAR PortBase;
+    ULONG PortLength;
+    CM_PARTIAL_RESOURCE_DESCRIPTOR Interrupt;
+    BOOLEAN ResourcesValidated;
+};
+
+DGX_DEVICE_CONTEXT* GetDeviceContext(PDEVICE_OBJECT DeviceObject)
+{
+    auto* extension = static_cast<PUCHAR>(DeviceObject->DeviceExtension);
+    return reinterpret_cast<DGX_DEVICE_CONTEXT*>(
+        extension + PORT_CLASS_DEVICE_EXTENSION_SIZE);
+}
+
+NTSTATUS DgxStartDevice(
+    PDEVICE_OBJECT DeviceObject,
+    PIRP Irp,
+    PRESOURCELIST ResourceList)
+{
+    UNREFERENCED_PARAMETER(Irp);
+
+    if (DeviceObject == nullptr || ResourceList == nullptr) {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    PUCHAR portBase = nullptr;
+    ULONG portLength = 0;
+    NTSTATUS status = DgxFindBar0Port(ResourceList, &portBase, &portLength);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+
+    // The DGX has one controller interrupt source. Do not guess if PnP
+    // presents no interrupt resource or an unexpected multi-vector layout.
+    if (DgxGetInterruptCount(ResourceList) != 1) {
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    }
+
+    CM_PARTIAL_RESOURCE_DESCRIPTOR interruptDescriptor = {};
+    status = DgxGetTranslatedInterrupt(ResourceList, 0, &interruptDescriptor);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+
+    if (interruptDescriptor.Type != CmResourceTypeInterrupt) {
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    }
+
+    auto* context = GetDeviceContext(DeviceObject);
+    RtlZeroMemory(context, sizeof(*context));
+    context->PortBase = portBase;
+    context->PortLength = portLength;
+    context->Interrupt = interruptDescriptor;
+    context->ResourcesValidated = TRUE;
+
+    // Deliberately do not touch hardware registers or connect an ISR yet.
+    // The next layer must own interrupt synchronization and device startup.
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS DgxAddDevice(
+    PDRIVER_OBJECT DriverObject,
+    PDEVICE_OBJECT PhysicalDeviceObject)
+{
+    return PcAddAdapterDevice(
+        DriverObject,
+        PhysicalDeviceObject,
+        DgxStartDevice,
+        kMaximumMiniports,
+        PORT_CLASS_DEVICE_EXTENSION_SIZE + sizeof(DGX_DEVICE_CONTEXT));
+}
+
+} // namespace
+
+extern "C"
+NTSTATUS DriverEntry(
+    PDRIVER_OBJECT DriverObject,
+    PUNICODE_STRING RegistryPath)
+{
+    return PcInitializeAdapterDriver(DriverObject, RegistryPath, DgxAddDevice);
+}
