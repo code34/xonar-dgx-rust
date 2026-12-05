@@ -6,9 +6,8 @@
 namespace {
 constexpr ULONG kPoolTag = 'wGxD';
 
-// The DGX playback endpoint is initially limited to the two-channel formats
-// documented by ASUS. Rates are listed separately to avoid advertising
-// unsupported intermediate rates through a broad min/max range.
+// Advertise the DGX's documented 2-channel headphone and 6-channel speaker
+// modes. Rates are listed separately to avoid unsupported intermediate rates.
 UCHAR NTAPI DgxRustRead8(PVOID Context, UCHAR Register)
 {
     auto* adapter = static_cast<PDGX_ADAPTER_CONTEXT>(Context);
@@ -645,7 +644,7 @@ STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::GetDeviceDescription(
     DeviceDescription->InterfaceType = PCIBus;
     DeviceDescription->DmaWidth = Width32Bits;
     DeviceDescription->DmaSpeed = Compatible;
-    DeviceDescription->MaximumLength = 256 * 1024;
+    DeviceDescription->MaximumLength = 64 * 1024 * 1024;
     return STATUS_SUCCESS;
 }
 
