@@ -65,12 +65,7 @@ pub extern "system" fn dgx_oxygen_dma_plan(
         _ => return 0,
     };
 
-    let Ok(config) = DmaTransferConfig::new(
-        engine,
-        dma_address,
-        buffer_bytes,
-        period_bytes,
-    ) else {
+    let Ok(config) = DmaTransferConfig::new(engine, dma_address, buffer_bytes, period_bytes) else {
         return 0;
     };
 
