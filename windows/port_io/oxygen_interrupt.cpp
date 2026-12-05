@@ -1,5 +1,35 @@
 #include "oxygen_interrupt.h"
 
+static VOID NTAPI DgxOxygenDeferredProcedure(
+    PKDPC Dpc,
+    PVOID DeferredContext,
+    PVOID SystemArgument1,
+    PVOID SystemArgument2
+)
+{
+    UNREFERENCED_PARAMETER(Dpc);
+    UNREFERENCED_PARAMETER(SystemArgument1);
+    UNREFERENCED_PARAMETER(SystemArgument2);
+
+    auto* state = static_cast<PDGX_INTERRUPT_STATE>(DeferredContext);
+    if (state == nullptr) {
+        return;
+    }
+
+    const ULONG pendingStatus = static_cast<ULONG>(
+        InterlockedExchange(&state->PendingStatus, 0));
+    const ULONG elapsedChannels = static_cast<ULONG>(
+        InterlockedExchange(&state->PendingElapsedChannels, 0));
+
+    if (state->DeferredCallback != nullptr &&
+        (pendingStatus != 0 || elapsedChannels != 0)) {
+        state->DeferredCallback(
+            state->DeferredContext,
+            pendingStatus,
+            elapsedChannels);
+    }
+}
+
 static NTSTATUS NTAPI DgxOxygenInterruptServiceRoutine(
     PINTERRUPTSYNC InterruptSync,
     PVOID DynamicContext
@@ -96,6 +126,11 @@ static NTSTATUS NTAPI DgxOxygenInterruptServiceRoutine(
         }
     }
 
+    // Defer stream/event notification and any work that cannot run at DIRQL.
+    if (elapsed != 0 || deferred != 0) {
+        (void)KeInsertQueueDpc(&state->DeferredDpc, nullptr, nullptr);
+    }
+
     // A non-zero controller status is claimed, including unknown status bits.
     return STATUS_SUCCESS;
 }
@@ -108,7 +143,8 @@ NTSTATUS DgxConnectInterruptSync(
 )
 {
     if (ResourceList == nullptr || State == nullptr ||
-        State->PortBase == nullptr || InterruptSync == nullptr) {
+        State->PortBase == nullptr || State->DeferredCallback == nullptr ||
+        InterruptSync == nullptr) {
         return STATUS_INVALID_PARAMETER;
     }
 
@@ -126,6 +162,10 @@ NTSTATUS DgxConnectInterruptSync(
     State->RunningChannels = 0;
     InterlockedExchange(&State->PendingStatus, 0);
     InterlockedExchange(&State->PendingElapsedChannels, 0);
+    KeInitializeDpc(
+        &State->DeferredDpc,
+        DgxOxygenDeferredProcedure,
+        State);
     if (!DgxPortWrite16(
             State->PortBase,
             State->PortLength,
@@ -166,8 +206,13 @@ NTSTATUS DgxConnectInterruptSync(
     return STATUS_SUCCESS;
 }
 
-VOID DgxDisconnectInterruptSync(PINTERRUPTSYNC* InterruptSync)
+VOID DgxDisconnectInterruptSync(
+    PINTERRUPTSYNC* InterruptSync,
+    PDGX_INTERRUPT_STATE State
+)
 {
+    PAGED_CODE();
+
     if (InterruptSync == nullptr || *InterruptSync == nullptr) {
         return;
     }
@@ -175,4 +220,13 @@ VOID DgxDisconnectInterruptSync(PINTERRUPTSYNC* InterruptSync)
     (*InterruptSync)->Disconnect();
     (*InterruptSync)->Release();
     *InterruptSync = nullptr;
+
+    if (State != nullptr) {
+        (void)KeRemoveQueueDpc(&State->DeferredDpc);
+        // This is a teardown-only global barrier. It guarantees that no DPC
+        // can still dereference State when the owning miniport frees it.
+        KeFlushQueuedDpcs();
+        State->DeferredCallback = nullptr;
+        State->DeferredContext = nullptr;
+    }
 }
