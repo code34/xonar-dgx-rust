@@ -28,4 +28,4 @@ jobs:
       - name: Add MSBuild to PATH
         uses: microsoft/setup-msbuild@v2
       - name: Build PortCls probe with WDK
-        run: msbuild windows/adapter/adapter.vcxproj -restore -p:Configuration=Release -p:Platform=x64 -verbosity:minimal
+        run: msbuild windows/adapter/adapter.vcxproj -restore -p:Configuration=Release -p:Platform=x64 -p:SignMode=Off -verbosity:minimal
