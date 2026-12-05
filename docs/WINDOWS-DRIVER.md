@@ -56,7 +56,7 @@ References and implementation checks are in [PCI-RESOURCES.md](PCI-RESOURCES.md)
 
 The selected architecture is the PortCls adapter model, so resource discovery belongs in the adapter's StartDevice routine, which receives the PortCls IResourceList. The list exposes translated and untranslated resources. The adapter can retain BAR0 itself and partition other resources into child lists for the WaveRT and topology miniports using PcNewResourceSublist/AddEntryFromParent.
 
-The new windows/port_io helper is a narrow WDK C++ boundary: it validates the first PCI address resource as the expected BAR0 port window and provides width-specific port access functions. The helper is deliberately separate from the Rust protocol/DMA logic. It is not yet a complete adapter driver and has not been compiled against WDK headers.
+The new windows/port_io helper is a narrow WDK C++ boundary: it scans translated resources and accepts exactly one I/O-port descriptor of at least 0x100 bytes, rejecting ambiguity and memory resources as BAR0 candidates. This does not independently prove the descriptor's BAR index; the target PC's WMI inventory reports a single 0x100-byte port range, but the actual translated descriptor still needs to be logged on the target. The helper provides width-specific port access functions and remains separate from the Rust protocol/DMA logic. The adapter and helper now compile with the WDK in x64 CI; runtime resource identity and hardware access remain unverified.
 
 
 ## Minimal PortCls adapter probe (not an audio driver yet)
