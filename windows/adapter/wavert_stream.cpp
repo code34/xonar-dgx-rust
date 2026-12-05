@@ -77,11 +77,17 @@ DgxWaveRtStream::~DgxWaveRtStream()
     if (m_Context != nullptr) {
         KIRQL oldIrql;
         KeAcquireSpinLock(&m_Context->RegisterLock, &oldIrql);
-        if (m_Context->ActiveStream == this) {
-            m_Context->ActiveStream = nullptr;
+        if (m_Capture) {
+            if (m_Context->ActiveCaptureStream == this) {
+                m_Context->ActiveCaptureStream = nullptr;
+            }
+        } else if (m_Context->ActiveRenderStream == this) {
+            m_Context->ActiveRenderStream = nullptr;
         }
         KeReleaseSpinLock(&m_Context->RegisterLock, oldIrql);
-        InterlockedExchange(&m_Context->StreamActive, 0);
+        InterlockedExchange(
+            m_Capture ? &m_Context->CaptureStreamActive : &m_Context->RenderStreamActive,
+            0);
     }
 
     while (!IsListEmpty(&m_NotificationEvents)) {
@@ -512,14 +518,18 @@ VOID DgxWaveRtStream::StopDma()
         return;
     }
 
-    UCHAR running = 0;
+    (void)KeWaitForSingleObject(
+        &m_Context->StreamStateMutex, Executive, KernelMode, FALSE, nullptr);
+
     const UCHAR dmaMask = m_Capture ? kDmaCaptureAMask : kDmaMultichannelMask;
-    if (DgxPortRead8(m_Context->PortBase, m_Context->PortLength,
-                     kDmaStatusRegister, &running)) {
-        (void)DgxPortWrite8(m_Context->PortBase, m_Context->PortLength,
-                            kDmaStatusRegister,
-                            static_cast<UCHAR>(running & ~dmaMask));
-    }
+    const ULONG nextRunning = m_Context->RunningChannels & ~dmaMask;
+    const USHORT nextInterruptMask = static_cast<USHORT>(
+        m_Context->InterruptMask & ~dmaMask);
+
+    // Stop only this stream; the other DMA engine may remain active.
+    (void)DgxPortWrite8(
+        m_Context->PortBase, m_Context->PortLength,
+        kDmaStatusRegister, static_cast<UCHAR>(nextRunning));
 
     UCHAR paused = 0;
     if (DgxPortRead8(m_Context->PortBase, m_Context->PortLength,
@@ -529,13 +539,15 @@ VOID DgxWaveRtStream::StopDma()
                             static_cast<UCHAR>(paused & ~dmaMask));
     }
 
-    m_Context->RunningChannels &= ~dmaMask;
     if (m_Context->InterruptSync != nullptr) {
         (void)DgxUpdateInterruptState(
-            m_Context->InterruptSync, &m_Context->InterruptState, 0,
-            static_cast<USHORT>(m_Context->RunningChannels));
+            m_Context->InterruptSync,
+            &m_Context->InterruptState,
+            nextInterruptMask,
+            static_cast<USHORT>(nextRunning));
     }
-    m_Context->InterruptMask = 0;
+    m_Context->RunningChannels = nextRunning;
+    m_Context->InterruptMask = nextInterruptMask;
 
     UCHAR flush = 0;
     if (DgxPortRead8(m_Context->PortBase, m_Context->PortLength,
@@ -545,6 +557,8 @@ VOID DgxWaveRtStream::StopDma()
         (void)DgxPortWrite8(m_Context->PortBase, m_Context->PortLength,
                             kDmaFlushRegister, static_cast<UCHAR>(flush & ~dmaMask));
     }
+
+    KeReleaseMutex(&m_Context->StreamStateMutex, FALSE);
 }
 
 STDMETHODIMP_(NTSTATUS) DgxWaveRtStream::SetState(KSSTATE State)
@@ -557,72 +571,90 @@ STDMETHODIMP_(NTSTATUS) DgxWaveRtStream::SetState(KSSTATE State)
         return STATUS_SUCCESS;
     }
 
+    const USHORT dmaMask = m_Capture ? kDmaCaptureAMask : kDmaMultichannelMask;
+
     if (State == KSSTATE_RUN) {
         if (m_DmaBuffer.Mdl == nullptr) {
             return STATUS_DEVICE_NOT_READY;
         }
 
-        const USHORT dmaMask = m_Capture ? kDmaCaptureAMask : kDmaMultichannelMask;
-        const USHORT interruptMask = m_NotificationCount != 0 ? dmaMask : 0;
-        const USHORT runningMask = dmaMask;
+        (void)KeWaitForSingleObject(
+            &m_Context->StreamStateMutex, Executive, KernelMode, FALSE, nullptr);
+
+        const ULONG nextRunning = m_Context->RunningChannels | dmaMask;
+        const USHORT nextInterruptMask = static_cast<USHORT>(
+            m_Context->InterruptMask |
+            (m_NotificationCount != 0 ? dmaMask : 0));
         NTSTATUS status = DgxUpdateInterruptState(
-            m_Context->InterruptSync, &m_Context->InterruptState,
-            interruptMask, runningMask);
+            m_Context->InterruptSync,
+            &m_Context->InterruptState,
+            nextInterruptMask,
+            static_cast<USHORT>(nextRunning));
         if (!NT_SUCCESS(status)) {
+            KeReleaseMutex(&m_Context->StreamStateMutex, FALSE);
             return status;
         }
 
         UCHAR paused = 0;
-        (void)DgxPortRead8(m_Context->PortBase, m_Context->PortLength,
-                           kDmaPauseRegister, &paused);
-        if (!DgxPortWrite8(m_Context->PortBase, m_Context->PortLength,
+        if (!DgxPortRead8(m_Context->PortBase, m_Context->PortLength,
+                          kDmaPauseRegister, &paused) ||
+            !DgxPortWrite8(m_Context->PortBase, m_Context->PortLength,
                            kDmaPauseRegister,
-                           static_cast<UCHAR>(paused & ~dmaMask))) {
-            return STATUS_DEVICE_CONFIGURATION_ERROR;
-        }
-
-        UCHAR running = 0;
-        (void)DgxPortRead8(m_Context->PortBase, m_Context->PortLength,
-                           kDmaStatusRegister, &running);
-        if (!DgxPortWrite8(m_Context->PortBase, m_Context->PortLength,
+                           static_cast<UCHAR>(paused & ~dmaMask)) ||
+            !DgxPortWrite8(m_Context->PortBase, m_Context->PortLength,
                            kDmaStatusRegister,
-                           static_cast<UCHAR>(running | dmaMask))) {
+                           static_cast<UCHAR>(nextRunning))) {
+            // Keep the controller and interrupt policy quiescent on a failed
+            // start rather than leaving a half-enabled stream behind.
+            (void)DgxUpdateInterruptState(
+                m_Context->InterruptSync,
+                &m_Context->InterruptState,
+                m_Context->InterruptMask,
+                static_cast<USHORT>(m_Context->RunningChannels));
+            KeReleaseMutex(&m_Context->StreamStateMutex, FALSE);
             return STATUS_DEVICE_CONFIGURATION_ERROR;
         }
 
-        m_Context->RunningChannels = dmaMask;
-        m_Context->InterruptMask = interruptMask;
+        m_Context->RunningChannels = nextRunning;
+        m_Context->InterruptMask = nextInterruptMask;
+        KeReleaseMutex(&m_Context->StreamStateMutex, FALSE);
         m_State = KSSTATE_RUN;
         return STATUS_SUCCESS;
     }
 
     if (State == KSSTATE_PAUSE && m_State == KSSTATE_RUN) {
+        (void)KeWaitForSingleObject(
+            &m_Context->StreamStateMutex, Executive, KernelMode, FALSE, nullptr);
+
         UCHAR paused = 0;
-        (void)DgxPortRead8(m_Context->PortBase, m_Context->PortLength,
-                           kDmaPauseRegister, &paused);
-        if (!DgxPortWrite8(m_Context->PortBase, m_Context->PortLength,
+        if (!DgxPortRead8(m_Context->PortBase, m_Context->PortLength,
+                          kDmaPauseRegister, &paused) ||
+            !DgxPortWrite8(m_Context->PortBase, m_Context->PortLength,
                            kDmaPauseRegister,
-                           static_cast<UCHAR>(paused | (m_Capture ? kDmaCaptureAMask : kDmaMultichannelMask)))) {
+                           static_cast<UCHAR>(paused | dmaMask))) {
+            KeReleaseMutex(&m_Context->StreamStateMutex, FALSE);
             return STATUS_DEVICE_CONFIGURATION_ERROR;
         }
+
+        const USHORT nextInterruptMask = static_cast<USHORT>(
+            m_Context->InterruptMask & ~dmaMask);
         NTSTATUS status = DgxUpdateInterruptState(
-            m_Context->InterruptSync, &m_Context->InterruptState, 0,
-            m_Capture ? kDmaCaptureAMask : kDmaMultichannelMask);
+            m_Context->InterruptSync,
+            &m_Context->InterruptState,
+            nextInterruptMask,
+            static_cast<USHORT>(m_Context->RunningChannels));
         if (!NT_SUCCESS(status)) {
+            KeReleaseMutex(&m_Context->StreamStateMutex, FALSE);
             return status;
         }
-        m_Context->InterruptMask = 0;
+
+        m_Context->InterruptMask = nextInterruptMask;
+        KeReleaseMutex(&m_Context->StreamStateMutex, FALSE);
         m_State = State;
         return STATUS_SUCCESS;
     }
 
-    if (State == KSSTATE_ACQUIRE) {
-        StopDma();
-        m_State = State;
-        return STATUS_SUCCESS;
-    }
-
-    if (State == KSSTATE_STOP) {
+    if (State == KSSTATE_ACQUIRE || State == KSSTATE_STOP) {
         StopDma();
         m_State = State;
         return STATUS_SUCCESS;
@@ -697,9 +729,13 @@ VOID NTAPI DgxWaveRtInterruptCallback(
     }
 
     KeAcquireSpinLockAtDpcLevel(&adapter->RegisterLock);
-    auto* stream = static_cast<DgxWaveRtStream*>(adapter->ActiveStream);
-    if (stream != nullptr) {
-        stream->OnDmaInterrupt(ElapsedChannels);
+    auto* render = static_cast<DgxWaveRtStream*>(adapter->ActiveRenderStream);
+    auto* capture = static_cast<DgxWaveRtStream*>(adapter->ActiveCaptureStream);
+    if (render != nullptr) {
+        render->OnDmaInterrupt(ElapsedChannels);
+    }
+    if (capture != nullptr) {
+        capture->OnDmaInterrupt(ElapsedChannels);
     }
     KeReleaseSpinLockFromDpcLevel(&adapter->RegisterLock);
 }
