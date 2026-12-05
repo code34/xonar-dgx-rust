@@ -3,9 +3,28 @@
 //! Register definitions are cross-checked against the Linux kernel's
 //! Oxygen/Xonar DGX implementation. This module does not perform hardware I/O.
 pub mod reg {
+    pub const DMA_A_ADDRESS: u8 = 0x00;
+    pub const DMA_A_COUNT: u8 = 0x04;
+    pub const DMA_A_TCOUNT: u8 = 0x06;
+    pub const DMA_B_ADDRESS: u8 = 0x08;
+    pub const DMA_B_COUNT: u8 = 0x0C;
+    pub const DMA_B_TCOUNT: u8 = 0x0E;
+    pub const DMA_C_ADDRESS: u8 = 0x10;
+    pub const DMA_C_COUNT: u8 = 0x14;
+    pub const DMA_C_TCOUNT: u8 = 0x16;
+    pub const DMA_SPDIF_ADDRESS: u8 = 0x18;
+    pub const DMA_SPDIF_COUNT: u8 = 0x1C;
+    pub const DMA_SPDIF_TCOUNT: u8 = 0x1E;
+    pub const DMA_MULTICH_ADDRESS: u8 = 0x20;
+    pub const DMA_MULTICH_COUNT: u8 = 0x24;
+    pub const DMA_MULTICH_TCOUNT: u8 = 0x28;
+    pub const DMA_AC97_ADDRESS: u8 = 0x30;
+    pub const DMA_AC97_COUNT: u8 = 0x34;
+    pub const DMA_AC97_TCOUNT: u8 = 0x36;
     pub const DMA_STATUS: u8 = 0x40;
     pub const DMA_PAUSE: u8 = 0x41;
     pub const DMA_RESET: u8 = 0x42;
+    pub const DMA_FLUSH: u8 = 0xE1;
     pub const PLAY_CHANNELS: u8 = 0x43;
     pub const INTERRUPT_MASK: u8 = 0x44;
     pub const FUNCTION: u8 = 0x50;
@@ -258,6 +277,16 @@ impl DmaTransferConfig {
         })
     }
 }
+
+    #[test]
+    fn dma_register_offsets_match_oxygen_register_map() {
+        assert_eq!(reg::DMA_A_ADDRESS, 0x00);
+        assert_eq!(reg::DMA_MULTICH_ADDRESS, 0x20);
+        assert_eq!(reg::DMA_MULTICH_COUNT, 0x24);
+        assert_eq!(reg::DMA_MULTICH_TCOUNT, 0x28);
+        assert_eq!(reg::DMA_STATUS, 0x40);
+        assert_eq!(reg::DMA_FLUSH, 0xE1);
+    }
 
     #[test]
     fn dma_engine_limits_match_oxygen_counter_widths() {
