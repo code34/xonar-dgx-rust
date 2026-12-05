@@ -78,3 +78,7 @@ The CMI8788 datasheet does not contain the full host register map or a complete 
 Sources:
 - C-Media CMI8788 datasheet v1.2: https://www.silicondevice.com/file.upload/images/Gid1506Pdf_CMI8788_Datasheet_v1.2.pdf
 - ASUS Xonar DGX User Manual: https://dlcdnets.asus.com/pub/ASUS/Audio_Card/Xonar_DGX/E11106_Xonar_DGX_UM_V5_web.pdf
+
+## PCI register resource: Linux-confirmed, Windows-pending
+
+The upstream Linux PCI probe requires BAR0 to be an I/O-port resource and at least 0x100 bytes; the shared Oxygen header defines OXYGEN_IO_SIZE as 0x100. This confirms the register access model used by the upstream driver: 256 bytes of port I/O, not MMIO. The exact translated resource assignment on the user's Windows 10 machine is still unknown and must be read from its PnP resource list before any port access is attempted. See [PCI-RESOURCES.md](PCI-RESOURCES.md).
