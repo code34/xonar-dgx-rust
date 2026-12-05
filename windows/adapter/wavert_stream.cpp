@@ -334,6 +334,7 @@ NTSTATUS DgxWaveRtStream::AllocateDmaBuffer(
 
     const ULONG periodBytes = roundedSize / NotificationCount;
     if (periodBytes < 64 || (periodBytes & 3) != 0 ||
+        (periodBytes % m_BlockAlign) != 0 ||
         (roundedSize % m_BlockAlign) != 0) {
         return STATUS_INVALID_PARAMETER;
     }
@@ -654,6 +655,9 @@ STDMETHODIMP_(NTSTATUS) DgxWaveRtStream::SetState(KSSTATE State)
             nextInterruptMask,
             static_cast<USHORT>(m_Context->RunningChannels));
         if (!NT_SUCCESS(status)) {
+            (void)DgxPortWrite8(
+                m_Context->PortBase, m_Context->PortLength,
+                kDmaPauseRegister, static_cast<UCHAR>(paused & ~dmaMask));
             KeReleaseMutex(&m_Context->StreamStateMutex, FALSE);
             return status;
         }
