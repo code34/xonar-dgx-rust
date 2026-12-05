@@ -81,6 +81,50 @@ NTSTATUS DgxFindBar0Port(
     return STATUS_DEVICE_CONFIGURATION_ERROR;
 }
 
+
+extern "C"
+ULONG DgxGetInterruptCount(PRESOURCELIST ResourceList)
+{
+    if (ResourceList == nullptr) {
+        return 0;
+    }
+
+    return ResourceList->NumberOfEntriesOfType(CmResourceTypeInterrupt);
+}
+
+extern "C"
+NTSTATUS DgxGetTranslatedInterrupt(
+    PRESOURCELIST ResourceList,
+    ULONG InterruptIndex,
+    PCM_PARTIAL_RESOURCE_DESCRIPTOR Descriptor
+)
+{
+    if (ResourceList == nullptr || Descriptor == nullptr) {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    const ULONG interruptCount =
+        ResourceList->NumberOfEntriesOfType(CmResourceTypeInterrupt);
+    if (InterruptIndex >= interruptCount) {
+        return STATUS_NOT_FOUND;
+    }
+
+    PCM_PARTIAL_RESOURCE_DESCRIPTOR translated =
+        ResourceList->FindTranslatedEntry(CmResourceTypeInterrupt, InterruptIndex);
+    if (translated == nullptr || translated->Type != CmResourceTypeInterrupt) {
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    }
+
+    /*
+     * Copy the translated descriptor while StartDevice owns the resource list.
+     * The caller can inspect Vector, Level, Affinity, Flags and ShareDisposition
+     * without retaining a pointer into a resource list that may later be freed.
+     * Do not infer edge/level mode from WMI's TriggerType field.
+     */
+    *Descriptor = *translated;
+    return STATUS_SUCCESS;
+}
+
 extern "C"
 BOOLEAN DgxPortRead8(PUCHAR PortBase, ULONG PortLength, UCHAR Offset, UCHAR* Value)
 {
