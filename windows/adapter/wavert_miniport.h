@@ -38,7 +38,6 @@ public:
 
 private:
     volatile LONG m_References;
-    PPORTWAVERT m_Port;
 };
 
 NTSTATUS DgxInstallWaveFilter(
