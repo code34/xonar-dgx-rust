@@ -4,10 +4,11 @@
 #[cfg(test)]
 extern crate std;
 
+use core::ffi::c_void;
+
 #[cfg(not(test))]
 use core::panic::PanicInfo;
 use dgx_hw::interrupt::OxygenInterruptPlan;
-use core::ffi::c_void;
 use dgx_hw::oxygen::{
     configure_dac_clock, Cs4245Register, DmaEngine, DmaTransferConfig, OxygenController, RegisterIo,
 };
@@ -69,11 +70,13 @@ impl RegisterIo for CallbackRegisterIo {
 /// The caller must provide WDK callbacks and invoke this at PASSIVE_LEVEL.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
-pub extern "system" fn dgx_oxygen_initialize(
-    callbacks: DgxRegisterIoCallbacks,
-) -> u32 {
+pub extern "system" fn dgx_oxygen_initialize(callbacks: DgxRegisterIoCallbacks) -> u32 {
     let mut controller = OxygenController::new(CallbackRegisterIo { callbacks });
-    if controller.initialize_dgx().is_ok() { 1 } else { 0 }
+    if controller.initialize_dgx().is_ok() {
+        1
+    } else {
+        0
+    }
 }
 
 /// Apply the CS4245 DAC speed-family and MCLK settings for a supported rate.
