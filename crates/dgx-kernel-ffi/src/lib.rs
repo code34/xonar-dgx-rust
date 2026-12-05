@@ -2,6 +2,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+#[cfg(not(test))]
 use core::panic::PanicInfo;
 use dgx_hw::interrupt::OxygenInterruptPlan;
 
@@ -31,10 +32,10 @@ pub extern "system" fn dgx_oxygen_interrupt_plan(
         return 0;
     };
 
-    let deferred_flags = (u64::from(plan.inspect_spdif_control) << 40)
-        | (u64::from(plan.schedule_gpio_work) << 41)
-        | (u64::from(plan.service_midi) << 42)
-        | (u64::from(plan.wake_ac97_waiter) << 43);
+    let deferred_flags = (u64::from(plan.inspect_spdif_control as u8) << 40)
+        | (u64::from(plan.schedule_gpio_work as u8) << 41)
+        | (u64::from(plan.service_midi as u8) << 42)
+        | (u64::from(plan.wake_ac97_waiter as u8) << 43);
 
     CLAIMED
         | u64::from(plan.elapsed_stream_mask)
