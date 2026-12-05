@@ -397,6 +397,14 @@ extern "C" ULONG DgxConfigureDacRate(PDGX_ADAPTER_CONTEXT Context, ULONG RateHz)
     return dgx_oxygen_configure_dac_rate(DgxBuildRegisterIo(Context), RateHz);
 }
 
+extern "C" ULONG DgxConfigureAdcRate(PDGX_ADAPTER_CONTEXT Context, ULONG RateHz)
+{
+    if (Context == nullptr) {
+        return 0;
+    }
+    return dgx_oxygen_configure_adc_rate(DgxBuildRegisterIo(Context), RateHz);
+}
+
 void* DgxWaveMiniport::operator new(
     size_t Size,
     POOL_FLAGS PoolFlags,
