@@ -654,17 +654,32 @@ impl DmaTransferConfig {
 mod tests {
     use super::*;
 
-    #[derive(Default)]
     struct MockIo {
         writes: Vec<(u8, u8)>,
         writes16: Vec<(u8, u16)>,
         writes32: Vec<(u8, u32)>,
-        registers8: [u8; 256],
+        registers8: Vec<u8>,
         current_address: u32,
         busy_reads_remaining: u8,
         spi_data1: u8,
         delays_us: Vec<u32>,
         delays_ms: Vec<u32>,
+    }
+
+    impl Default for MockIo {
+        fn default() -> Self {
+            Self {
+                writes: Vec::new(),
+                writes16: Vec::new(),
+                writes32: Vec::new(),
+                registers8: vec![0; 256],
+                current_address: 0,
+                busy_reads_remaining: 0,
+                spi_data1: 0,
+                delays_us: Vec::new(),
+                delays_ms: Vec::new(),
+            }
+        }
     }
 
     impl RegisterIo for MockIo {
