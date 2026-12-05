@@ -51,3 +51,11 @@ The initial WDK-facing helper is in windows/port_io/:
 - The six accessors use READ_PORT_UCHAR/USHORT/ULONG and WRITE_PORT_UCHAR/USHORT/ULONG, with bounds and alignment checks.
 
 The helper is a source scaffold, not yet built against a locally installed WDK or loaded in Windows. It must be integrated into the PortCls adapter's StartDevice lifecycle and its port base retained only for the lifetime of the assigned resources. The current repository does not yet include DriverEntry, AddDevice, the PortCls miniport COM objects, INF or a .sys binary.
+
+## Inspect the actual Windows allocation
+
+A read-only PowerShell helper is available at tools/inspect-xonar-resources.ps1. Run it from the repository root on the Windows 10 22H2 machine:
+
+    powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\inspect-xonar-resources.ps1
+
+It queries the PnP device and WMI's Win32_PnPAllocatedResource association. It does not read or write device registers and does not change driver state. The resulting port and interrupt ranges will let us compare the Windows allocation with the Linux-derived BAR0 expectation. If WMI does not expose the resources on that machine, use Device Manager > Xonar DGX > Properties > Resources and report the displayed I/O range and IRQ.
