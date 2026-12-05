@@ -24,6 +24,19 @@ pub mod reg {
     pub const DMA_AC97_TCOUNT: u8 = 0x36;
     pub const DMA_STATUS: u8 = 0x40;
     pub const DMA_PAUSE: u8 = 0x41;
+    pub const PLAY_CHANNELS: u8 = 0x43;
+    pub const INTERRUPT_MASK: u8 = 0x44;
+    pub const MISC: u8 = 0x48;
+    pub const REC_FORMAT: u8 = 0x4A;
+    pub const PLAY_FORMAT: u8 = 0x4B;
+    pub const REC_CHANNELS: u8 = 0x4C;
+    pub const FUNCTION: u8 = 0x50;
+    pub const I2S_MULTICH_FORMAT: u8 = 0x60;
+    pub const I2S_A_FORMAT: u8 = 0x62;
+    pub const REC_ROUTING: u8 = 0xC2;
+    pub const ADC_MONITOR: u8 = 0xC3;
+    pub const A_MONITOR_ROUTING: u8 = 0xC4;
+    pub const DMA_PAUSE: u8 = 0x41;
     pub const DMA_RESET: u8 = 0x42;
     pub const PLAY_CHANNELS: u8 = 0x43;
     pub const INTERRUPT_MASK: u8 = 0x44;
@@ -384,6 +397,30 @@ impl<I: RegisterIo> OxygenController<I> {
     /// Run the documented DGX codec and anti-pop GPIO startup sequence.
     /// The caller must invoke this at a context where a millisecond sleep is legal.
     pub fn initialize_dgx(&mut self) -> Result<Cs4245Shadow, SpiError> {
+        // Put the Oxygen controller into the same quiescent baseline used by
+        // the upstream Linux driver before touching the board codecs.
+        let function = self.io.read8(reg::FUNCTION);
+        self.io.write8(reg::FUNCTION, (function & !0xC2) | 0x82);
+        self.io.write8(reg::DMA_STATUS, 0);
+        self.io.write8(reg::DMA_PAUSE, 0);
+        self.io.write8(reg::PLAY_CHANNELS, 0);
+        self.io.write16(reg::INTERRUPT_MASK, 0);
+        let misc = self.io.read8(reg::MISC);
+        self.io.write8(reg::MISC, misc & !0x5C);
+        self.io.write8(reg::REC_FORMAT, 0);
+        self.io.write8(reg::PLAY_FORMAT, 0);
+        self.io.write8(reg::REC_CHANNELS, 0);
+        // DGX CS4245 uses left-justified I2S, master clock, 256fs at 48 kHz.
+        const I2S_DEFAULT_48K_16BIT: u16 = 0x011A;
+        self.io.write16(reg::I2S_MULTICH_FORMAT, I2S_DEFAULT_48K_16BIT);
+        self.io.write16(reg::I2S_A_FORMAT, I2S_DEFAULT_48K_16BIT);
+        // Four DAC source pairs are wired in order; the DGX headphone path
+        // later mutes unused DAC pairs while retaining this routing map.
+        self.io.write16(reg::PLAY_ROUTING, 0x00E4);
+        self.io.write8(reg::REC_ROUTING, 0x00); // DMA A <- I2S ADC 1
+        self.io.write8(reg::ADC_MONITOR, 0x00);
+        self.io.write8(reg::A_MONITOR_ROUTING, 0xE4);
+
         let shadow = self.initialize_dgx_cs4245()?;
         self.io
             .write16(reg::GPIO_CONTROL, DGX_POWER_ON_PLAN.gpio_direction);
