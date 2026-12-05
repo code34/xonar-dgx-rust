@@ -16,7 +16,7 @@
 - [x] Model DMA prepare, interrupt-mask updates, start/stop/pause/resume and position reporting.
 - [ ] Verify runtime codec IDs/revisions and clocking on the physical card.
 - [x] Confirm from the upstream Linux driver that CMI8788 BAR0 is a 0x100-byte I/O-port resource.
-- [ ] Inspect the translated BAR0 and interrupt resources assigned by Windows on the target PC.
+- [x] Record WMI-observed device resources on the target PC (I/O 0xCF00–0xCFFF, IRQ 18); direct translated BAR index and interrupt descriptor still pending.
 - [ ] Confirm DMA address width, interrupts and power behavior on Windows.
 - [ ] Prototype WaveRT contiguous-buffer allocation below 4 GiB.
 - [ ] Record source and confidence for every hardware claim.
