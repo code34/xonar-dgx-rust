@@ -26,6 +26,9 @@ pub enum SampleRate {
     Hz96000,
 }
 
+/// ASUS-published rates for the DGX analog and S/PDIF endpoints, in Hz.
+pub const DGX_PUBLISHED_SAMPLE_RATES_HZ: [u32; 3] = [44_100, 48_000, 96_000];
+
 impl SampleRate {
     pub const fn as_hz(self) -> u32 {
         match self {
@@ -52,5 +55,6 @@ mod tests {
         assert_eq!(SampleRate::Hz44100.as_hz(), 44_100);
         assert_eq!(SampleRate::Hz48000.as_hz(), 48_000);
         assert_eq!(SampleRate::Hz96000.as_hz(), 96_000);
+        assert_eq!(DGX_PUBLISHED_SAMPLE_RATES_HZ, [44_100, 48_000, 96_000]);
     }
 }
