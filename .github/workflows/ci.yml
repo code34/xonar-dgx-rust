@@ -29,6 +29,23 @@ jobs:
         uses: microsoft/setup-msbuild@v2
       - name: Build PortCls probe with WDK
         run: msbuild windows/adapter/adapter.vcxproj -restore -p:Configuration=Release -p:Platform=x64 -p:SignMode=Off -p:ApiValidator_Enable=false -verbosity:minimal
+      - name: Verify x64 kernel image
+        shell: pwsh
+        run: |
+          $path = "artifacts/wdk/Release/xonar_dgx_probe.sys"
+          if (-not (Test-Path $path)) { throw "Driver image was not produced: $path" }
+          $bytes = [System.IO.File]::ReadAllBytes($path)
+          if ($bytes.Length -lt 256 -or $bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) { throw "Invalid DOS/PE image" }
+          $peOffset = [BitConverter]::ToInt32($bytes, 0x3C)
+          if ($peOffset -lt 0 -or $peOffset + 26 -gt $bytes.Length) { throw "Invalid PE header offset" }
+          if ($bytes[$peOffset] -ne 0x50 -or $bytes[$peOffset + 1] -ne 0x45 -or $bytes[$peOffset + 2] -ne 0 -or $bytes[$peOffset + 3] -ne 0) { throw "Missing PE signature" }
+          $machine = [BitConverter]::ToUInt16($bytes, $peOffset + 4)
+          $optionalMagic = [BitConverter]::ToUInt16($bytes, $peOffset + 24)
+          $subsystem = [BitConverter]::ToUInt16($bytes, $peOffset + 24 + 68)
+          if ($machine -ne 0x8664) { throw ("Expected AMD64 image, got 0x{0:X4}" -f $machine) }
+          if ($optionalMagic -ne 0x20B) { throw ("Expected PE32+, got 0x{0:X4}" -f $optionalMagic) }
+          if ($subsystem -ne 1) { throw ("Expected native subsystem, got {0}" -f $subsystem) }
+          Write-Host ("Verified x64 native kernel image: {0} bytes" -f $bytes.Length)
       - name: Publish probe driver artifact
         uses: actions/upload-artifact@v4
         with:
