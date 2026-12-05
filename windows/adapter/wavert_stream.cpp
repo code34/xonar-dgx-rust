@@ -150,9 +150,12 @@ STDMETHODIMP_(ULONG) DgxWaveRtStream::Release()
 BOOLEAN DgxWaveRtStream::ValidateFormat(
     PKSDATAFORMAT DataFormat,
     ULONG* SampleRate,
-    ULONG* BlockAlign) const
+    ULONG* BlockAlign,
+    UCHAR* PlayFormat,
+    USHORT* I2sBits) const
 {
     if (DataFormat == nullptr || SampleRate == nullptr || BlockAlign == nullptr ||
+        PlayFormat == nullptr || I2sBits == nullptr ||
         DataFormat->FormatSize < sizeof(KSDATAFORMAT_WAVEFORMATEX) ||
         !IsEqualGUIDAligned(DataFormat->MajorFormat, KSDATAFORMAT_TYPE_AUDIO) ||
         !IsEqualGUIDAligned(DataFormat->SubFormat, KSDATAFORMAT_SUBTYPE_PCM) ||
@@ -161,18 +164,20 @@ BOOLEAN DgxWaveRtStream::ValidateFormat(
     }
 
     auto* waveFormat = &reinterpret_cast<PKSDATAFORMAT_WAVEFORMATEX>(DataFormat)->WaveFormatEx;
-    if (waveFormat->nChannels != 2 || waveFormat->wBitsPerSample != 16 ||
-        waveFormat->nBlockAlign != 4 || waveFormat->nAvgBytesPerSec !=
-            waveFormat->nSamplesPerSec * waveFormat->nBlockAlign) {
+    if (waveFormat->nChannels != 2 ||
+        waveFormat->nAvgBytesPerSec != waveFormat->nSamplesPerSec * waveFormat->nBlockAlign ||
+        (waveFormat->wFormatTag != WAVE_FORMAT_PCM &&
+         waveFormat->wFormatTag != WAVE_FORMAT_EXTENSIBLE)) {
         return FALSE;
     }
 
-    if (waveFormat->wFormatTag != WAVE_FORMAT_PCM &&
-        waveFormat->wFormatTag != WAVE_FORMAT_EXTENSIBLE) {
-        return FALSE;
-    }
-
-    if (waveFormat->wFormatTag == WAVE_FORMAT_EXTENSIBLE) {
+    UCHAR playFormat = 0;
+    USHORT i2sBits = 0;
+    if (waveFormat->wFormatTag == WAVE_FORMAT_PCM) {
+        if (waveFormat->wBitsPerSample != 16 || waveFormat->nBlockAlign != 4) {
+            return FALSE;
+        }
+    } else {
         constexpr ULONG extensibleSize =
             sizeof(KSDATAFORMAT_WAVEFORMATEX) +
             sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
@@ -180,8 +185,20 @@ BOOLEAN DgxWaveRtStream::ValidateFormat(
             return FALSE;
         }
         auto* extensible = reinterpret_cast<PWAVEFORMATEXTENSIBLE>(waveFormat);
-        if (extensible->Samples.wValidBitsPerSample != 16 ||
-            !IsEqualGUIDAligned(extensible->SubFormat, KSDATAFORMAT_SUBTYPE_PCM)) {
+        if (!IsEqualGUIDAligned(extensible->SubFormat, KSDATAFORMAT_SUBTYPE_PCM)) {
+            return FALSE;
+        }
+        if (waveFormat->wBitsPerSample == 16 &&
+            waveFormat->nBlockAlign == 4 &&
+            extensible->Samples.wValidBitsPerSample == 16) {
+            // 16-bit PCM in a 16-bit container.
+        } else if (waveFormat->wBitsPerSample == 32 &&
+                   waveFormat->nBlockAlign == 8 &&
+                   extensible->Samples.wValidBitsPerSample == 24) {
+            // The CMI8788 transports 24 significant bits in a 32-bit slot.
+            playFormat = 0x04;
+            i2sBits = 0x0080;
+        } else {
             return FALSE;
         }
     }
@@ -192,6 +209,8 @@ BOOLEAN DgxWaveRtStream::ValidateFormat(
 
     *SampleRate = waveFormat->nSamplesPerSec;
     *BlockAlign = waveFormat->nBlockAlign;
+    *PlayFormat = playFormat;
+    *I2sBits = i2sBits;
     return TRUE;
 }
 
@@ -201,7 +220,9 @@ STDMETHODIMP_(NTSTATUS) DgxWaveRtStream::SetFormat(PKSDATAFORMAT DataFormat)
 
     ULONG sampleRate = 0;
     ULONG blockAlign = 0;
-    if (!ValidateFormat(DataFormat, &sampleRate, &blockAlign)) {
+    UCHAR playFormat = 0;
+    USHORT i2sBits = 0;
+    if (!ValidateFormat(DataFormat, &sampleRate, &blockAlign, &playFormat, &i2sBits)) {
         return STATUS_NO_MATCH;
     }
     if (m_State != KSSTATE_STOP || m_DmaBuffer.Mdl != nullptr) {
@@ -214,12 +235,12 @@ STDMETHODIMP_(NTSTATUS) DgxWaveRtStream::SetFormat(PKSDATAFORMAT DataFormat)
 
     const UCHAR rate = static_cast<UCHAR>(RateRegisterValue(sampleRate));
     const USHORT mclk = sampleRate <= 48000 ? 0x0010 : 0x0000;
-    const USHORT i2sFormat = static_cast<USHORT>(rate | mclk);
+    const USHORT i2sFormat = static_cast<USHORT>(rate | mclk | i2sBits);
 
     if (!DgxPortWrite8(m_Context->PortBase, m_Context->PortLength,
                        kPlayChannelsRegister, 0x00) ||
         !DgxPortWrite8(m_Context->PortBase, m_Context->PortLength,
-                       kPlayFormatRegister, 0x00) ||
+                       kPlayFormatRegister, playFormat) ||
         !DgxPortWrite16(m_Context->PortBase, m_Context->PortLength,
                         kI2sMultichannelFormatRegister, i2sFormat) ||
         !DgxPortWrite16(m_Context->PortBase, m_Context->PortLength,
