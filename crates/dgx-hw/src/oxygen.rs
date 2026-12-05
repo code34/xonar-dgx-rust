@@ -168,6 +168,25 @@ impl<I: RegisterIo> OxygenController<I> {
     }
 }
 
+pub const CS4245_REGISTERS: [Cs4245Register; 16] = [
+    Cs4245Register::ChipId,
+    Cs4245Register::PowerControl,
+    Cs4245Register::DacControl1,
+    Cs4245Register::AdcControl,
+    Cs4245Register::MclkFrequency,
+    Cs4245Register::SignalSelect,
+    Cs4245Register::PgaBControl,
+    Cs4245Register::PgaAControl,
+    Cs4245Register::AnalogInput,
+    Cs4245Register::DacAControl,
+    Cs4245Register::DacBControl,
+    Cs4245Register::DacControl2,
+    Cs4245Register::InterruptStatus,
+    Cs4245Register::InterruptMask,
+    Cs4245Register::InterruptModeMsb,
+    Cs4245Register::InterruptModeLsb,
+];
+
 /// Values explicitly overwritten by the Linux DG/DGX CS4245 initialization.
 /// None means the value is first read from the codec and retained in shadow.
 pub const fn cs4245_initial_overrides() -> [Option<u8>; 17] {
@@ -183,6 +202,57 @@ pub const fn cs4245_initial_overrides() -> [Option<u8>; 17] {
     values[0x0B] = Some(0x08);
     values[0x0C] = Some(0xE0);
     values
+}
+
+/// Cached CS4245 register state. Initial values are read from the physical codec
+/// before the DGX-specific register overrides are applied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cs4245Shadow {
+    values: [u8; 17],
+}
+
+impl Cs4245Shadow {
+    pub fn read_from<I: RegisterIo>(
+        controller: &mut OxygenController<I>,
+    ) -> Result<Self, SpiError> {
+        let mut values = [0; 17];
+        for register in CS4245_REGISTERS {
+            values[register as usize] = controller.read_cs4245_register(register)?;
+        }
+        Ok(Self { values })
+    }
+
+    pub fn apply_dgx_defaults(&mut self) {
+        let overrides = cs4245_initial_overrides();
+        for index in 1..=16 {
+            if let Some(value) = overrides[index] {
+                self.values[index] = value;
+            }
+        }
+    }
+
+    pub fn write_to<I: RegisterIo>(
+        &self,
+        controller: &mut OxygenController<I>,
+    ) -> Result<(), SpiError> {
+        for register in CS4245_REGISTERS {
+            controller.write_cs4245_register(register, self.values[register as usize])?;
+        }
+        Ok(())
+    }
+
+    pub const fn value(&self, register: Cs4245Register) -> u8 {
+        self.values[register as usize]
+    }
+}
+
+impl<I: RegisterIo> OxygenController<I> {
+    pub fn initialize_dgx_cs4245(&mut self) -> Result<Cs4245Shadow, SpiError> {
+        let mut shadow = Cs4245Shadow::read_from(self)?;
+        shadow.apply_dgx_defaults();
+        shadow.write_to(self)?;
+        Ok(shadow)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -467,6 +537,23 @@ mod tests {
             controller.into_inner().delays,
             usize::from(SPI_WAIT_ATTEMPTS)
         );
+    }
+
+    #[test]
+    fn dgx_codec_initialization_reads_then_overrides_then_writes_shadow() {
+        let mut controller = OxygenController::new(MockIo {
+            spi_data1: 0x5A,
+            ..MockIo::default()
+        });
+        let shadow = controller
+            .initialize_dgx_cs4245()
+            .expect("codec initialization sequence");
+        assert_eq!(shadow.value(Cs4245Register::ChipId), 0x5A);
+        assert_eq!(shadow.value(Cs4245Register::PowerControl), 0x00);
+        assert_eq!(shadow.value(Cs4245Register::SignalSelect), 0x21);
+        assert_eq!(shadow.value(Cs4245Register::MclkFrequency), 0x5A);
+        assert_eq!(shadow.value(Cs4245Register::DacControl2), 0xE0);
+        assert_eq!(controller.into_inner().writes.len(), 160);
     }
 
     #[test]
