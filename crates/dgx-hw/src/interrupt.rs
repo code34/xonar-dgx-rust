@@ -104,6 +104,7 @@ impl OxygenInterruptPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::prelude::v1::*;
 
     #[test]
     fn zero_status_is_a_shared_interrupt_not_owned_by_this_device() {
