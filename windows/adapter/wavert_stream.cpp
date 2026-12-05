@@ -437,7 +437,7 @@ STDMETHODIMP_(NTSTATUS) DgxWaveRtStream::AllocateBufferWithNotification(
     ULONG* OffsetFromFirstPage,
     MEMORY_CACHING_TYPE* CacheType)
 {
-    if (NotificationCount < 1 || NotificationCount > 2) {
+    if (NotificationCount == 0) {
         return STATUS_INVALID_PARAMETER;
     }
     return AllocateDmaBuffer(NotificationCount, TRUE, RequestedSize, AudioBufferMdl,
