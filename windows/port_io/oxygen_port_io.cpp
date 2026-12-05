@@ -83,7 +83,7 @@ NTSTATUS DgxFindBar0Port(
     *PortBase = reinterpret_cast<PUCHAR>(static_cast<ULONG_PTR>(start));
     *PortLength = selectedPort->u.Port.Length;
     return STATUS_SUCCESS;
-
+}
 
 extern "C"
 ULONG DgxGetInterruptCount(PRESOURCELIST ResourceList)
