@@ -245,7 +245,11 @@ STDMETHODIMP_(NTSTATUS) DgxWaveRtStream::SetFormat(PKSDATAFORMAT DataFormat)
     if (!ValidateFormat(DataFormat, &sampleRate, &blockAlign, &playFormat, &i2sBits)) {
         return STATUS_NO_MATCH;
     }
+
+    (void)KeWaitForSingleObject(
+        &m_Context->StreamStateMutex, Executive, KernelMode, FALSE, nullptr);
     if (m_State != KSSTATE_STOP || m_DmaBuffer.Mdl != nullptr) {
+        KeReleaseMutex(&m_Context->StreamStateMutex, FALSE);
         return STATUS_DEVICE_BUSY;
     }
 
@@ -253,43 +257,49 @@ STDMETHODIMP_(NTSTATUS) DgxWaveRtStream::SetFormat(PKSDATAFORMAT DataFormat)
         ? DgxConfigureAdcRate(m_Context, sampleRate)
         : DgxConfigureDacRate(m_Context, sampleRate);
     if (codecConfigured == 0) {
+        KeReleaseMutex(&m_Context->StreamStateMutex, FALSE);
         return STATUS_IO_TIMEOUT;
     }
 
     const UCHAR rate = static_cast<UCHAR>(RateRegisterValue(sampleRate));
     const USHORT mclk = sampleRate <= 48000 ? 0x0010 : 0x0000;
-    // The DGX CS4245 is configured for left-justified serial audio by the
-    // board driver. Keep the CMI8788 I2S formatter in the same mode.
+    // The DGX CS4245 uses left-justified serial audio and is clocked as I2S
+    // master. The Oxygen formatter must use the same framing and master mode.
     const USHORT i2sFormat = static_cast<USHORT>(
         rate | mclk | i2sBits | kI2sLeftJustified | kI2sMaster);
 
+    BOOLEAN configured = FALSE;
     if (m_Capture) {
         // Recording engine A receives the CS4245's first I2S ADC pair.
-        if (!DgxPortWrite8(m_Context->PortBase, m_Context->PortLength,
-                           kRecordFormatRegister, playFormat) ||
-            !DgxPortWrite16(m_Context->PortBase, m_Context->PortLength,
-                            kI2sAFormatRegister, i2sFormat) ||
-            !DgxPortWrite8(m_Context->PortBase, m_Context->PortLength,
-                           kRecordRoutingRegister, 0x00)) {
-            return STATUS_DEVICE_CONFIGURATION_ERROR;
-        }
+        configured =
+            DgxPortWrite8(m_Context->PortBase, m_Context->PortLength,
+                          kRecordFormatRegister, playFormat) &&
+            DgxPortWrite16(m_Context->PortBase, m_Context->PortLength,
+                           kI2sAFormatRegister, i2sFormat) &&
+            DgxPortWrite8(m_Context->PortBase, m_Context->PortLength,
+                          kRecordRoutingRegister, 0x00);
     } else {
-        // The stereo output path uses the multichannel playback DMA engine;
-        // the DGX headphone DAC is the first I2S pair, other DACs stay muted.
-        if (!DgxPortWrite8(m_Context->PortBase, m_Context->PortLength,
-                           kPlayChannelsRegister, 0x00) ||
-            !DgxPortWrite8(m_Context->PortBase, m_Context->PortLength,
-                           kPlayFormatRegister, static_cast<UCHAR>(playFormat << 2)) ||
-            !DgxPortWrite16(m_Context->PortBase, m_Context->PortLength,
-                            kI2sMultichannelFormatRegister, i2sFormat) ||
-            !DgxPortWrite16(m_Context->PortBase, m_Context->PortLength,
-                            kPlayRoutingRegister, 0x00EE)) {
-            return STATUS_DEVICE_CONFIGURATION_ERROR;
-        }
+        // Stereo output uses the multichannel playback DMA engine. The DGX
+        // headphone DAC is the first I2S pair; the remaining DAC pairs mute.
+        configured =
+            DgxPortWrite8(m_Context->PortBase, m_Context->PortLength,
+                          kPlayChannelsRegister, 0x00) &&
+            DgxPortWrite8(m_Context->PortBase, m_Context->PortLength,
+                          kPlayFormatRegister, static_cast<UCHAR>(playFormat << 2)) &&
+            DgxPortWrite16(m_Context->PortBase, m_Context->PortLength,
+                           kI2sMultichannelFormatRegister, i2sFormat) &&
+            DgxPortWrite16(m_Context->PortBase, m_Context->PortLength,
+                           kPlayRoutingRegister, 0x00EE);
+    }
+
+    if (!configured) {
+        KeReleaseMutex(&m_Context->StreamStateMutex, FALSE);
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
     }
 
     m_SampleRate = sampleRate;
     m_BlockAlign = blockAlign;
+    KeReleaseMutex(&m_Context->StreamStateMutex, FALSE);
     return STATUS_SUCCESS;
 }
 
