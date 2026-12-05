@@ -66,3 +66,15 @@ The SPI and DMA transaction engines can execute against a test/mock `RegisterIo`
 ## Evidence standard
 
 For each claim, record source, exact DGX applicability, and confidence (confirmed, strongly supported, tentative, unknown). Do not transfer assumptions from Xonar DG, D2, DX or other Oxygen boards without checking subsystem IDs and board differences.
+
+## CMI8788 silicon datasheet versus DGX board limits
+
+The C-Media CMI8788 datasheet (revision 1.2) is now documented separately in [CMI8788-DATASHEET.md](CMI8788-DATASHEET.md). It establishes the chip-level architecture: PCI 2.2 bus mastering, flexible 8-channel I2S playback, three recording DMA paths, four I2S input pairs, 32-bit I2S transfer up to 192 kHz, SPI / 2-wire control, S/PDIF, GPIO and EEPROM.
+
+Important distinction: these are silicon capabilities, not the DGX's guaranteed endpoint formats. ASUS's DGX manual publishes analog playback, analog recording and S/PDIF output at 44.1/48/96 kHz and 16/24-bit. The board's CS4245 and CS4361 components have 192 kHz/24-bit maximum ratings, but that does not prove that the DGX board or its Windows endpoints support 192 kHz. The protocol crate therefore exposes only the three sample rates ASUS publishes. 88.2 kHz was removed because it is not in the cited DGX specification.
+
+The CMI8788 datasheet does not contain the full host register map or a complete DMA programming guide. Register offsets and transaction sequences in the implementation remain cross-checked against the upstream Linux Oxygen driver, while the datasheet is used for chip architecture, pins and electrical/timing constraints.
+
+Sources:
+- C-Media CMI8788 datasheet v1.2: https://www.silicondevice.com/file.upload/images/Gid1506Pdf_CMI8788_Datasheet_v1.2.pdf
+- ASUS Xonar DGX User Manual: https://dlcdnets.asus.com/pub/ASUS/Audio_Card/Xonar_DGX/E11106_Xonar_DGX_UM_V5_web.pdf
