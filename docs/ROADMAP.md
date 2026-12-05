@@ -9,6 +9,7 @@
 - [x] Match the exact PCI/subsystem ID against the upstream Linux Oxygen driver.
 - [x] Inspect DG/DGX board-specific initialization, GPIO and codec paths.
 - [x] Record the CS4245 register map and SPI transaction layout.
+- [x] Implement mock-testable SPI reads/writes and CS4245 shadow initialization in Rust.
 - [x] Model DAC/ADC clock-family and MCLK selection from the DGX driver.
 - [x] Model Oxygen DMA register offsets, 32-bit base address and counter limits.
 - [ ] Verify runtime codec IDs/revisions and clocking on the physical card.
