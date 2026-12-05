@@ -2,6 +2,14 @@
 
 Target: Windows 10 22H2 x64.
 
+## Current WaveRT implementation status
+
+The later WaveRT implementation supersedes the earlier "Minimal PortCls adapter probe", "interrupt helper not connected", "DMA helper not called", and "initial WaveRT filter registration" status notes further down this document. Those sections are retained as development history, not the current source state.
+
+The current source registers a render/capture WaveRT filter and a topology filter, supports stereo headphone render, six-channel 5.1 render and stereo microphone capture, and connects separate CMI8788 DMA engines to a shared PortCls ISR/DPC notification path. Render and capture can run concurrently. DMA buffers are physically contiguous and constrained below 4 GiB; playback uses the 24-bit multichannel counter and capture uses DMA A's 16-bit counter. Supported rates are 44.1/48/96 kHz; 24 valid bits are carried in a 32-bit container.
+
+The implementation and explicit limitations are tracked in [WAVERT-IMPLEMENTATION.md](WAVERT-IMPLEMENTATION.md). In particular, the topology currently has no mixer/source-selection controls, the capture input is fixed to the default microphone route, and the 5.1 channel mapping still requires a physical channel-identification test. The latest code changes are not yet considered build-verified until the current WDK CI run completes. No hardware installation or playback/capture test has been performed.
+
 ## Candidate audio stack: PortCls + WaveRT
 
 Microsoft documents PortCls as the normal architecture for PCI/DMA audio adapters. A WaveRT miniport supplies the hardware-specific rendering/capture functions while PortCls provides the common audio port implementation. WaveRT supports Windows Vista and later.
