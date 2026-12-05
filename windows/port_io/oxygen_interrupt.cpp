@@ -199,6 +199,10 @@ NTSTATUS DgxConnectInterruptSync(
     if (!NT_SUCCESS(status)) {
         sync->Disconnect();
         sync->Release();
+        (void)KeRemoveQueueDpc(&State->DeferredDpc);
+        KeFlushQueuedDpcs();
+        State->DeferredCallback = nullptr;
+        State->DeferredContext = nullptr;
         return status;
     }
 
@@ -213,7 +217,7 @@ VOID DgxDisconnectInterruptSync(
 {
     PAGED_CODE();
 
-    if (InterruptSync == nullptr || *InterruptSync == nullptr) {
+    if (InterruptSync == nullptr || *InterruptSync == nullptr || State == nullptr) {
         return;
     }
 
