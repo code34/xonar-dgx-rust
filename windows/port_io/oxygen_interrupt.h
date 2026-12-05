@@ -13,13 +13,11 @@ extern "C" {
 #define DGX_OXYGEN_INTERRUPT_MASK         0x44
 #define DGX_OXYGEN_SPDIF_CONTROL          0x70
 
-#define DGX_INT_CHANNEL_MASK              0x003F
 #define DGX_INT_SPDIF_INPUT_DETECT        0x0100
 #define DGX_INT_GPIO                      0x0800
 #define DGX_INT_MIDI                      0x1000
 #define DGX_INT_AC97                      0x4000
 
-#define DGX_INT_CLEAR_MASK (DGX_INT_CHANNEL_MASK | DGX_INT_SPDIF_INPUT_DETECT | DGX_INT_GPIO | DGX_INT_AC97)
 #define DGX_SPDIF_W1C_MASK 0xE000
 
 /*
@@ -74,7 +72,6 @@ ULONGLONG dgx_oxygen_interrupt_plan(
 #define DGX_PLAN_ELAPSED_MASK  0x00000000000000FFULL
 #define DGX_PLAN_NEXT_MASK     0x0000000000FFFF00ULL
 #define DGX_PLAN_ACK_MASK      0x000000FFFF000000ULL
-#define DGX_PLAN_FLAGS_MASK    0x00000F0000000000ULL
 #define DGX_PLAN_FLAG_SPDIF    (1ULL << 40)
 #define DGX_PLAN_FLAG_GPIO     (1ULL << 41)
 #define DGX_PLAN_FLAG_MIDI     (1ULL << 42)
