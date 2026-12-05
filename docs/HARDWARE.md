@@ -43,13 +43,15 @@ The DGX model metadata has historically used the CMI8786 label, while the PCI de
 - Oxygen DMA base/count/period register offsets, SPI/GPIO offsets and DGX GPIO masks;
 - CS4245 register addresses and 16-register shadow range;
 - SPI payload byte order and control bits;
+- a platform-neutral `RegisterIo` contract and Oxygen SPI transaction engine, including 200 µs timeout handling;
+- CS4245 register reads, writes and full shadow initialization (read existing registers, apply DGX overrides, write the resulting shadow);
 - only the CS4245 register values explicitly overwritten by the Linux initialization (other values are retained from the codec's initial read);
 - separate DAC and ADC speed/MCLK calculations, including the 50 kHz and 100 kHz boundaries;
 - the DGX anti-pop GPIO plan;
 - DMA ring validation: 32-bit DMA address range, dword counts, 64-byte minimum period, and distinct 16-bit stereo / 24-bit multichannel counters;
 - unit tests for the calculations.
 
-The Rust module does not read the initial codec state or execute the shadow writes. Its DMA type validates a proposed contiguous ring-buffer description only; it does not allocate memory or program DMA. It does not access PCI configuration space, map a BAR, perform port I/O, program SPI, initialize a codec, or start DMA.
+The SPI transaction engine can execute against a test/mock `RegisterIo` implementation, but there is not yet a Windows MMIO implementation. The DMA type validates a proposed contiguous ring-buffer description only; it does not allocate memory or program DMA. The project still does not access PCI configuration space, map a BAR, perform physical port I/O, initialize the real codec, or start DMA.
 
 ## Still unknown / requiring physical-card validation
 
