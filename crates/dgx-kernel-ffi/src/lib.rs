@@ -10,7 +10,8 @@ use core::ffi::c_void;
 use core::panic::PanicInfo;
 use dgx_hw::interrupt::OxygenInterruptPlan;
 use dgx_hw::oxygen::{
-    configure_dac_clock, Cs4245Register, DmaEngine, DmaTransferConfig, OxygenController, RegisterIo,
+    configure_adc_clock, configure_dac_clock, Cs4245Register, DmaEngine, DmaTransferConfig,
+    OxygenController, RegisterIo,
 };
 
 pub type DgxRead8 = extern "system" fn(*mut c_void, u8) -> u8;
@@ -99,6 +100,36 @@ pub extern "system" fn dgx_oxygen_configure_dac_rate(
     };
     if controller
         .write_cs4245_register(Cs4245Register::DacControl1, next_dac_control)
+        .is_err()
+        || controller
+            .write_cs4245_register(Cs4245Register::MclkFrequency, next_mclk)
+            .is_err()
+    {
+        return 0;
+    }
+    1
+}
+
+/// Apply the CS4245 ADC speed-family and MCLK settings for a supported rate.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "system" fn dgx_oxygen_configure_adc_rate(
+    callbacks: DgxRegisterIoCallbacks,
+    rate_hz: u32,
+) -> u32 {
+    let mut controller = OxygenController::new(CallbackRegisterIo { callbacks });
+    let Ok(adc_control) = controller.read_cs4245_register(Cs4245Register::AdcControl) else {
+        return 0;
+    };
+    let Ok(mclk) = controller.read_cs4245_register(Cs4245Register::MclkFrequency) else {
+        return 0;
+    };
+    let Some((next_adc_control, next_mclk)) = configure_adc_clock(adc_control, mclk, rate_hz)
+    else {
+        return 0;
+    };
+    if controller
+        .write_cs4245_register(Cs4245Register::AdcControl, next_adc_control)
         .is_err()
         || controller
             .write_cs4245_register(Cs4245Register::MclkFrequency, next_mclk)
