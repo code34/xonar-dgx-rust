@@ -878,7 +878,14 @@ mod tests {
         let io = controller.into_inner();
         assert_eq!(
             io.writes16,
-            vec![(reg::GPIO_CONTROL, 0x01E0), (reg::GPIO_DATA, 0x0160),]
+            vec![
+                (reg::INTERRUPT_MASK, 0),
+                (reg::I2S_MULTICH_FORMAT, 0x011A),
+                (reg::I2S_A_FORMAT, 0x011A),
+                (reg::PLAY_ROUTING, 0x00E4),
+                (reg::GPIO_CONTROL, 0x01E0),
+                (reg::GPIO_DATA, 0x0160),
+            ]
         );
         assert_eq!(io.delays_ms, vec![2_500]);
     }
