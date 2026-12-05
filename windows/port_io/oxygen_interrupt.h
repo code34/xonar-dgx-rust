@@ -23,6 +23,16 @@ extern "C" {
 #define DGX_SPDIF_W1C_MASK 0xE000
 
 /*
+ * The callback runs at DISPATCH_LEVEL. It must be nonpaged and nonblocking;
+ * schedule PASSIVE_LEVEL work separately when required.
+ */
+typedef VOID (NTAPI *DGX_INTERRUPT_DEFERRED_CALLBACK)(
+    PVOID Context,
+    ULONG PendingStatus,
+    ULONG ElapsedChannels
+);
+
+/*
  * Allocate this state from nonpaged memory and keep it alive until after
  * DgxDisconnectInterruptSync returns. Mutations of InterruptMask and
  * RunningChannels must be serialized with the same IInterruptSync object.
@@ -34,6 +44,9 @@ typedef struct _DGX_INTERRUPT_STATE {
     USHORT RunningChannels;
     volatile LONG PendingStatus;
     volatile LONG PendingElapsedChannels;
+    KDPC DeferredDpc;
+    DGX_INTERRUPT_DEFERRED_CALLBACK DeferredCallback;
+    PVOID DeferredContext;
 } DGX_INTERRUPT_STATE, *PDGX_INTERRUPT_STATE;
 
 NTSTATUS DgxConnectInterruptSync(
@@ -43,7 +56,12 @@ NTSTATUS DgxConnectInterruptSync(
     PINTERRUPTSYNC* InterruptSync
 );
 
-VOID DgxDisconnectInterruptSync(PINTERRUPTSYNC* InterruptSync);
+// Call at PASSIVE_LEVEL. Disconnects the ISR, removes a queued DPC, and waits
+// for queued DPCs to finish before the caller frees State.
+VOID DgxDisconnectInterruptSync(
+    PINTERRUPTSYNC* InterruptSync,
+    PDGX_INTERRUPT_STATE State
+);
 
 /* Pure no_std Rust policy function; the C++ layer retains all WDK I/O. */
 ULONGLONG dgx_oxygen_interrupt_plan(
