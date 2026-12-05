@@ -2,6 +2,7 @@
 #include <portcls.h>
 
 #include "../port_io/oxygen_port_io.h"
+#include "wavert_miniport.h"
 
 namespace {
 
@@ -26,8 +27,6 @@ NTSTATUS DgxStartDevice(
     PIRP Irp,
     PRESOURCELIST ResourceList)
 {
-    UNREFERENCED_PARAMETER(Irp);
-
     if (DeviceObject == nullptr || ResourceList == nullptr) {
         return STATUS_INVALID_PARAMETER;
     }
@@ -62,8 +61,14 @@ NTSTATUS DgxStartDevice(
     context->Interrupt = interruptDescriptor;
     context->ResourcesValidated = TRUE;
 
-    // Deliberately do not touch hardware registers or connect an ISR yet.
-    // The next layer must own interrupt synchronization and device startup.
+    // Register the WaveRT render filter. NewStream remains fail-closed until
+    // the real DMA stream state machine and notification path are complete.
+    status = DgxInstallWaveFilter(DeviceObject, Irp, ResourceList);
+    if (!NT_SUCCESS(status)) {
+        context->ResourcesValidated = FALSE;
+        return status;
+    }
+
     return STATUS_SUCCESS;
 }
 
