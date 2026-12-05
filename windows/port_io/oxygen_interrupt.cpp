@@ -21,68 +21,82 @@ static NTSTATUS NTAPI DgxOxygenInterruptServiceRoutine(
         return STATUS_UNSUCCESSFUL;
     }
 
-    // PortCls may share this interrupt. Claim only a non-zero device status.
-    if (status == 0) {
+    // The Rust no_std core owns the status decode and mask policy. This call
+    // performs no allocation, locking, port I/O or deferred work.
+    const ULONGLONG plan = dgx_oxygen_interrupt_plan(
+        status,
+        static_cast<UCHAR>(state->RunningChannels & 0x00FF),
+        state->InterruptMask);
+
+    // PortCls may share this interrupt. A zero status is not ours.
+    if ((plan & DGX_PLAN_CLAIMED) == 0) {
         return STATUS_UNSUCCESSFUL;
     }
 
-    const USHORT clear = static_cast<USHORT>(status & DGX_INT_CLEAR_MASK);
-    if (clear != 0) {
-        if ((clear & DGX_INT_SPDIF_INPUT_DETECT) != 0) {
-            // The deferred SPDIF worker must re-enable this source later.
-            state->InterruptMask = static_cast<USHORT>(
-                state->InterruptMask & ~DGX_INT_SPDIF_INPUT_DETECT);
-        }
+    const USHORT clear = static_cast<USHORT>(
+        (plan & DGX_PLAN_ACK_MASK) >> 24);
+    const USHORT nextMask = static_cast<USHORT>(
+        (plan & DGX_PLAN_NEXT_MASK) >> 8);
+    state->InterruptMask = nextMask;
 
+    if (clear != 0) {
         // Match the upstream Oxygen driver's mask-toggle acknowledgement.
         (void)DgxPortWrite16(
             state->PortBase,
             state->PortLength,
             DGX_OXYGEN_INTERRUPT_MASK,
-            static_cast<USHORT>(state->InterruptMask & ~clear));
+            static_cast<USHORT>(nextMask & ~clear));
         (void)DgxPortWrite16(
             state->PortBase,
             state->PortLength,
             DGX_OXYGEN_INTERRUPT_MASK,
-            state->InterruptMask);
+            nextMask);
     }
 
     const USHORT elapsed = static_cast<USHORT>(
-        status & state->RunningChannels);
+        plan & DGX_PLAN_ELAPSED_MASK);
     if (elapsed != 0) {
         InterlockedOr(
             &state->PendingElapsedChannels,
             static_cast<LONG>(elapsed));
     }
 
-    // These flags are consumed later by the miniport's DPC/service-group path.
-    const USHORT deferred = static_cast<USHORT>(
-        status & (DGX_INT_SPDIF_INPUT_DETECT | DGX_INT_GPIO |
-                  DGX_INT_MIDI | DGX_INT_AC97));
+    USHORT deferred = 0;
+    if ((plan & DGX_PLAN_FLAG_SPDIF) != 0) {
+        deferred |= DGX_INT_SPDIF_INPUT_DETECT;
+    }
+    if ((plan & DGX_PLAN_FLAG_GPIO) != 0) {
+        deferred |= DGX_INT_GPIO;
+    }
+    if ((plan & DGX_PLAN_FLAG_MIDI) != 0) {
+        deferred |= DGX_INT_MIDI;
+    }
+    if ((plan & DGX_PLAN_FLAG_AC97) != 0) {
+        deferred |= DGX_INT_AC97;
+    }
     if (deferred != 0) {
         InterlockedOr(&state->PendingStatus, static_cast<LONG>(deferred));
     }
 
-    if ((status & DGX_INT_SPDIF_INPUT_DETECT) != 0) {
+    if ((plan & DGX_PLAN_FLAG_SPDIF) != 0) {
         ULONG spdifControl = 0;
         if (DgxPortRead32(
                 state->PortBase,
                 state->PortLength,
                 DGX_OXYGEN_SPDIF_CONTROL,
-                &spdifControl)) {
-            if ((spdifControl & DGX_SPDIF_W1C_MASK) != 0) {
-                // Write back the sampled value: this acknowledges asserted
-                // W1C status bits while preserving the register's RW controls.
-                (void)DgxPortWrite32(
-                    state->PortBase,
-                    state->PortLength,
-                    DGX_OXYGEN_SPDIF_CONTROL,
-                    spdifControl);
-            }
+                &spdifControl) &&
+            (spdifControl & DGX_SPDIF_W1C_MASK) != 0) {
+            // Write back the sampled value: acknowledge asserted W1C bits
+            // while preserving the register's read/write control fields.
+            (void)DgxPortWrite32(
+                state->PortBase,
+                state->PortLength,
+                DGX_OXYGEN_SPDIF_CONTROL,
+                spdifControl);
         }
     }
 
-    // As in the upstream handler, a non-zero controller status is claimed.
+    // A non-zero controller status is claimed, including unknown status bits.
     return STATUS_SUCCESS;
 }
 
