@@ -1,3 +1,51 @@
+    #[test]
+    fn dma_register_offsets_match_oxygen_register_map() {
+        assert_eq!(reg::DMA_A_ADDRESS, 0x00);
+        assert_eq!(reg::DMA_MULTICH_ADDRESS, 0x20);
+        assert_eq!(reg::DMA_MULTICH_COUNT, 0x24);
+        assert_eq!(reg::DMA_MULTICH_TCOUNT, 0x28);
+        assert_eq!(reg::DMA_STATUS, 0x40);
+        assert_eq!(reg::DMA_FLUSH, 0xE1);
+    }
+
+    #[test]
+    fn dma_engine_limits_match_oxygen_counter_widths() {
+        assert_eq!(DmaEngine::Stereo.counter_bits(), 16);
+        assert_eq!(DmaEngine::Stereo.max_buffer_bytes(), 262_144);
+        assert_eq!(DmaEngine::Multichannel.counter_bits(), 24);
+        assert_eq!(DmaEngine::Multichannel.max_buffer_bytes(), 67_108_864);
+        assert_eq!(DMA_MIN_PERIOD_BYTES, 64);
+    }
+
+    #[test]
+    fn dma_counts_are_programmed_as_dwords_minus_one() {
+        let config = DmaTransferConfig::new(DmaEngine::Stereo, 0x0010_0000, 4096, 1024)
+            .expect("valid DMA ring");
+        assert_eq!(config.base_address, 0x0010_0000);
+        assert_eq!(config.buffer_count_dwords_minus_one, 1023);
+        assert_eq!(config.period_count_dwords_minus_one, 255);
+    }
+
+    #[test]
+    fn dma_validation_rejects_unsupported_buffer_sizes_and_addresses() {
+        assert_eq!(
+            DmaTransferConfig::new(DmaEngine::Stereo, 0x1000, 262_148, 1024),
+            Err(DmaConfigError::BufferExceedsEngineLimit)
+        );
+        assert_eq!(
+            DmaTransferConfig::new(DmaEngine::Stereo, 0x1000, 4096, 60),
+            Err(DmaConfigError::PeriodTooSmall)
+        );
+        assert_eq!(
+            DmaTransferConfig::new(DmaEngine::Stereo, 0x1000, 4096, 1022),
+            Err(DmaConfigError::NotDwordAligned)
+        );
+        assert_eq!(
+            DmaTransferConfig::new(DmaEngine::Stereo, 0xFFFF_F000, 8192, 1024),
+            Err(DmaConfigError::AddressExceeds32Bit)
+        );
+    }
+
 //! Side-effect-free register and codec protocol model for the Xonar DGX.
 //!
 //! Register definitions are cross-checked against the Linux kernel's
@@ -277,54 +325,6 @@ impl DmaTransferConfig {
         })
     }
 }
-
-    #[test]
-    fn dma_register_offsets_match_oxygen_register_map() {
-        assert_eq!(reg::DMA_A_ADDRESS, 0x00);
-        assert_eq!(reg::DMA_MULTICH_ADDRESS, 0x20);
-        assert_eq!(reg::DMA_MULTICH_COUNT, 0x24);
-        assert_eq!(reg::DMA_MULTICH_TCOUNT, 0x28);
-        assert_eq!(reg::DMA_STATUS, 0x40);
-        assert_eq!(reg::DMA_FLUSH, 0xE1);
-    }
-
-    #[test]
-    fn dma_engine_limits_match_oxygen_counter_widths() {
-        assert_eq!(DmaEngine::Stereo.counter_bits(), 16);
-        assert_eq!(DmaEngine::Stereo.max_buffer_bytes(), 262_144);
-        assert_eq!(DmaEngine::Multichannel.counter_bits(), 24);
-        assert_eq!(DmaEngine::Multichannel.max_buffer_bytes(), 67_108_864);
-        assert_eq!(DMA_MIN_PERIOD_BYTES, 64);
-    }
-
-    #[test]
-    fn dma_counts_are_programmed_as_dwords_minus_one() {
-        let config = DmaTransferConfig::new(DmaEngine::Stereo, 0x0010_0000, 4096, 1024)
-            .expect("valid DMA ring");
-        assert_eq!(config.base_address, 0x0010_0000);
-        assert_eq!(config.buffer_count_dwords_minus_one, 1023);
-        assert_eq!(config.period_count_dwords_minus_one, 255);
-    }
-
-    #[test]
-    fn dma_validation_rejects_unsupported_buffer_sizes_and_addresses() {
-        assert_eq!(
-            DmaTransferConfig::new(DmaEngine::Stereo, 0x1000, 262_148, 1024),
-            Err(DmaConfigError::BufferExceedsEngineLimit)
-        );
-        assert_eq!(
-            DmaTransferConfig::new(DmaEngine::Stereo, 0x1000, 4096, 60),
-            Err(DmaConfigError::PeriodTooSmall)
-        );
-        assert_eq!(
-            DmaTransferConfig::new(DmaEngine::Stereo, 0x1000, 4096, 1022),
-            Err(DmaConfigError::NotDwordAligned)
-        );
-        assert_eq!(
-            DmaTransferConfig::new(DmaEngine::Stereo, 0xFFFF_F000, 8192, 1024),
-            Err(DmaConfigError::AddressExceeds32Bit)
-        );
-    }
 
 #[cfg(test)]
 mod tests {
