@@ -88,3 +88,12 @@ This is not yet a running audio interrupt path: the adapter's StartDevice routin
 The helper calls the Rust no_std `dgx_oxygen_dma_plan` function, which validates the engine's buffer limit, 32-bit address range, dword alignment, minimum period, and period/buffer relationship, then returns the buffer and period count-register values. This matches the CMI8788's single-base, contiguous cyclic DMA model; it does not use scatter/gather. The helper is WDK build code only at this stage: no WaveRT miniport calls it yet, and no stream is exposed to Windows.
 
 References: [IPortWaveRTStream::AllocateContiguousPagesForMdl](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/portcls/nf-portcls-iportwavertstream-allocatecontiguouspagesformdl), [GetPhysicalPageAddress and GetPhysicalPagesCount](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/portcls/nn-portcls-iportwavertstream), [IMiniportWaveRTStream::AllocateAudioBuffer](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/portcls/nf-portcls-iminiportwavertstream-allocateaudiobuffer).
+
+
+## Initial WaveRT filter registration
+
+`windows/adapter/wavert_miniport.cpp` now supplies a minimal `IMiniportWaveRT` implementation and registers a WaveRT port/miniport pair from `StartDevice`. The filter currently advertises only two-channel PCM at the DGX's documented 44.1, 48 and 96 kHz rates, with 16- and 24-bit samples. Its `DataRangeIntersection` delegates to PortCls' default handler.
+
+This is deliberately an enumeration scaffold, not a working audio endpoint: `NewStream` returns `STATUS_NOT_SUPPORTED`; no topology miniport/bridge pin is registered; no DMA buffer is allocated by a stream; and no hardware register is programmed. Do not expect playback or capture to work. The next implementation step is the WaveRT stream object, with its allocation, state, position and notification methods, before enabling any DMA channel.
+
+Microsoft references: [IMiniportWaveRT](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/portcls/nn-portcls-iminiportwavert), [IPort::Init](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/portcls/nf-portcls-iport-init), [WaveRT miniport driver](https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/wavert-miniport-driver).
