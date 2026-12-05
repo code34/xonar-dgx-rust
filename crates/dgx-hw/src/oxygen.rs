@@ -413,7 +413,9 @@ impl DmaTransferConfig {
         if buffer_bytes > engine.max_buffer_bytes() {
             return Err(DmaConfigError::BufferExceedsEngineLimit);
         }
-        if !buffer_bytes.is_multiple_of(DMA_WORD_BYTES) || !period_bytes.is_multiple_of(DMA_WORD_BYTES) {
+        if !buffer_bytes.is_multiple_of(DMA_WORD_BYTES)
+            || !period_bytes.is_multiple_of(DMA_WORD_BYTES)
+        {
             return Err(DmaConfigError::NotDwordAligned);
         }
         if !dma_address.is_multiple_of(u64::from(DMA_WORD_BYTES)) {
