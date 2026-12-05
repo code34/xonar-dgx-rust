@@ -9,8 +9,11 @@
 - [x] Match the exact PCI/subsystem ID against the upstream Linux Oxygen driver.
 - [x] Inspect DG/DGX board-specific initialization, GPIO and codec paths.
 - [x] Record the CS4245 register map and SPI transaction layout.
+- [x] Model DAC/ADC clock-family and MCLK selection from the DGX driver.
+- [x] Model Oxygen DMA register offsets, 32-bit base address and counter limits.
 - [ ] Verify runtime codec IDs/revisions and clocking on the physical card.
-- [ ] Document PCI BARs, DMA constraints, interrupts and power behavior.
+- [ ] Confirm PCI BARs, DMA address width, interrupts and power behavior on Windows.
+- [ ] Prototype WaveRT contiguous-buffer allocation below 4 GiB.
 - [ ] Record source and confidence for every hardware claim.
 
 ## Phase 2 — Windows kernel feasibility
