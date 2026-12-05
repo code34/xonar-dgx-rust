@@ -70,13 +70,14 @@ static NTSTATUS NTAPI DgxOxygenInterruptServiceRoutine(
                 state->PortLength,
                 DGX_OXYGEN_SPDIF_CONTROL,
                 &spdifControl)) {
-            const ULONG acknowledged = spdifControl & DGX_SPDIF_W1C_MASK;
-            if (acknowledged != 0) {
+            if ((spdifControl & DGX_SPDIF_W1C_MASK) != 0) {
+                // Write back the sampled value: this acknowledges asserted
+                // W1C status bits while preserving the register's RW controls.
                 (void)DgxPortWrite32(
                     state->PortBase,
                     state->PortLength,
                     DGX_OXYGEN_SPDIF_CONTROL,
-                    acknowledged);
+                    spdifControl);
             }
         }
     }
