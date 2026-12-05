@@ -131,6 +131,14 @@ static PCFILTER_DESCRIPTOR g_DgxWaveFilterDescriptor = {
 };
 }
 
+ULONG DgxConfigureDacRate(PDGX_ADAPTER_CONTEXT Context, ULONG RateHz)
+{
+    if (Context == nullptr) {
+        return 0;
+    }
+    return dgx_oxygen_configure_dac_rate(DgxBuildRegisterIo(Context), RateHz);
+}
+
 void* DgxWaveMiniport::operator new(
     size_t Size,
     POOL_FLAGS PoolFlags,
