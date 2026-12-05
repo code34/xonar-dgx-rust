@@ -101,6 +101,16 @@ static PKSDATARANGE g_DgxPcmRangePointers[] = {
     reinterpret_cast<PKSDATARANGE>(&g_DgxPcmRanges[11])
 };
 
+static PKSDATARANGE g_DgxCapturePcmRangePointers[] = {
+    reinterpret_cast<PKSDATARANGE>(&g_DgxPcmRanges[0]),
+    reinterpret_cast<PKSDATARANGE>(&g_DgxPcmRanges[1]),
+    reinterpret_cast<PKSDATARANGE>(&g_DgxPcmRanges[2]),
+    reinterpret_cast<PKSDATARANGE>(&g_DgxPcmRanges[3]),
+    reinterpret_cast<PKSDATARANGE>(&g_DgxPcmRanges[4]),
+    reinterpret_cast<PKSDATARANGE>(&g_DgxPcmRanges[5])
+};
+
+
 static KSDATARANGE g_DgxAnalogBridgeRange = {
     sizeof(KSDATARANGE),
     0,
@@ -140,7 +150,7 @@ static PCPIN_DESCRIPTOR g_DgxWavePins[] = {
         1, 1, 0, nullptr,
         {
             0, nullptr, 0, nullptr,
-            RTL_NUMBER_OF(g_DgxPcmRangePointers), g_DgxPcmRangePointers,
+            RTL_NUMBER_OF(g_DgxCapturePcmRangePointers), g_DgxCapturePcmRangePointers,
             KSPIN_DATAFLOW_OUT, KSPIN_COMMUNICATION_SINK,
             &KSCATEGORY_AUDIO, nullptr, 0
         }
