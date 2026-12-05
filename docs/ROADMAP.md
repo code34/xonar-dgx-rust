@@ -22,7 +22,8 @@
 - [ ] Record source and confidence for every hardware claim.
 
 ## Phase 2 — Windows kernel feasibility
-- [x] Select PortCls + WaveRT as the target architecture for the PCI/DMA audio adapter.
+- [x] Select the PortCls adapter architecture for the PCI/DMA audio device.
+- [ ] Prove WaveRT contiguous-buffer allocation and position reporting on this 32-bit-DMA controller; compare WaveCyclic if it cannot meet the hardware constraints.
 - [x] Document the PortCls StartDevice/IResourceList resource lifecycle.
 - [x] Add an unbuilt WDK port-I/O helper scaffold for CMI8788 BAR0.
 - [ ] Compile and validate the WDK helper against the Windows 10 22H2 WDK.
