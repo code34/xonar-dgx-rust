@@ -136,7 +136,7 @@ mod tests {
 
         assert!(plan.inspect_spdif_control);
         assert_eq!(plan.next_interrupt_mask, status::GPIO);
-        assert_eq!(plan.mask_ack_writes, Some([0, status::GPIO]));
+        assert_eq!(plan.mask_ack_writes, Some([status::GPIO, status::GPIO]));
     }
 
     #[test]
