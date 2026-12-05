@@ -248,9 +248,11 @@ VOID DgxDisconnectInterruptSync(
 
     if (State != nullptr) {
         (void)KeRemoveQueueDpc(&State->DeferredDpc);
-        // This is a teardown-only global barrier. It guarantees that no DPC
-        // can still dereference State when the owning miniport frees it.
-        KeFlushQueuedDpcs();
+    }
+    // This is a teardown-only global barrier. It guarantees that no DPC can
+    // still dereference its context when the owning miniport frees the state.
+    KeFlushQueuedDpcs();
+    if (State != nullptr) {
         State->DeferredCallback = nullptr;
         State->DeferredContext = nullptr;
     }
