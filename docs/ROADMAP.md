@@ -29,9 +29,9 @@
 - [x] Add typed PortCls translated-interrupt enumeration helper (descriptor inspection only; ISR not implemented).
 - [x] Add minimal PortCls DriverEntry/AddDevice/StartDevice resource-probe skeleton (not yet WDK-compiled; no audio subdevices or ISR).
 - [x] Model CMI8788 interrupt status decoding and acknowledgement plan in tested Rust code.
-- [ ] Compile and validate the WDK helper against the Windows 10 22H2 WDK.
+- [ ] Complete WDK build and API validation; CI currently compiles the probe but the NuGet ApiValidator step is bypassed pending a working validator path.
 - [ ] Prototype the smallest Rust kernel integration against documented WDK interfaces.
-- [ ] Verify PnP, resource mapping, interrupt and DMA requirements.
+- [x] Add a reusable PortCls IInterruptSync helper and Oxygen ISR decode/ack path (not yet connected to a miniport or hardware-tested).\n- [ ] Verify PnP, resource mapping, interrupt and DMA requirements.
 - [ ] Determine whether a narrow C ABI/WDK shim is necessary; isolate it if so.
 - [ ] Define test-signing, recovery and hardware test procedures.
 
