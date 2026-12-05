@@ -57,6 +57,10 @@ ULONGLONG dgx_oxygen_interrupt_plan(
 #define DGX_PLAN_NEXT_MASK     0x0000000000FFFF00ULL
 #define DGX_PLAN_ACK_MASK      0x000000FFFF000000ULL
 #define DGX_PLAN_FLAGS_MASK    0x00000F0000000000ULL
+#define DGX_PLAN_FLAG_SPDIF    (1ULL << 40)
+#define DGX_PLAN_FLAG_GPIO     (1ULL << 41)
+#define DGX_PLAN_FLAG_MIDI     (1ULL << 42)
+#define DGX_PLAN_FLAG_AC97     (1ULL << 43)
 
 #ifdef __cplusplus
 }
