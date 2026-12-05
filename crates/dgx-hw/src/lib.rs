@@ -3,9 +3,7 @@
 
 pub mod oxygen;
 
-pub use dgx_protocol::{
-    ASUS_SUBSYSTEM_ID, DEVICE_REVISION, PCI_DEVICE_ID, PCI_VENDOR_ID,
-};
+pub use dgx_protocol::{ASUS_SUBSYSTEM_ID, DEVICE_REVISION, PCI_DEVICE_ID, PCI_VENDOR_ID};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DeviceIdentity {
