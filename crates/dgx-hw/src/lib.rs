@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod oxygen;
+pub mod pci;
 
 pub use dgx_protocol::{ASUS_SUBSYSTEM_ID, DEVICE_REVISION, PCI_DEVICE_ID, PCI_VENDOR_ID};
 
