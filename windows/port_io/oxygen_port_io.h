@@ -15,6 +15,14 @@ NTSTATUS DgxFindBar0Port(
     ULONG* PortLength
 );
 
+/* InterruptIndex is an ordinal among CmResourceTypeInterrupt entries only. */
+ULONG DgxGetInterruptCount(PRESOURCELIST ResourceList);
+NTSTATUS DgxGetTranslatedInterrupt(
+    PRESOURCELIST ResourceList,
+    ULONG InterruptIndex,
+    PCM_PARTIAL_RESOURCE_DESCRIPTOR Descriptor
+);
+
 BOOLEAN DgxPortRead8(PUCHAR PortBase, ULONG PortLength, UCHAR Offset, UCHAR* Value);
 BOOLEAN DgxPortRead16(PUCHAR PortBase, ULONG PortLength, UCHAR Offset, USHORT* Value);
 BOOLEAN DgxPortRead32(PUCHAR PortBase, ULONG PortLength, UCHAR Offset, ULONG* Value);
