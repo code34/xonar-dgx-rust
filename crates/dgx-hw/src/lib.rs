@@ -1,6 +1,7 @@
 //! Hardware identity and verified, side-effect-free hardware protocol models.
 #![forbid(unsafe_code)]
 
+pub mod interrupt;
 pub mod oxygen;
 pub mod pci;
 
