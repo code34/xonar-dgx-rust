@@ -19,6 +19,7 @@ constexpr UCHAR kRecordFormatRegister = 0x4A;
 constexpr UCHAR kRecordRoutingRegister = 0xC2;
 constexpr UCHAR kI2sAFormatRegister = 0x62;
 constexpr USHORT kI2sLeftJustified = 0x0008;
+constexpr USHORT kI2sMaster = 0x0100;
 constexpr UCHAR kDmaStatusRegister = 0x40;
 constexpr UCHAR kDmaPauseRegister = 0x41;
 constexpr UCHAR kPlayChannelsRegister = 0x43;
@@ -254,7 +255,7 @@ STDMETHODIMP_(NTSTATUS) DgxWaveRtStream::SetFormat(PKSDATAFORMAT DataFormat)
     // The DGX CS4245 is configured for left-justified serial audio by the
     // board driver. Keep the CMI8788 I2S formatter in the same mode.
     const USHORT i2sFormat = static_cast<USHORT>(
-        rate | mclk | i2sBits | kI2sLeftJustified);
+        rate | mclk | i2sBits | kI2sLeftJustified | kI2sMaster);
 
     if (m_Capture) {
         // Recording engine A receives the CS4245's first I2S ADC pair.
