@@ -44,6 +44,7 @@ public:
 private:
     volatile LONG m_References;
     PDGX_ADAPTER_CONTEXT m_Context;
+    PUNKNOWN m_UnknownAdapter;
 };
 
 NTSTATUS DgxInstallWaveFilter(
