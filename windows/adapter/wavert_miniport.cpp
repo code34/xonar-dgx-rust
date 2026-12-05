@@ -654,27 +654,34 @@ STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::NewStream(
     }
     *Stream = nullptr;
 
-    if (InterlockedCompareExchange(&m_Context->StreamActive, 1, 0) != 0) {
+    volatile LONG* activeFlag = Capture
+        ? &m_Context->CaptureStreamActive
+        : &m_Context->RenderStreamActive;
+    if (InterlockedCompareExchange(activeFlag, 1, 0) != 0) {
         return STATUS_DEVICE_BUSY;
     }
 
     auto* stream = new (POOL_FLAG_NON_PAGED, kPoolTag)
         DgxWaveRtStream(this, PortStream, m_Context, Capture);
     if (stream == nullptr) {
-        InterlockedExchange(&m_Context->StreamActive, 0);
+        InterlockedExchange(activeFlag, 0);
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
     NTSTATUS status = stream->SetFormat(DataFormat);
     if (!NT_SUCCESS(status)) {
         stream->Release();
-        InterlockedExchange(&m_Context->StreamActive, 0);
+        InterlockedExchange(activeFlag, 0);
         return status;
     }
 
     KIRQL oldIrql;
     KeAcquireSpinLock(&m_Context->RegisterLock, &oldIrql);
-    m_Context->ActiveStream = stream;
+    if (Capture) {
+        m_Context->ActiveCaptureStream = stream;
+    } else {
+        m_Context->ActiveRenderStream = stream;
+    }
     KeReleaseSpinLock(&m_Context->RegisterLock, oldIrql);
 
     *Stream = static_cast<IMiniportWaveRTStream*>(stream);
