@@ -108,6 +108,7 @@ pub trait RegisterIo {
     fn read8(&mut self, register: u8) -> u8;
     fn write8(&mut self, register: u8, value: u8);
     fn write16(&mut self, register: u8, value: u16);
+    fn write32(&mut self, register: u8, value: u32);
     fn delay_us(&mut self, microseconds: u32);
     fn delay_ms(&mut self, milliseconds: u32);
 }
@@ -163,6 +164,50 @@ impl<I: RegisterIo> OxygenController<I> {
             CS4245_SPI_CONTROL,
             Cs4245Write::new(register, value).packed(),
         )
+    }
+
+    pub fn program_dma(
+        &mut self,
+        channel: DmaChannel,
+        config: DmaTransferConfig,
+    ) -> Result<(), DmaConfigError> {
+        if channel.engine() != config.engine {
+            return Err(DmaConfigError::EngineChannelMismatch);
+        }
+        let registers = channel.registers();
+        self.io.write32(registers.base_address, config.base_address);
+        match config.engine {
+            DmaEngine::Stereo => {
+                self.io.write16(
+                    registers.buffer_count,
+                    config.buffer_count_dwords_minus_one as u16,
+                );
+                self.io.write16(
+                    registers.period_count,
+                    config.period_count_dwords_minus_one as u16,
+                );
+            }
+            DmaEngine::Multichannel => {
+                self.io.write32(
+                    registers.buffer_count,
+                    config.buffer_count_dwords_minus_one,
+                );
+                self.io.write32(
+                    registers.period_count,
+                    config.period_count_dwords_minus_one,
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Toggle the selected DMA channel's flush bit, as the upstream prepare path does.
+    pub fn flush_dma(&mut self, channel: DmaChannel) {
+        let mask = channel.interrupt_mask();
+        let current = self.io.read8(reg::DMA_FLUSH);
+        self.io.write8(reg::DMA_FLUSH, current | mask);
+        let current = self.io.read8(reg::DMA_FLUSH);
+        self.io.write8(reg::DMA_FLUSH, current & !mask);
     }
 
     pub fn into_inner(self) -> I {
@@ -349,6 +394,72 @@ pub const DGX_POWER_ON_PLAN: DgxPowerOnPlan = DgxPowerOnPlan {
 
 /// Oxygen DMA engine variants. The multichannel engine has a wider counter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum DmaChannel {
+    A = 0,
+    B = 1,
+    C = 2,
+    Spdif = 3,
+    Multichannel = 4,
+    Ac97 = 5,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DmaRegisters {
+    pub base_address: u8,
+    pub buffer_count: u8,
+    pub period_count: u8,
+}
+
+impl DmaChannel {
+    pub const fn engine(self) -> DmaEngine {
+        match self {
+            Self::Multichannel => DmaEngine::Multichannel,
+            _ => DmaEngine::Stereo,
+        }
+    }
+
+    pub const fn registers(self) -> DmaRegisters {
+        match self {
+            Self::A => DmaRegisters {
+                base_address: reg::DMA_A_ADDRESS,
+                buffer_count: reg::DMA_A_COUNT,
+                period_count: reg::DMA_A_TCOUNT,
+            },
+            Self::B => DmaRegisters {
+                base_address: reg::DMA_B_ADDRESS,
+                buffer_count: reg::DMA_B_COUNT,
+                period_count: reg::DMA_B_TCOUNT,
+            },
+            Self::C => DmaRegisters {
+                base_address: reg::DMA_C_ADDRESS,
+                buffer_count: reg::DMA_C_COUNT,
+                period_count: reg::DMA_C_TCOUNT,
+            },
+            Self::Spdif => DmaRegisters {
+                base_address: reg::DMA_SPDIF_ADDRESS,
+                buffer_count: reg::DMA_SPDIF_COUNT,
+                period_count: reg::DMA_SPDIF_TCOUNT,
+            },
+            Self::Multichannel => DmaRegisters {
+                base_address: reg::DMA_MULTICH_ADDRESS,
+                buffer_count: reg::DMA_MULTICH_COUNT,
+                period_count: reg::DMA_MULTICH_TCOUNT,
+            },
+            Self::Ac97 => DmaRegisters {
+                base_address: reg::DMA_AC97_ADDRESS,
+                buffer_count: reg::DMA_AC97_COUNT,
+                period_count: reg::DMA_AC97_TCOUNT,
+            },
+        }
+    }
+
+    pub const fn interrupt_mask(self) -> u8 {
+        1 << (self as u8)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DmaEngine {
     Stereo,
     Multichannel,
@@ -384,12 +495,14 @@ pub enum DmaConfigError {
     NotDwordAligned,
     AddressNotDwordAligned,
     AddressExceeds32Bit,
+    EngineChannelMismatch,
 }
 
 /// Validated values for the Oxygen base-address and dword-count registers.
 /// The hardware receives one base address and cycles through one contiguous buffer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DmaTransferConfig {
+    pub engine: DmaEngine,
     pub base_address: u32,
     pub buffer_count_dwords_minus_one: u32,
     pub period_count_dwords_minus_one: u32,
@@ -430,6 +543,7 @@ impl DmaTransferConfig {
         }
 
         Ok(Self {
+            engine,
             base_address: dma_address as u32,
             buffer_count_dwords_minus_one: buffer_bytes / DMA_WORD_BYTES - 1,
             period_count_dwords_minus_one: period_bytes / DMA_WORD_BYTES - 1,
@@ -445,6 +559,7 @@ mod tests {
     struct MockIo {
         writes: Vec<(u8, u8)>,
         writes16: Vec<(u8, u16)>,
+        writes32: Vec<(u8, u32)>,
         busy_reads_remaining: u8,
         spi_data1: u8,
         delays_us: Vec<u32>,
@@ -469,6 +584,10 @@ mod tests {
 
         fn write16(&mut self, register: u8, value: u16) {
             self.writes16.push((register, value));
+        }
+
+        fn write32(&mut self, register: u8, value: u32) {
+            self.writes32.push((register, value));
         }
 
         fn delay_us(&mut self, microseconds: u32) {
@@ -650,6 +769,60 @@ mod tests {
         assert_eq!(DGX_POWER_ON_PLAN.gpio_direction, 0x01E0);
         assert_eq!(DGX_POWER_ON_PLAN.gpio_data_after_anti_pop, 0x0160);
         assert_eq!(DGX_POWER_ON_PLAN.anti_pop_delay_ms, 2_500);
+    }
+
+    #[test]
+    fn dma_programming_uses_channel_registers_and_correct_counter_widths() {
+        let mut controller = OxygenController::new(MockIo::default());
+        let stereo = DmaTransferConfig::new(DmaEngine::Stereo, 0x0010_0000, 4096, 1024)
+            .expect("valid stereo DMA ring");
+        assert_eq!(controller.program_dma(DmaChannel::A, stereo), Ok(()));
+        let io = controller.into_inner();
+        assert_eq!(io.writes32, vec![(reg::DMA_A_ADDRESS, 0x0010_0000)]);
+        assert_eq!(io.writes16, vec![(reg::DMA_A_COUNT, 1023), (reg::DMA_A_TCOUNT, 255)]);
+    }
+
+    #[test]
+    fn multichannel_dma_uses_24_bit_dword_counters() {
+        let mut controller = OxygenController::new(MockIo::default());
+        let multichannel =
+            DmaTransferConfig::new(DmaEngine::Multichannel, 0x0020_0000, 1_048_576, 1024)
+                .expect("valid multichannel DMA ring");
+        assert_eq!(
+            controller.program_dma(DmaChannel::Multichannel, multichannel),
+            Ok(())
+        );
+        let io = controller.into_inner();
+        assert_eq!(
+            io.writes32,
+            vec![
+                (reg::DMA_MULTICH_ADDRESS, 0x0020_0000),
+                (reg::DMA_MULTICH_COUNT, 262_143),
+                (reg::DMA_MULTICH_TCOUNT, 255),
+            ]
+        );
+    }
+
+    #[test]
+    fn dma_programming_rejects_engine_channel_mismatch() {
+        let mut controller = OxygenController::new(MockIo::default());
+        let config = DmaTransferConfig::new(DmaEngine::Multichannel, 0x1000, 4096, 1024)
+            .expect("valid multichannel config");
+        assert_eq!(
+            controller.program_dma(DmaChannel::A, config),
+            Err(DmaConfigError::EngineChannelMismatch)
+        );
+        assert!(controller.into_inner().writes32.is_empty());
+    }
+
+    #[test]
+    fn dma_flush_toggles_the_selected_channel_bit() {
+        let mut controller = OxygenController::new(MockIo::default());
+        controller.flush_dma(DmaChannel::Multichannel);
+        assert_eq!(
+            controller.into_inner().writes,
+            vec![(reg::DMA_FLUSH, 0x10), (reg::DMA_FLUSH, 0x00)]
+        );
     }
 
     #[test]
