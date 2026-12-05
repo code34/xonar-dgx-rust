@@ -33,6 +33,7 @@ pub enum PciResourceError {
     EmptyPortWindow,
     AddressOverflow,
     RegisterOutsideWindow { offset: u8, width: u8, length: u32 },
+    MisalignedRegisterAccess { offset: u8, width: u8 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,11 +96,18 @@ impl OxygenPortWindow {
         register_offset: u8,
         width: PortAccessWidth,
     ) -> Result<u64, PciResourceError> {
-        let end = u32::from(register_offset) + u32::from(width.bytes());
+        let access_width = width.bytes();
+        if !register_offset.is_multiple_of(access_width) {
+            return Err(PciResourceError::MisalignedRegisterAccess {
+                offset: register_offset,
+                width: access_width,
+            });
+        }
+        let end = u32::from(register_offset) + u32::from(access_width);
         if end > self.length {
             return Err(PciResourceError::RegisterOutsideWindow {
                 offset: register_offset,
-                width: width.bytes(),
+                width: access_width,
                 length: self.length,
             });
         }
@@ -164,6 +172,26 @@ mod tests {
                 offset: 0xFF,
                 width: 2,
                 length: 0x100
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_misaligned_word_and_dword_accesses() {
+        let window =
+            OxygenPortWindow::from_bar0(bar0(PciResourceKind::Port, 0xD000, 0x100)).unwrap();
+        assert_eq!(
+            window.port_address(0x99, PortAccessWidth::U16),
+            Err(PciResourceError::MisalignedRegisterAccess {
+                offset: 0x99,
+                width: 2
+            })
+        );
+        assert_eq!(
+            window.port_address(0x22, PortAccessWidth::U32),
+            Err(PciResourceError::MisalignedRegisterAccess {
+                offset: 0x22,
+                width: 4
             })
         );
     }
