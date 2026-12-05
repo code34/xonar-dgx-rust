@@ -1,3 +1,4 @@
+#include <initguid.h>
 #include "wavert_miniport.h"
 #include <ksmedia.h>
 
