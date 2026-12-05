@@ -188,14 +188,10 @@ impl<I: RegisterIo> OxygenController<I> {
                 );
             }
             DmaEngine::Multichannel => {
-                self.io.write32(
-                    registers.buffer_count,
-                    config.buffer_count_dwords_minus_one,
-                );
-                self.io.write32(
-                    registers.period_count,
-                    config.period_count_dwords_minus_one,
-                );
+                self.io
+                    .write32(registers.buffer_count, config.buffer_count_dwords_minus_one);
+                self.io
+                    .write32(registers.period_count, config.period_count_dwords_minus_one);
             }
         }
         Ok(())
@@ -797,7 +793,10 @@ mod tests {
         assert_eq!(controller.program_dma(DmaChannel::A, stereo), Ok(()));
         let io = controller.into_inner();
         assert_eq!(io.writes32, vec![(reg::DMA_A_ADDRESS, 0x0010_0000)]);
-        assert_eq!(io.writes16, vec![(reg::DMA_A_COUNT, 1023), (reg::DMA_A_TCOUNT, 255)]);
+        assert_eq!(
+            io.writes16,
+            vec![(reg::DMA_A_COUNT, 1023), (reg::DMA_A_TCOUNT, 255)]
+        );
     }
 
     #[test]
