@@ -1,0 +1,58 @@
+#pragma once
+
+#include <ntddk.h>
+#include <portcls.h>
+
+#include "../port_io/oxygen_interrupt.h"
+#include "../port_io/oxygen_port_io.h"
+
+typedef UCHAR (NTAPI *DGX_RUST_READ8)(PVOID Context, UCHAR Register);
+typedef ULONG (NTAPI *DGX_RUST_READ32)(PVOID Context, UCHAR Register);
+typedef VOID (NTAPI *DGX_RUST_WRITE8)(PVOID Context, UCHAR Register, UCHAR Value);
+typedef VOID (NTAPI *DGX_RUST_WRITE16)(PVOID Context, UCHAR Register, USHORT Value);
+typedef VOID (NTAPI *DGX_RUST_WRITE32)(PVOID Context, UCHAR Register, ULONG Value);
+typedef VOID (NTAPI *DGX_RUST_DELAY)(PVOID Context, ULONG Duration);
+
+typedef struct _DGX_REGISTER_IO_CALLBACKS {
+    PVOID Context;
+    DGX_RUST_READ8 Read8;
+    DGX_RUST_READ32 Read32;
+    DGX_RUST_WRITE8 Write8;
+    DGX_RUST_WRITE16 Write16;
+    DGX_RUST_WRITE32 Write32;
+    DGX_RUST_DELAY DelayUs;
+    DGX_RUST_DELAY DelayMs;
+} DGX_REGISTER_IO_CALLBACKS;
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+ULONG dgx_oxygen_initialize(DGX_REGISTER_IO_CALLBACKS Callbacks);
+ULONG dgx_oxygen_configure_dac_rate(DGX_REGISTER_IO_CALLBACKS Callbacks, ULONG RateHz);
+
+VOID NTAPI DgxWaveRtInterruptCallback(
+    PVOID Context,
+    ULONG PendingStatus,
+    ULONG ElapsedChannels
+);
+
+#ifdef __cplusplus
+}
+#endif
+
+typedef struct _DGX_ADAPTER_CONTEXT {
+    PUCHAR PortBase;
+    ULONG PortLength;
+    CM_PARTIAL_RESOURCE_DESCRIPTOR Interrupt;
+    BOOLEAN ResourcesValidated;
+
+    DGX_INTERRUPT_STATE InterruptState;
+    PINTERRUPTSYNC InterruptSync;
+
+    KSPIN_LOCK RegisterLock;
+    ULONG RunningChannels;
+    USHORT InterruptMask;
+    volatile LONG StreamActive;
+    PVOID ActiveStream;
+} DGX_ADAPTER_CONTEXT, *PDGX_ADAPTER_CONTEXT;
