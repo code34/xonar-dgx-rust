@@ -560,7 +560,7 @@ mod tests {
             Err(SpiError::Timeout)
         );
         assert_eq!(
-            controller.into_inner().delays,
+            controller.into_inner().delays_us.len(),
             usize::from(SPI_WAIT_ATTEMPTS)
         );
     }
