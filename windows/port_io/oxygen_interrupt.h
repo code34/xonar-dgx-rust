@@ -57,6 +57,15 @@ NTSTATUS DgxConnectInterruptSync(
 
 // Call at PASSIVE_LEVEL. Disconnects the ISR, removes a queued DPC, and waits
 // for queued DPCs to finish before the caller frees State.
+NTSTATUS DgxUpdateInterruptState(
+    PINTERRUPTSYNC InterruptSync,
+    PDGX_INTERRUPT_STATE State,
+    USHORT InterruptMask,
+    USHORT RunningChannels
+);
+
+// Call at PASSIVE_LEVEL after stopping DMA. Masks device interrupts before
+// disconnecting the ISR and flushing the deferred callback.
 VOID DgxDisconnectInterruptSync(
     PINTERRUPTSYNC* InterruptSync,
     PDGX_INTERRUPT_STATE State
