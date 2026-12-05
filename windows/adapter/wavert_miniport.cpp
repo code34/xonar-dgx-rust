@@ -1,4 +1,5 @@
 #include "wavert_miniport.h"
+#include <ksmedia.h>
 #include <new>
 
 namespace {
