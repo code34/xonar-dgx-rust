@@ -66,8 +66,9 @@ The initial WDK-facing helper is in windows/port_io/:
 - oxygen_port_io.h declares the C ABI.
 - oxygen_port_io.cpp reads the PortCls IResourceList translated list, finds the first address resource (BAR0 by PCI resource ordering), fails if that first BAR is memory rather than port I/O, and requires at least 0x100 bytes.
 - The six accessors use READ_PORT_UCHAR/USHORT/ULONG and WRITE_PORT_UCHAR/USHORT/ULONG, with bounds and alignment checks.
+- `DgxGetInterruptCount` and `DgxGetTranslatedInterrupt` enumerate interrupt resources using `IResourceList::NumberOfEntriesOfType(CmResourceTypeInterrupt)` and `FindTranslatedEntry(CmResourceTypeInterrupt, index)`. The index is therefore an interrupt-resource ordinal, matching the contract required by `PcNewInterruptSync`; the returned descriptor is copied so callers do not retain a pointer into the resource list.
 
-The helper is a source scaffold, not yet built against a locally installed WDK or loaded in Windows. It must be integrated into the PortCls adapter's StartDevice lifecycle and its port base retained only for the lifetime of the assigned resources. The current repository does not yet include DriverEntry, AddDevice, the PortCls miniport COM objects, INF or a .sys binary.
+The helper is a source scaffold, not yet built against a locally installed WDK or loaded in Windows. The new interrupt accessor only retrieves the translated descriptor; it does not register an ISR, acknowledge the Oxygen interrupt source, or prove that IRQ 18 is the resource index. It must be integrated into the PortCls adapter's StartDevice lifecycle and its port base retained only for the lifetime of the assigned resources. The current repository does not yet include DriverEntry, AddDevice, the PortCls miniport COM objects, INF or a .sys binary.
 
 ## Inspect the actual Windows allocation
 
