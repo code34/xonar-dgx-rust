@@ -15,7 +15,9 @@
 - [x] Implement mock-testable DMA register programming and channel flush operations.
 - [x] Model DMA prepare, interrupt-mask updates, start/stop/pause/resume and position reporting.
 - [ ] Verify runtime codec IDs/revisions and clocking on the physical card.
-- [ ] Confirm PCI BARs, DMA address width, interrupts and power behavior on Windows.
+- [x] Confirm from the upstream Linux driver that CMI8788 BAR0 is a 0x100-byte I/O-port resource.
+- [ ] Inspect the translated BAR0 and interrupt resources assigned by Windows on the target PC.
+- [ ] Confirm DMA address width, interrupts and power behavior on Windows.
 - [ ] Prototype WaveRT contiguous-buffer allocation below 4 GiB.
 - [ ] Record source and confidence for every hardware claim.
 
