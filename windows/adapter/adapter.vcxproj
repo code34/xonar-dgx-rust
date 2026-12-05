@@ -60,6 +60,8 @@
     <TargetName>xonar_dgx_probe</TargetName>
     <OutDir>$(MSBuildThisFileDirectory)..\..\artifacts\wdk\$(Configuration)\</OutDir>
     <IntDir>$(MSBuildThisFileDirectory)..\..\artifacts\wdk\obj\$(Configuration)\</IntDir>
+    <!-- CI emits an unsigned probe; release signing is handled separately. -->
+    <SignMode>Off</SignMode>
   </PropertyGroup>
 
   <ItemDefinitionGroup>
