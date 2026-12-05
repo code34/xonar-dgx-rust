@@ -61,6 +61,7 @@ private:
 
     NTSTATUS AllocateDmaBuffer(
         ULONG NotificationCount,
+        BOOLEAN UseNotifications,
         ULONG RequestedSize,
         PMDL* AudioBufferMdl,
         ULONG* ActualSize,
