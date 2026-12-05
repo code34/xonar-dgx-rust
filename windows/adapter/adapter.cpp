@@ -3,22 +3,16 @@
 
 #include "../port_io/oxygen_port_io.h"
 #include "wavert_miniport.h"
+#include "dgx_adapter_context.h"
 
 namespace {
 
 constexpr ULONG kMaximumMiniports = 3; // render, capture, topology
 
-struct DGX_DEVICE_CONTEXT {
-    PUCHAR PortBase;
-    ULONG PortLength;
-    CM_PARTIAL_RESOURCE_DESCRIPTOR Interrupt;
-    BOOLEAN ResourcesValidated;
-};
-
-DGX_DEVICE_CONTEXT* GetDeviceContext(PDEVICE_OBJECT DeviceObject)
+PDGX_ADAPTER_CONTEXT GetDeviceContext(PDEVICE_OBJECT DeviceObject)
 {
     auto* extension = static_cast<PUCHAR>(DeviceObject->DeviceExtension);
-    return reinterpret_cast<DGX_DEVICE_CONTEXT*>(
+    return reinterpret_cast<PDGX_ADAPTER_CONTEXT>(
         extension + PORT_CLASS_DEVICE_EXTENSION_SIZE);
 }
 
@@ -60,10 +54,15 @@ NTSTATUS DgxStartDevice(
     context->PortLength = portLength;
     context->Interrupt = interruptDescriptor;
     context->ResourcesValidated = TRUE;
+    KeInitializeSpinLock(&context->RegisterLock);
+    context->RunningChannels = 0;
+    context->InterruptMask = 0;
+    context->StreamActive = 0;
+    context->ActiveStream = nullptr;
 
     // Register the WaveRT render filter. NewStream remains fail-closed until
     // the real DMA stream state machine and notification path are complete.
-    status = DgxInstallWaveFilter(DeviceObject, Irp, ResourceList);
+    status = DgxInstallWaveFilter(DeviceObject, Irp, ResourceList, context);
     if (!NT_SUCCESS(status)) {
         context->ResourcesValidated = FALSE;
         return status;
@@ -81,7 +80,7 @@ NTSTATUS DgxAddDevice(
         PhysicalDeviceObject,
         DgxStartDevice,
         kMaximumMiniports,
-        PORT_CLASS_DEVICE_EXTENSION_SIZE + sizeof(DGX_DEVICE_CONTEXT));
+        PORT_CLASS_DEVICE_EXTENSION_SIZE + sizeof(DGX_ADAPTER_CONTEXT));
 }
 
 } // namespace
