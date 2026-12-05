@@ -26,11 +26,9 @@ pub extern "system" fn dgx_oxygen_interrupt_plan(
     running_channels: u8,
     current_interrupt_mask: u16,
 ) -> u64 {
-    let Some(plan) = OxygenInterruptPlan::decode(
-        interrupt_status,
-        running_channels,
-        current_interrupt_mask,
-    ) else {
+    let Some(plan) =
+        OxygenInterruptPlan::decode(interrupt_status, running_channels, current_interrupt_mask)
+    else {
         return 0;
     };
 
