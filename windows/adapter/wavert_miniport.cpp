@@ -175,6 +175,59 @@ static PCFILTER_DESCRIPTOR g_DgxTopologyFilterDescriptor = {
 };
 }
 
+class DgxAdapterUnknown final : public IUnknown {
+public:
+    DgxAdapterUnknown() noexcept : m_References(1) {}
+
+    static void* operator new(size_t Size, POOL_FLAGS PoolFlags, ULONG Tag) noexcept
+    {
+        return ExAllocatePool2(PoolFlags, Size, Tag);
+    }
+    static void operator delete(void* Memory) noexcept
+    {
+        if (Memory != nullptr) {
+            ExFreePoolWithTag(Memory, kPoolTag);
+        }
+    }
+    static void operator delete(void* Memory, POOL_FLAGS PoolFlags, ULONG Tag) noexcept
+    {
+        UNREFERENCED_PARAMETER(PoolFlags);
+        if (Memory != nullptr) {
+            ExFreePoolWithTag(Memory, Tag);
+        }
+    }
+
+    STDMETHODIMP QueryInterface(REFIID InterfaceId, PVOID* Object) override
+    {
+        if (Object == nullptr) {
+            return STATUS_INVALID_PARAMETER;
+        }
+        *Object = nullptr;
+        if (!IsEqualGUIDAligned(InterfaceId, IID_IUnknown)) {
+            return STATUS_NOINTERFACE;
+        }
+        *Object = static_cast<IUnknown*>(this);
+        AddRef();
+        return STATUS_SUCCESS;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override
+    {
+        return static_cast<ULONG>(InterlockedIncrement(&m_References));
+    }
+    STDMETHODIMP_(ULONG) Release() override
+    {
+        const LONG references = InterlockedDecrement(&m_References);
+        if (references == 0) {
+            delete this;
+            return 0;
+        }
+        return static_cast<ULONG>(references);
+    }
+
+private:
+    volatile LONG m_References;
+};
+
 class DgxTopologyMiniport final : public IMiniportTopology {
 public:
     DgxTopologyMiniport() noexcept : m_References(1) {}
@@ -327,7 +380,7 @@ void DgxWaveMiniport::operator delete(
 }
 
 DgxWaveMiniport::DgxWaveMiniport(PDGX_ADAPTER_CONTEXT Context) noexcept
-    : m_References(1), m_Context(Context)
+    : m_References(1), m_Context(Context), m_UnknownAdapter(nullptr)
 {
 }
 
@@ -338,6 +391,10 @@ DgxWaveMiniport::~DgxWaveMiniport()
         (void)DgxPortWrite8(m_Context->PortBase, m_Context->PortLength, 0x41, 0);
         DgxDisconnectInterruptSync(&m_Context->InterruptSync, &m_Context->InterruptState);
         m_Context->ResourcesValidated = FALSE;
+    }
+    if (m_UnknownAdapter != nullptr) {
+        m_UnknownAdapter->Release();
+        m_UnknownAdapter = nullptr;
     }
 }
 
@@ -427,14 +484,14 @@ STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::Init(
     PPORTWAVERT Port)
 {
     PAGED_CODE();
-    UNREFERENCED_PARAMETER(UnknownAdapter);
-
-    if (Port == nullptr) {
+    if (Port == nullptr || UnknownAdapter == nullptr) {
         return STATUS_INVALID_PARAMETER;
     }
     if (m_Context == nullptr || ResourceList == nullptr) {
         return STATUS_INVALID_PARAMETER;
     }
+    UnknownAdapter->AddRef();
+    m_UnknownAdapter = UnknownAdapter;
 
     m_Context->InterruptState.PortBase = m_Context->PortBase;
     m_Context->InterruptState.PortLength = m_Context->PortLength;
@@ -444,11 +501,15 @@ STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::Init(
     NTSTATUS status = DgxConnectInterruptSync(
         ResourceList, 0, &m_Context->InterruptState, &m_Context->InterruptSync);
     if (!NT_SUCCESS(status)) {
+        m_UnknownAdapter->Release();
+        m_UnknownAdapter = nullptr;
         return status;
     }
 
     if (dgx_oxygen_initialize(DgxBuildRegisterIo(m_Context)) == 0) {
         DgxDisconnectInterruptSync(&m_Context->InterruptSync, &m_Context->InterruptState);
+        m_UnknownAdapter->Release();
+        m_UnknownAdapter = nullptr;
         return STATUS_IO_TIMEOUT;
     }
 
