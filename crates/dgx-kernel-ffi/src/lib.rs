@@ -7,6 +7,7 @@ extern crate std;
 #[cfg(not(test))]
 use core::panic::PanicInfo;
 use dgx_hw::interrupt::OxygenInterruptPlan;
+use dgx_hw::oxygen::{DmaEngine, DmaTransferConfig};
 
 /// Packed result bits returned to the WDK ISR:
 /// - bit 63: claimed
@@ -46,6 +47,38 @@ pub extern "system" fn dgx_oxygen_interrupt_plan(
         | deferred_flags
 }
 
+/// Validate a CMI8788 DMA buffer and pack its dword-count registers.
+/// Engine 0 is a stereo DMA engine; engine 1 is the multichannel engine.
+/// Bit 63 indicates success, bits 24..47 hold buffer-count-minus-one, and
+/// bits 0..23 hold period-count-minus-one. Zero indicates invalid parameters.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "system" fn dgx_oxygen_dma_plan(
+    engine: u8,
+    dma_address: u64,
+    buffer_bytes: u32,
+    period_bytes: u32,
+) -> u64 {
+    let engine = match engine {
+        0 => DmaEngine::Stereo,
+        1 => DmaEngine::Multichannel,
+        _ => return 0,
+    };
+
+    let Ok(config) = DmaTransferConfig::new(
+        engine,
+        dma_address,
+        buffer_bytes,
+        period_bytes,
+    ) else {
+        return 0;
+    };
+
+    (1 << 63)
+        | (u64::from(config.buffer_count_dwords_minus_one()) << 24)
+        | u64::from(config.period_count_dwords_minus_one())
+}
+
 #[cfg(not(test))]
 #[panic_handler]
 fn panic(_info: &PanicInfo<'_>) -> ! {
@@ -83,5 +116,25 @@ mod tests {
     #[test]
     fn zero_status_is_not_claimed() {
         assert_eq!(dgx_oxygen_interrupt_plan(0, 0x3f, 0xffff), 0);
+    }
+
+    #[test]
+    fn dma_plan_packs_valid_stereo_counts() {
+        let plan = dgx_oxygen_dma_plan(0, 0x1000, 4096, 1024);
+        assert_ne!(plan & CLAIMED, 0);
+        assert_eq!(((plan >> 24) & 0x00ff_ffff) as u32, 1023);
+        assert_eq!((plan & 0x00ff_ffff) as u32, 255);
+    }
+
+    #[test]
+    fn dma_plan_rejects_addresses_outside_32_bit_window() {
+        assert_eq!(dgx_oxygen_dma_plan(0, 0xFFFF_F000, 8192, 1024), 0);
+    }
+
+    #[test]
+    fn dma_plan_rejects_misaligned_or_unsupported_inputs() {
+        assert_eq!(dgx_oxygen_dma_plan(0, 0x1001, 4096, 1024), 0);
+        assert_eq!(dgx_oxygen_dma_plan(0, 0x1000, 4096, 63), 0);
+        assert_eq!(dgx_oxygen_dma_plan(7, 0x1000, 4096, 1024), 0);
     }
 }
