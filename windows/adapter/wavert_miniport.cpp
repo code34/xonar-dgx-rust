@@ -297,29 +297,49 @@ STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::NewStream(
     PKSDATAFORMAT DataFormat)
 {
     PAGED_CODE();
-    UNREFERENCED_PARAMETER(PortStream);
-    UNREFERENCED_PARAMETER(Pin);
-    UNREFERENCED_PARAMETER(Capture);
-    UNREFERENCED_PARAMETER(DataFormat);
-
-    if (Stream == nullptr) {
+    PAGED_CODE();
+    if (Stream == nullptr || PortStream == nullptr || DataFormat == nullptr ||
+        m_Context == nullptr || Pin != 0 || Capture) {
         return STATUS_INVALID_PARAMETER;
     }
     *Stream = nullptr;
 
-    // Stream objects are intentionally not exposed until DMA start/stop,
-    // position reporting and notification handling are implemented together.
-    return STATUS_NOT_SUPPORTED;
+    if (InterlockedCompareExchange(&m_Context->StreamActive, 1, 0) != 0) {
+        return STATUS_DEVICE_BUSY;
+    }
+
+    auto* stream = new (POOL_FLAG_NON_PAGED, kPoolTag)
+        DgxWaveRtStream(this, PortStream, m_Context);
+    if (stream == nullptr) {
+        InterlockedExchange(&m_Context->StreamActive, 0);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    NTSTATUS status = stream->SetFormat(DataFormat);
+    if (!NT_SUCCESS(status)) {
+        stream->Release();
+        InterlockedExchange(&m_Context->StreamActive, 0);
+        return status;
+    }
+
+    KIRQL oldIrql;
+    KeAcquireSpinLock(&m_Context->RegisterLock, &oldIrql);
+    m_Context->ActiveStream = stream;
+    KeReleaseSpinLock(&m_Context->RegisterLock, oldIrql);
+
+    *Stream = static_cast<IMiniportWaveRTStream*>(stream);
+    return STATUS_SUCCESS;
 }
 
 NTSTATUS DgxInstallWaveFilter(
     PDEVICE_OBJECT DeviceObject,
     PIRP Irp,
-    PRESOURCELIST ResourceList)
+    PRESOURCELIST ResourceList,
+    PDGX_ADAPTER_CONTEXT Context)
 {
     PAGED_CODE();
 
-    if (DeviceObject == nullptr || Irp == nullptr || ResourceList == nullptr) {
+    if (DeviceObject == nullptr || Irp == nullptr || ResourceList == nullptr || Context == nullptr) {
         return STATUS_INVALID_PARAMETER;
     }
 
@@ -329,7 +349,7 @@ NTSTATUS DgxInstallWaveFilter(
         return status;
     }
 
-    auto* miniport = new (POOL_FLAG_NON_PAGED, kPoolTag) DgxWaveMiniport();
+    auto* miniport = new (POOL_FLAG_NON_PAGED, kPoolTag) DgxWaveMiniport(Context);
     if (miniport == nullptr) {
         port->Release();
         return STATUS_INSUFFICIENT_RESOURCES;
