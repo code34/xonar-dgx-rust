@@ -25,8 +25,7 @@ pub mod status {
     pub const AC97: u16 = 0x4000;
 
     /// Bits acknowledged by temporarily masking them, as in oxygen_interrupt().
-    pub const MASK_TOGGLE_ACK: u16 =
-        CHANNEL_MASK | SPDIF_INPUT_DETECT | GPIO | AC97;
+    pub const MASK_TOGGLE_ACK: u16 = CHANNEL_MASK | SPDIF_INPUT_DETECT | GPIO | AC97;
 }
 
 pub mod spdif_control {
@@ -34,8 +33,7 @@ pub mod spdif_control {
     pub const SENSE_INTERRUPT: u32 = 0x0000_2000;
     pub const LOCK_INTERRUPT: u32 = 0x0000_4000;
     pub const RATE_INTERRUPT: u32 = 0x0000_8000;
-    pub const INTERRUPT_MASK: u32 =
-        SENSE_INTERRUPT | LOCK_INTERRUPT | RATE_INTERRUPT;
+    pub const INTERRUPT_MASK: u32 = SENSE_INTERRUPT | LOCK_INTERRUPT | RATE_INTERRUPT;
 
     /// Return only the asserted W1C bits; callers must preserve unrelated control bits.
     pub const fn acknowledged_bits(control_value: u32) -> u32 {
@@ -84,18 +82,14 @@ impl OxygenInterruptPlan {
         };
 
         let mask_ack_writes = if mask_ack_status != 0 {
-            Some([
-                next_interrupt_mask & !mask_ack_status,
-                next_interrupt_mask,
-            ])
+            Some([next_interrupt_mask & !mask_ack_status, next_interrupt_mask])
         } else {
             None
         };
 
         Some(Self {
             claimed: true,
-            elapsed_stream_mask: (interrupt_status & status::CHANNEL_MASK) as u8
-                & running_channels,
+            elapsed_stream_mask: (interrupt_status & status::CHANNEL_MASK) as u8 & running_channels,
             inspect_spdif_control: interrupt_status & status::SPDIF_INPUT_DETECT != 0,
             schedule_gpio_work: interrupt_status & status::GPIO != 0,
             service_midi: interrupt_status & status::MIDI != 0,
@@ -131,38 +125,24 @@ mod tests {
             plan.mask_ack_status,
             status::CHANNEL_A | status::CHANNEL_C | status::CHANNEL_MULTICH
         );
-        assert_eq!(
-            plan.mask_ack_writes,
-            Some([0, 0])
-        );
+        assert_eq!(plan.mask_ack_writes, Some([0, 0]));
     }
 
     #[test]
     fn spdif_detect_is_masked_until_deferred_status_work_rearms_it() {
         let current_mask = status::SPDIF_INPUT_DETECT | status::GPIO;
-        let plan = OxygenInterruptPlan::decode(
-            status::SPDIF_INPUT_DETECT,
-            0,
-            current_mask,
-        )
-        .unwrap();
+        let plan =
+            OxygenInterruptPlan::decode(status::SPDIF_INPUT_DETECT, 0, current_mask).unwrap();
 
         assert!(plan.inspect_spdif_control);
         assert_eq!(plan.next_interrupt_mask, status::GPIO);
-        assert_eq!(
-            plan.mask_ack_writes,
-            Some([0, status::GPIO])
-        );
+        assert_eq!(plan.mask_ack_writes, Some([0, status::GPIO]));
     }
 
     #[test]
     fn gpio_midi_and_ac97_events_are_decoded_separately() {
-        let plan = OxygenInterruptPlan::decode(
-            status::GPIO | status::MIDI | status::AC97,
-            0,
-            0,
-        )
-        .unwrap();
+        let plan =
+            OxygenInterruptPlan::decode(status::GPIO | status::MIDI | status::AC97, 0, 0).unwrap();
 
         assert!(plan.schedule_gpio_work);
         assert!(plan.service_midi);
