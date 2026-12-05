@@ -119,7 +119,7 @@ static PCFILTER_DESCRIPTOR g_DgxWaveFilterDescriptor = {
 };
 }
 
-ULONG DgxConfigureDacRate(PDGX_ADAPTER_CONTEXT Context, ULONG RateHz)
+extern "C" ULONG DgxConfigureDacRate(PDGX_ADAPTER_CONTEXT Context, ULONG RateHz)
 {
     if (Context == nullptr) {
         return 0;
