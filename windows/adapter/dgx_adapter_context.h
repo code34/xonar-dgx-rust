@@ -30,7 +30,6 @@ extern "C" {
 
 ULONG dgx_oxygen_initialize(DGX_REGISTER_IO_CALLBACKS Callbacks);
 ULONG dgx_oxygen_configure_dac_rate(DGX_REGISTER_IO_CALLBACKS Callbacks, ULONG RateHz);
-ULONG DgxConfigureDacRate(PDGX_ADAPTER_CONTEXT Context, ULONG RateHz);
 
 VOID NTAPI DgxWaveRtInterruptCallback(
     PVOID Context,
@@ -57,3 +56,11 @@ typedef struct _DGX_ADAPTER_CONTEXT {
     volatile LONG StreamActive;
     PVOID ActiveStream;
 } DGX_ADAPTER_CONTEXT, *PDGX_ADAPTER_CONTEXT;
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+ULONG DgxConfigureDacRate(PDGX_ADAPTER_CONTEXT Context, ULONG RateHz);
+#ifdef __cplusplus
+}
+#endif
