@@ -72,6 +72,7 @@ private:
     BOOLEAN ValidateFormat(
         PKSDATAFORMAT DataFormat,
         ULONG* SampleRate,
+        ULONG* Channels,
         ULONG* BlockAlign,
         UCHAR* PlayFormat,
         USHORT* I2sBits) const;
@@ -85,6 +86,7 @@ private:
     LIST_ENTRY m_NotificationEvents;
     KSSTATE m_State;
     ULONG m_SampleRate;
+    ULONG m_Channels;
     ULONG m_BlockAlign;
     ULONG m_NotificationCount;
 };
