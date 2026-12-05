@@ -395,12 +395,29 @@ STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::DataRangeIntersection(
 {
     PAGED_CODE();
     UNREFERENCED_PARAMETER(PinId);
-    UNREFERENCED_PARAMETER(DataRange);
-    UNREFERENCED_PARAMETER(MatchingDataRange);
-    UNREFERENCED_PARAMETER(OutputBufferLength);
     UNREFERENCED_PARAMETER(ResultantFormat);
-    UNREFERENCED_PARAMETER(ResultantFormatLength);
-    // Defer format intersection to the WaveRT port's standard handler.
+
+    if (DataRange == nullptr || MatchingDataRange == nullptr ||
+        ResultantFormatLength == nullptr ||
+        !IsEqualGUIDAligned(DataRange->Specifier, KSDATAFORMAT_SPECIFIER_WAVEFORMATEX)) {
+        return STATUS_NOT_IMPLEMENTED;
+    }
+
+    const ULONG requiredSize = sizeof(KSDATAFORMAT_WAVEFORMATEX);
+    if (OutputBufferLength == 0) {
+        *ResultantFormatLength = requiredSize;
+        return STATUS_BUFFER_OVERFLOW;
+    }
+    if (OutputBufferLength < requiredSize) {
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+
+    if (((PKSDATARANGE_AUDIO)DataRange)->MaximumChannels !=
+        ((PKSDATARANGE_AUDIO)MatchingDataRange)->MaximumChannels) {
+        return STATUS_NO_MATCH;
+    }
+
+    // PortCls performs the final PCM intersection after channel validation.
     return STATUS_NOT_IMPLEMENTED;
 }
 
