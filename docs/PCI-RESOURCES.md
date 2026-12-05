@@ -56,6 +56,16 @@ WMI also returned TriggerLevel=2 and TriggerType=2 for IRQ 18. Microsoft documen
 
 This observation is specific to the tested machine and its current PnP allocation; do not hard-code 0xCF00 or IRQ 18 in the driver. The driver must use the resources assigned at each device start.
 
+## CMI8788 interrupt-status handling reference
+
+The upstream Linux handler reads the 16-bit status register at offset 0x46. A zero status is treated as an unclaimed shared interrupt. For a nonzero status, DMA period events are restricted to the intersection of the asserted channel bits and the driver's running-channel mask.
+
+The Linux acknowledgement sequence is not a write-one-to-clear write to the status register. It temporarily writes the interrupt mask with the relevant asserted bits disabled, then restores the persistent mask. If SPDIF input-detect is asserted, the persistent mask first drops that source while deferred SPDIF status work runs; that work re-enables it afterwards. GPIO handling is deferred, MIDI is serviced by draining the UART path, and AC97 waiters are awakened. SPDIF control has its own three write-one-to-clear event bits (sense, lock and rate) at offset 0x70.
+
+The Rust module `crates/dgx-hw/src/interrupt.rs` now models the status decode, running-channel filter, mask-toggle acknowledgement values, and SPDIF W1C bit selection with unit tests. It deliberately does not implement a Windows ISR, DPC, synchronization or register I/O. Those require the actual translated interrupt descriptor and a WDK/PortCls build.
+
+Source: upstream Linux `oxygen_interrupt()` in [oxygen_lib.c](https://github.com/torvalds/linux/blob/master/sound/pci/oxygen/oxygen_lib.c), with register definitions in [oxygen_regs.h](https://github.com/torvalds/linux/blob/master/sound/pci/oxygen/oxygen_regs.h).
+
 ## Do not confuse register access with DMA
 
 BAR0 is the controller's CPU-visible register interface. Audio DMA buffers are a separate system-memory resource. The DMA engine is programmed with 32-bit bus addresses, so the Windows audio implementation must independently allocate and validate DMA buffers that the controller can address. Mapping BAR0 does not allocate or make an audio DMA buffer valid.
