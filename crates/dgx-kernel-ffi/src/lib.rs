@@ -1,6 +1,6 @@
 //! Small no_std ABI boundary used by the WDK C++ glue.
 #![no_std]
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 #[cfg(test)]
 extern crate std;
 
@@ -20,7 +20,9 @@ const CLAIMED: u64 = 1 << 63;
 ///
 /// The WDK boundary performs port reads/writes and owns the interrupt lifetime;
 /// this function keeps the controller's policy in the Rust core.
-#[no_mangle]
+// The exported symbol name is required by the WDK C++ linker; the function itself remains safe.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
 pub extern "system" fn dgx_oxygen_interrupt_plan(
     interrupt_status: u16,
     running_channels: u8,
@@ -56,8 +58,8 @@ fn panic(_info: &PanicInfo<'_>) -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::prelude::v1::*;
     use dgx_hw::interrupt::status;
+    use std::prelude::v1::*;
 
     #[test]
     fn packs_shared_interrupt_and_acknowledgement_plan() {
