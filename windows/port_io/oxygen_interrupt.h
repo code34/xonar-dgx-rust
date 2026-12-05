@@ -45,6 +45,19 @@ NTSTATUS DgxConnectInterruptSync(
 
 VOID DgxDisconnectInterruptSync(PINTERRUPTSYNC* InterruptSync);
 
+/* Pure no_std Rust policy function; the C++ layer retains all WDK I/O. */
+ULONGLONG dgx_oxygen_interrupt_plan(
+    USHORT InterruptStatus,
+    UCHAR RunningChannels,
+    USHORT CurrentInterruptMask
+);
+
+#define DGX_PLAN_CLAIMED       (1ULL << 63)
+#define DGX_PLAN_ELAPSED_MASK  0x00000000000000FFULL
+#define DGX_PLAN_NEXT_MASK     0x0000000000FFFF00ULL
+#define DGX_PLAN_ACK_MASK      0x0000FFFF00000000ULL
+#define DGX_PLAN_FLAGS_MASK    0x000F000000000000ULL
+
 #ifdef __cplusplus
 }
 #endif
