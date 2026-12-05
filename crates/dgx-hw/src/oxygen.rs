@@ -77,6 +77,37 @@ impl Cs4245Write {
 pub const CS4245_SPI_CONTROL: u8 = 0x01 | 0x02 | 0x0C | 0x80;
 pub const CS4245_SPI_ADDRESS_WRITE: u8 = 0x9E;
 
+/// Register writes used to initialize the DGX's CS4245 codec.
+pub const fn cs4245_initialization_writes() -> [Cs4245Write; 10] {
+    let shadow = cs4245_initial_shadow();
+    [
+        Cs4245Write::new(Cs4245Register::PowerControl, shadow[0x02]),
+        Cs4245Write::new(Cs4245Register::SignalSelect, shadow[0x06]),
+        Cs4245Write::new(Cs4245Register::DacControl1, shadow[0x03]),
+        Cs4245Write::new(Cs4245Register::DacControl2, shadow[0x0C]),
+        Cs4245Write::new(Cs4245Register::AdcControl, shadow[0x04]),
+        Cs4245Write::new(Cs4245Register::AnalogInput, shadow[0x09]),
+        Cs4245Write::new(Cs4245Register::PgaBControl, shadow[0x07]),
+        Cs4245Write::new(Cs4245Register::PgaAControl, shadow[0x08]),
+        Cs4245Write::new(Cs4245Register::DacAControl, shadow[0x0A]),
+        Cs4245Write::new(Cs4245Register::DacBControl, shadow[0x0B]),
+    ]
+}
+
+/// Safe description of the board's documented anti-pop startup sequence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DgxPowerOnPlan {
+    pub gpio_direction: u16,
+    pub gpio_data_after_anti_pop: u16,
+    pub anti_pop_delay_ms: u16,
+}
+
+pub const DGX_POWER_ON_PLAN: DgxPowerOnPlan = DgxPowerOnPlan {
+    gpio_direction: gpio::OUTPUT_ENABLE | gpio::HP_REAR | gpio::INPUT_ROUTE,
+    gpio_data_after_anti_pop: gpio::OUTPUT_ENABLE | gpio::INPUT_ROUTE,
+    anti_pop_delay_ms: 2_500,
+};
+
 /// Initial CS4245 shadow values used by the DG/DGX driver.
 /// Index 0 is intentionally unused; indexes 1..=16 are codec registers.
 pub const fn cs4245_initial_shadow() -> [u8; 17] {
@@ -133,6 +164,7 @@ mod tests {
         let write = Cs4245Write::new(Cs4245Register::DacControl2, 0xE0);
         assert_eq!(write.bytes, [0xE0, 0x0C, 0x9E]);
         assert_eq!(write.packed(), 0x9E0CE0);
+        assert_eq!(CS4245_SPI_CONTROL, 0x8F);
     }
 
     #[test]
@@ -143,6 +175,17 @@ mod tests {
         assert_eq!(shadow[0x0C], 0xE0);
         assert_eq!(shadow[0x0A], 0x08);
         assert_eq!(shadow[0x0B], 0x08);
+    }
+
+    #[test]
+    fn startup_plan_matches_documented_anti_pop_sequence() {
+        assert_eq!(DGX_POWER_ON_PLAN.gpio_direction, 0x01E0);
+        assert_eq!(DGX_POWER_ON_PLAN.gpio_data_after_anti_pop, 0x0160);
+        assert_eq!(DGX_POWER_ON_PLAN.anti_pop_delay_ms, 2_500);
+        let writes = cs4245_initialization_writes();
+        assert_eq!(writes.len(), 10);
+        assert_eq!(writes[1].bytes, [0x21, 0x06, 0x9E]);
+        assert_eq!(writes[3].bytes, [0xE0, 0x0C, 0x9E]);
     }
 
     #[test]
