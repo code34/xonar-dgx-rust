@@ -1,4 +1,5 @@
 //! Shared, hardware-independent project types.
+#![no_std]
 #![forbid(unsafe_code)]
 
 pub mod cmi8788;
