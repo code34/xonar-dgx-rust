@@ -191,6 +191,7 @@ BOOLEAN DgxWaveRtStream::ValidateFormat(
     const ULONG channels = waveFormat->nChannels;
     if ((m_Capture && channels != 2) ||
         (!m_Capture && channels != 2 && channels != 6) ||
+        (channels == 6 && waveFormat->wFormatTag != WAVE_FORMAT_EXTENSIBLE) ||
         waveFormat->nAvgBytesPerSec != waveFormat->nSamplesPerSec * waveFormat->nBlockAlign ||
         (waveFormat->wFormatTag != WAVE_FORMAT_PCM &&
          waveFormat->wFormatTag != WAVE_FORMAT_EXTENSIBLE)) {
