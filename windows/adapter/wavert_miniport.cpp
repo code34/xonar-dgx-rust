@@ -118,7 +118,7 @@ STDMETHODIMP_(ULONG) DgxWaveMiniport::Release()
 }
 
 STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::GetDescription(
-    PPCFILTER_DESCRIPTOR Description)
+    PPCFILTER_DESCRIPTOR* Description)
 {
     PAGED_CODE();
     if (Description == nullptr) {
