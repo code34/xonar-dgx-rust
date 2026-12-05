@@ -3,13 +3,13 @@
 ## Phase 0 — baseline
 - [x] Create repository and Rust workspace scaffold.
 - [x] Record Windows-reported PCI identity and ASUS driver version.
-- [ ] Obtain and inspect the ASUS INF/package.
-- [ ] Attach primary sources for exact DGX board components.
+- [ ] Obtain and inspect the ASUS INF/package (optional comparison, not a dependency).
 
 ## Phase 1 — hardware research
-- [ ] Inspect Linux Oxygen driver source for the exact PCI/subsystem match.
-- [ ] Compare DG and DGX paths; do not assume related boards are identical.
-- [ ] Verify controller model/revision, codec models, clocking, GPIO and routing.
+- [x] Match the exact PCI/subsystem ID against the upstream Linux Oxygen driver.
+- [x] Inspect DG/DGX board-specific initialization, GPIO and codec paths.
+- [x] Record the CS4245 register map and SPI transaction layout.
+- [ ] Verify runtime codec IDs/revisions and clocking on the physical card.
 - [ ] Document PCI BARs, DMA constraints, interrupts and power behavior.
 - [ ] Record source and confidence for every hardware claim.
 
