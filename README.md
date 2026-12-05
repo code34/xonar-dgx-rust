@@ -49,4 +49,4 @@ A real Windows PCI audio driver must implement Plug and Play, resource mapping, 
 
 Do not uninstall the working ASUS driver or test unverified register writes on the daily-use system. Early kernel tests require a recovery plan and preferably a separate test machine.
 
-See [ROADMAP.md](docs/ROADMAP.md), [HARDWARE.md](docs/HARDWARE.md) and [WINDOWS-DRIVER.md](docs/WINDOWS-DRIVER.md).
+See [ROADMAP.md](docs/ROADMAP.md), [HARDWARE.md](docs/HARDWARE.md), [CMI8788-DATASHEET.md](docs/CMI8788-DATASHEET.md) and [WINDOWS-DRIVER.md](docs/WINDOWS-DRIVER.md).
