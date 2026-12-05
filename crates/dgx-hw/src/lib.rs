@@ -28,6 +28,7 @@ pub const XONAR_DGX_IDENTITY: DeviceIdentity = DeviceIdentity {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::prelude::v1::*;
 
     #[test]
     fn board_identity_is_consistent() {
