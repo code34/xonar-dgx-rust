@@ -408,7 +408,8 @@ impl<I: RegisterIo> OxygenController<I> {
         self.io.write8(reg::REC_CHANNELS, 0);
         // DGX CS4245 uses left-justified I2S, master clock, 256fs at 48 kHz.
         const I2S_DEFAULT_48K_16BIT: u16 = 0x011A;
-        self.io.write16(reg::I2S_MULTICH_FORMAT, I2S_DEFAULT_48K_16BIT);
+        self.io
+            .write16(reg::I2S_MULTICH_FORMAT, I2S_DEFAULT_48K_16BIT);
         self.io.write16(reg::I2S_A_FORMAT, I2S_DEFAULT_48K_16BIT);
         // Four DAC source pairs are wired in order; the DGX headphone path
         // later mutes unused DAC pairs while retaining this routing map.
