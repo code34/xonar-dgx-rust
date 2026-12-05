@@ -12,7 +12,7 @@ public:
     STDMETHODIMP_(ULONG) AddRef() override;
     STDMETHODIMP_(ULONG) Release() override;
 
-    STDMETHODIMP_(NTSTATUS) GetDescription(PPCFILTER_DESCRIPTOR Description) override;
+    STDMETHODIMP_(NTSTATUS) GetDescription(PPCFILTER_DESCRIPTOR* Description) override;
     STDMETHODIMP_(NTSTATUS) DataRangeIntersection(
         ULONG PinId,
         PKSDATARANGE DataRange,
