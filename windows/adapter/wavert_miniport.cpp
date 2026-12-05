@@ -175,6 +175,123 @@ static PCFILTER_DESCRIPTOR g_DgxTopologyFilterDescriptor = {
 };
 }
 
+class DgxTopologyMiniport final : public IMiniportTopology {
+public:
+    DgxTopologyMiniport() noexcept : m_References(1) {}
+
+    static void* operator new(size_t Size, POOL_FLAGS PoolFlags, ULONG Tag) noexcept
+    {
+        return ExAllocatePool2(PoolFlags, Size, Tag);
+    }
+    static void operator delete(void* Memory) noexcept
+    {
+        if (Memory != nullptr) {
+            ExFreePoolWithTag(Memory, kPoolTag);
+        }
+    }
+    static void operator delete(void* Memory, POOL_FLAGS PoolFlags, ULONG Tag) noexcept
+    {
+        UNREFERENCED_PARAMETER(PoolFlags);
+        if (Memory != nullptr) {
+            ExFreePoolWithTag(Memory, Tag);
+        }
+    }
+
+    STDMETHODIMP QueryInterface(REFIID InterfaceId, PVOID* Object) override
+    {
+        if (Object == nullptr) {
+            return STATUS_INVALID_PARAMETER;
+        }
+        *Object = nullptr;
+        if (IsEqualGUIDAligned(InterfaceId, IID_IUnknown) ||
+            IsEqualGUIDAligned(InterfaceId, IID_IMiniport) ||
+            IsEqualGUIDAligned(InterfaceId, IID_IMiniportTopology)) {
+            *Object = static_cast<IMiniportTopology*>(this);
+            AddRef();
+            return STATUS_SUCCESS;
+        }
+        return STATUS_NOINTERFACE;
+    }
+
+    STDMETHODIMP_(ULONG) AddRef() override
+    {
+        return static_cast<ULONG>(InterlockedIncrement(&m_References));
+    }
+
+    STDMETHODIMP_(ULONG) Release() override
+    {
+        const LONG references = InterlockedDecrement(&m_References);
+        if (references == 0) {
+            delete this;
+            return 0;
+        }
+        return static_cast<ULONG>(references);
+    }
+
+    STDMETHODIMP_(NTSTATUS) GetDescription(PPCFILTER_DESCRIPTOR* Description) override
+    {
+        PAGED_CODE();
+        if (Description == nullptr) {
+            return STATUS_INVALID_PARAMETER;
+        }
+        *Description = &g_DgxTopologyFilterDescriptor;
+        return STATUS_SUCCESS;
+    }
+
+    STDMETHODIMP_(NTSTATUS) Init(
+        PUNKNOWN UnknownAdapter,
+        PRESOURCELIST ResourceList,
+        PPORTTOPOLOGY Port) override
+    {
+        PAGED_CODE();
+        UNREFERENCED_PARAMETER(UnknownAdapter);
+        UNREFERENCED_PARAMETER(ResourceList);
+        return Port != nullptr ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
+    }
+
+private:
+    volatile LONG m_References;
+};
+
+static NTSTATUS DgxInstallTopologyFilter(
+    PDEVICE_OBJECT DeviceObject,
+    PIRP Irp,
+    PRESOURCELIST ResourceList,
+    PPORT WavePort)
+{
+    PAGED_CODE();
+    if (DeviceObject == nullptr || Irp == nullptr ||
+        ResourceList == nullptr || WavePort == nullptr) {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    PPORT topologyPort = nullptr;
+    NTSTATUS status = PcNewPort(&topologyPort, CLSID_PortTopology);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+
+    auto* miniport = new (POOL_FLAG_NON_PAGED, kPoolTag) DgxTopologyMiniport();
+    if (miniport == nullptr) {
+        topologyPort->Release();
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    status = topologyPort->Init(DeviceObject, Irp, miniport, nullptr, ResourceList);
+    if (NT_SUCCESS(status)) {
+        status = PcRegisterSubdevice(
+            DeviceObject, const_cast<PWSTR>(L"Topology"), topologyPort);
+    }
+    if (NT_SUCCESS(status)) {
+        status = PcRegisterPhysicalConnection(
+            DeviceObject, WavePort, 1, topologyPort, 0);
+    }
+
+    miniport->Release();
+    topologyPort->Release();
+    return status;
+}
+
 extern "C" ULONG DgxConfigureDacRate(PDGX_ADAPTER_CONTEXT Context, ULONG RateHz)
 {
     if (Context == nullptr) {
@@ -409,6 +526,9 @@ NTSTATUS DgxInstallWaveFilter(
     status = port->Init(DeviceObject, Irp, miniport, nullptr, ResourceList);
     if (NT_SUCCESS(status)) {
         status = PcRegisterSubdevice(DeviceObject, const_cast<PWSTR>(L"Wave"), port);
+    }
+    if (NT_SUCCESS(status)) {
+        status = DgxInstallTopologyFilter(DeviceObject, Irp, ResourceList, port);
     }
 
     miniport->Release();
