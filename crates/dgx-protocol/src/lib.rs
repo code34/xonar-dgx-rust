@@ -19,7 +19,6 @@ pub enum SampleFormat {
 pub enum SampleRate {
     Hz44100,
     Hz48000,
-    Hz88200,
     Hz96000,
 }
 
@@ -28,7 +27,6 @@ impl SampleRate {
         match self {
             Self::Hz44100 => 44_100,
             Self::Hz48000 => 48_000,
-            Self::Hz88200 => 88_200,
             Self::Hz96000 => 96_000,
         }
     }
@@ -49,7 +47,6 @@ mod tests {
     fn sample_rates_are_exact() {
         assert_eq!(SampleRate::Hz44100.as_hz(), 44_100);
         assert_eq!(SampleRate::Hz48000.as_hz(), 48_000);
-        assert_eq!(SampleRate::Hz88200.as_hz(), 88_200);
         assert_eq!(SampleRate::Hz96000.as_hz(), 96_000);
     }
 }
