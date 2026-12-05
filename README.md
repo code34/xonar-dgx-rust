@@ -50,3 +50,13 @@ A real Windows PCI audio driver must implement Plug and Play, resource mapping, 
 Do not uninstall the working ASUS driver or test unverified register writes on the daily-use system. Early kernel tests require a recovery plan and preferably a separate test machine.
 
 See [ROADMAP.md](docs/ROADMAP.md), [HARDWARE.md](docs/HARDWARE.md), [CMI8788-DATASHEET.md](docs/CMI8788-DATASHEET.md), [PCI-RESOURCES.md](docs/PCI-RESOURCES.md) and [WINDOWS-DRIVER.md](docs/WINDOWS-DRIVER.md).
+
+## Windows PCI resource inspection
+
+On the target Windows 10 22H2 machine, run the read-only resource report before attempting hardware access:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\inspect-xonar-resources.ps1
+```
+
+It reports the PnP device and WMI-allocated resources; it does not touch device registers or alter the installed driver. See [PCI-RESOURCES.md](docs/PCI-RESOURCES.md).
