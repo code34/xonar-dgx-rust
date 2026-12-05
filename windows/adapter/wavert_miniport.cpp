@@ -470,6 +470,8 @@ STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::DataRangeIntersection(
 
     if (DataRange == nullptr || MatchingDataRange == nullptr ||
         ResultantFormatLength == nullptr ||
+        DataRange->FormatSize < sizeof(KSDATARANGE_AUDIO) ||
+        MatchingDataRange->FormatSize < sizeof(KSDATARANGE_AUDIO) ||
         !IsEqualGUIDAligned(DataRange->Specifier, KSDATAFORMAT_SPECIFIER_WAVEFORMATEX)) {
         return STATUS_NOT_IMPLEMENTED;
     }
@@ -557,7 +559,6 @@ STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::NewStream(
     BOOLEAN Capture,
     PKSDATAFORMAT DataFormat)
 {
-    PAGED_CODE();
     PAGED_CODE();
     if (Stream == nullptr || PortStream == nullptr || DataFormat == nullptr ||
         m_Context == nullptr || Pin != 0 || Capture) {
