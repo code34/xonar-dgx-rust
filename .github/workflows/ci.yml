@@ -1,4 +1,4 @@
-name: Rust CI - Windows
+name: Rust CI - Windows (validation pass 2)
 
 on:
   push:
