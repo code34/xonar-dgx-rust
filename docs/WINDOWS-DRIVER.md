@@ -41,3 +41,13 @@ A kernel-mode PCI audio driver must correctly handle:
 - INF packaging, catalog signing, test-signing and recovery.
 
 Do not uninstall the working ASUS driver before a tested recovery path exists. Use a disposable test environment or separate test machine for early kernel work. Do not disable Secure Boot or kernel signature enforcement as a normal installation procedure.
+
+## CMI8788 BAR0: I/O-port resource, not MMIO
+
+The Linux PCI probe for the Oxygen controller requires BAR0 to carry the I/O-resource flag and to be at least OXYGEN_IO_SIZE. The Linux header defines OXYGEN_IO_SIZE as 0x100. This means the CMI8788 register interface used by the DGX is a 256-byte PCI I/O-port range in the upstream implementation, not a memory-mapped BAR.
+
+The Windows PnP adapter must identify the translated descriptor for BAR0 and require CmResourceTypePort with length >= 0x100. Use READ_PORT_UCHAR/USHORT/ULONG and WRITE_PORT_UCHAR/USHORT/ULONG for register access. Do not map this resource with MmMapIoSpace; that routine is for translated memory resources. If Windows does not provide the expected port resource, stop initialization and investigate rather than selecting another BAR.
+
+This BAR0 port window is separate from the audio DMA buffers. DMA buffer memory must be allocated independently, and its bus address must fit the Oxygen engine's 32-bit base-address register.
+
+References and implementation checks are in [PCI-RESOURCES.md](PCI-RESOURCES.md).
