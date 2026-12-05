@@ -1,7 +1,7 @@
 //! Shared, hardware-independent project types.
+#![forbid(unsafe_code)]
 
 pub mod cmi8788;
-#![forbid(unsafe_code)]
 
 /// PCI identity captured from the owner's Windows Device Manager.
 pub const PCI_VENDOR_ID: u16 = 0x13F6;
