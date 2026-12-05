@@ -85,6 +85,7 @@
     <ClCompile Include="adapter.cpp" />
     <ClCompile Include="..\port_io\oxygen_port_io.cpp" />
     <ClCompile Include="..\port_io\oxygen_interrupt.cpp" />
+    <ClCompile Include="..\port_io\oxygen_dma_buffer.cpp" />
   </ItemGroup>
 
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
