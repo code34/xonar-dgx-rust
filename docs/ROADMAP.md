@@ -22,7 +22,10 @@
 - [ ] Record source and confidence for every hardware claim.
 
 ## Phase 2 — Windows kernel feasibility
-- [ ] Select a Windows 10 22H2-compatible audio driver model.
+- [x] Select PortCls + WaveRT as the target architecture for the PCI/DMA audio adapter.
+- [x] Document the PortCls StartDevice/IResourceList resource lifecycle.
+- [x] Add an unbuilt WDK port-I/O helper scaffold for CMI8788 BAR0.
+- [ ] Compile and validate the WDK helper against the Windows 10 22H2 WDK.
 - [ ] Prototype the smallest Rust kernel integration against documented WDK interfaces.
 - [ ] Verify PnP, resource mapping, interrupt and DMA requirements.
 - [ ] Determine whether a narrow C ABI/WDK shim is necessary; isolate it if so.
