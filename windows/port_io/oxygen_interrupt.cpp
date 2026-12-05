@@ -99,6 +99,20 @@ NTSTATUS DgxConnectInterruptSync(
 
     *InterruptSync = nullptr;
 
+    // Start from a quiescent controller state. No DMA or deferred source is
+    // enabled until a miniport has installed its consumer path.
+    State->InterruptMask = 0;
+    State->RunningChannels = 0;
+    InterlockedExchange(&State->PendingStatus, 0);
+    InterlockedExchange(&State->PendingElapsedChannels, 0);
+    if (!DgxPortWrite16(
+            State->PortBase,
+            State->PortLength,
+            DGX_OXYGEN_INTERRUPT_MASK,
+            0)) {
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    }
+
     const ULONG interruptCount =
         ResourceList->NumberOfEntriesOfType(CmResourceTypeInterrupt);
     if (InterruptResourceIndex >= interruptCount) {
