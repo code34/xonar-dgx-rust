@@ -72,6 +72,8 @@ pub const CS4245_SHADOW_FIRST_REGISTER: u8 = 0x01;
 pub const CS4245_SHADOW_LAST_REGISTER: u8 = 0x10;
 pub const CS4245_SHADOW_REGISTER_COUNT: usize = 16;
 pub const CS4245_SPI_ADDRESS_WRITE: u8 = 0x9E;
+pub const CS4245_SPI_ADDRESS_READ: u8 = 0x9F;
+pub const CS4245_SPI_CONTROL_READ: u8 = CS4245_SPI_CONTROL & !SPI_DATA_LENGTH_3;
 
 /// SPI control bits used by the Linux DGX path:
 /// trigger | 3-byte transfer | clock divisor 1280 | latch clock high.
@@ -138,6 +140,27 @@ impl<I: RegisterIo> OxygenController<I> {
             }
         }
         Err(SpiError::Timeout)
+    }
+
+    pub fn read_cs4245_register(&mut self, address: u8) -> Result<u8, SpiError> {
+        let control = CS4245_SPI_CONTROL_READ;
+        self.write_spi(
+            control,
+            (u32::from(CS4245_SPI_ADDRESS_WRITE) << 8) | u32::from(address),
+        )?;
+        self.write_spi(
+            control,
+            u32::from(CS4245_SPI_ADDRESS_READ) << 8,
+        )?;
+        Ok(self.io.read8(reg::SPI_DATA1))
+    }
+
+    pub fn write_cs4245_register(
+        &mut self,
+        register: Cs4245Register,
+        value: u8,
+    ) -> Result<(), SpiError> {
+        self.write_spi(CS4245_SPI_CONTROL, Cs4245Write::new(register, value).packed())
     }
 
     pub fn into_inner(self) -> I {
@@ -335,6 +358,7 @@ mod tests {
     struct MockIo {
         writes: Vec<(u8, u8)>,
         busy_reads_remaining: u8,
+        spi_data1: u8,
         delays: usize,
     }
 
@@ -343,6 +367,8 @@ mod tests {
             if register == reg::SPI_CONTROL && self.busy_reads_remaining > 0 {
                 self.busy_reads_remaining -= 1;
                 SPI_BUSY
+            } else if register == reg::SPI_DATA1 {
+                self.spi_data1
             } else {
                 0
             }
@@ -380,6 +406,47 @@ mod tests {
             ]
         );
         assert_eq!(io.delays, 3);
+    }
+
+    #[test]
+    fn cs4245_read_uses_two_two_byte_spi_transactions() {
+        let io = MockIo {
+            spi_data1: 0x5A,
+            ..MockIo::default()
+        };
+        let mut controller = OxygenController::new(io);
+        assert_eq!(controller.read_cs4245_register(0x03), Ok(0x5A));
+        let io = controller.into_inner();
+        assert_eq!(
+            io.writes,
+            vec![
+                (reg::SPI_DATA1, 0x03),
+                (reg::SPI_DATA2, 0x9E),
+                (reg::SPI_CONTROL, CS4245_SPI_CONTROL_READ),
+                (reg::SPI_DATA1, 0x00),
+                (reg::SPI_DATA2, 0x9F),
+                (reg::SPI_CONTROL, CS4245_SPI_CONTROL_READ),
+            ]
+        );
+    }
+
+    #[test]
+    fn cs4245_register_write_uses_the_three_byte_protocol() {
+        let mut controller = OxygenController::new(MockIo::default());
+        assert_eq!(
+            controller.write_cs4245_register(Cs4245Register::DacControl2, 0xE0),
+            Ok(())
+        );
+        let io = controller.into_inner();
+        assert_eq!(
+            io.writes,
+            vec![
+                (reg::SPI_DATA1, 0xE0),
+                (reg::SPI_DATA2, 0x0C),
+                (reg::SPI_DATA3, 0x9E),
+                (reg::SPI_CONTROL, CS4245_SPI_CONTROL),
+            ]
+        );
     }
 
     #[test]
