@@ -15,7 +15,8 @@ public:
     DgxWaveRtStream(
         DgxWaveMiniport* Miniport,
         PPORTWAVERTSTREAM PortStream,
-        PDGX_ADAPTER_CONTEXT Context) noexcept;
+        PDGX_ADAPTER_CONTEXT Context,
+        BOOLEAN Capture) noexcept;
     ~DgxWaveRtStream();
 
     static void* operator new(size_t Size, POOL_FLAGS PoolFlags, ULONG Tag) noexcept;
@@ -79,6 +80,7 @@ private:
     DgxWaveMiniport* m_Miniport;
     PPORTWAVERTSTREAM m_PortStream;
     PDGX_ADAPTER_CONTEXT m_Context;
+    BOOLEAN m_Capture;
     DGX_WAVE_RT_DMA_BUFFER m_DmaBuffer;
     LIST_ENTRY m_NotificationEvents;
     KSSTATE m_State;
