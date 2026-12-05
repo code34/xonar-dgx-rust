@@ -157,12 +157,20 @@ void DgxWaveMiniport::operator delete(
     }
 }
 
-DgxWaveMiniport::DgxWaveMiniport() noexcept
-    : m_References(1)
+DgxWaveMiniport::DgxWaveMiniport(PDGX_ADAPTER_CONTEXT Context) noexcept
+    : m_References(1), m_Context(Context)
 {
 }
 
-DgxWaveMiniport::~DgxWaveMiniport() = default;
+DgxWaveMiniport::~DgxWaveMiniport()
+{
+    if (m_Context != nullptr) {
+        (void)DgxPortWrite8(m_Context->PortBase, m_Context->PortLength, 0x40, 0);
+        (void)DgxPortWrite8(m_Context->PortBase, m_Context->PortLength, 0x41, 0);
+        DgxDisconnectInterruptSync(&m_Context->InterruptSync, &m_Context->InterruptState);
+        m_Context->ResourcesValidated = FALSE;
+    }
+}
 
 STDMETHODIMP DgxWaveMiniport::QueryInterface(REFIID InterfaceId, PVOID* Object)
 {
@@ -234,13 +242,30 @@ STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::Init(
 {
     PAGED_CODE();
     UNREFERENCED_PARAMETER(UnknownAdapter);
-    UNREFERENCED_PARAMETER(ResourceList);
 
     if (Port == nullptr) {
         return STATUS_INVALID_PARAMETER;
     }
-    // The miniport does not retain the port pointer; avoiding a reverse COM
-    // reference prevents a port<->miniport lifetime cycle.
+    if (m_Context == nullptr || ResourceList == nullptr) {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    m_Context->InterruptState.PortBase = m_Context->PortBase;
+    m_Context->InterruptState.PortLength = m_Context->PortLength;
+    m_Context->InterruptState.DeferredCallback = DgxWaveRtInterruptCallback;
+    m_Context->InterruptState.DeferredContext = m_Context;
+
+    NTSTATUS status = DgxConnectInterruptSync(
+        ResourceList, 0, &m_Context->InterruptState, &m_Context->InterruptSync);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+
+    if (dgx_oxygen_initialize(DgxBuildRegisterIo(m_Context)) == 0) {
+        DgxDisconnectInterruptSync(&m_Context->InterruptSync, &m_Context->InterruptState);
+        return STATUS_IO_TIMEOUT;
+    }
+
     return STATUS_SUCCESS;
 }
 
