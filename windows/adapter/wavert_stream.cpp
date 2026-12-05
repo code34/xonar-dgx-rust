@@ -379,8 +379,8 @@ NTSTATUS DgxWaveRtStream::AllocateDmaBuffer(
         return status;
     }
 
-    if (m_DmaBuffer.BufferBytes < RequestedSize ||
-        m_DmaBuffer.BufferBytes % (NotificationCount * m_BlockAlign) != 0 ||
+    if (m_DmaBuffer.BufferBytes != roundedSize ||
+        (m_DmaBuffer.BufferBytes % (static_cast<ULONGLONG>(NotificationCount) * m_BlockAlign)) != 0 ||
         m_DmaBuffer.BufferBytes % NotificationCount != 0 ||
         m_DmaBuffer.PeriodBytes != periodBytes) {
         DgxFreeContiguousDmaBuffer(m_PortStream, &m_DmaBuffer);
