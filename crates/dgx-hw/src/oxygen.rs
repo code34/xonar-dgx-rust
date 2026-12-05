@@ -502,10 +502,28 @@ pub enum DmaConfigError {
 /// The hardware receives one base address and cycles through one contiguous buffer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DmaTransferConfig {
-    pub engine: DmaEngine,
-    pub base_address: u32,
-    pub buffer_count_dwords_minus_one: u32,
-    pub period_count_dwords_minus_one: u32,
+    engine: DmaEngine,
+    base_address: u32,
+    buffer_count_dwords_minus_one: u32,
+    period_count_dwords_minus_one: u32,
+}
+
+impl DmaTransferConfig {
+    pub const fn engine(self) -> DmaEngine {
+        self.engine
+    }
+
+    pub const fn base_address(self) -> u32 {
+        self.base_address
+    }
+
+    pub const fn buffer_count_dwords_minus_one(self) -> u32 {
+        self.buffer_count_dwords_minus_one
+    }
+
+    pub const fn period_count_dwords_minus_one(self) -> u32 {
+        self.period_count_dwords_minus_one
+    }
 }
 
 impl DmaTransferConfig {
@@ -848,9 +866,9 @@ mod tests {
     fn dma_counts_are_programmed_as_dwords_minus_one() {
         let config = DmaTransferConfig::new(DmaEngine::Stereo, 0x0010_0000, 4096, 1024)
             .expect("valid DMA ring");
-        assert_eq!(config.base_address, 0x0010_0000);
-        assert_eq!(config.buffer_count_dwords_minus_one, 1023);
-        assert_eq!(config.period_count_dwords_minus_one, 255);
+        assert_eq!(config.base_address(), 0x0010_0000);
+        assert_eq!(config.buffer_count_dwords_minus_one(), 1023);
+        assert_eq!(config.period_count_dwords_minus_one(), 255);
     }
 
     #[test]
