@@ -20,3 +20,12 @@ jobs:
         run: cargo test --workspace --all-targets
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+
+  wdk-probe:
+    runs-on: windows-2025-vs2026
+    steps:
+      - uses: actions/checkout@v4
+      - name: Add MSBuild to PATH
+        uses: microsoft/setup-msbuild@v2
+      - name: Build PortCls probe with WDK
+        run: msbuild windows/adapter/adapter.vcxproj -restore -p:Configuration=Release -p:Platform=x64 -verbosity:minimal
