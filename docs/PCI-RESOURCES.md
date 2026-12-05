@@ -17,9 +17,7 @@ Sources:
 
 ## Windows translation
 
-The Windows PnP start path must inspect the translated resource list and identify the descriptor corresponding to BAR0. It must not infer the BAR from an arbitrary descriptor index: Windows documents that additional descriptors can be interleaved, and resource-list indices do not universally equal BAR indices.
-
-For this device, the selected BAR0 descriptor must be CmResourceTypePort, and its length must be at least 0x100 bytes. A memory descriptor is not an acceptable substitute. If BAR0 is not exposed as a port resource, fail device initialization rather than guessing another resource.
+The Windows PnP start path inspects the translated resource list and accepts exactly one I/O-port descriptor of at least 0x100 bytes. It ignores memory descriptors belonging to other resources and fails if there are no qualifying port descriptors or more than one (ambiguous allocation). The Linux Oxygen driver independently establishes that CMI8788 BAR0 is the I/O-port register window. The Windows helper does not claim that descriptor ordering alone proves a BAR number; it uses the known device model plus the uniqueness check. A production adapter should still compare this assumption against the actual translated descriptors on the target machine before enabling register access.
 
 The Windows register layer should use the port access primitives READ_PORT_UCHAR, READ_PORT_USHORT, READ_PORT_ULONG and corresponding WRITE_PORT_* with the translated port range. Do not call MmMapIoSpace for this I/O-port BAR. Microsoft documents MmMapIoSpace for translated memory resources; WDF's resource guidance says port resources do not require memory mapping.
 
@@ -74,7 +72,7 @@ BAR0 is the controller's CPU-visible register interface. Audio DMA buffers are a
 
 The initial WDK-facing helper is in windows/port_io/:
 - oxygen_port_io.h declares the C ABI.
-- oxygen_port_io.cpp reads the PortCls IResourceList translated list, finds the first address resource (BAR0 by PCI resource ordering), fails if that first BAR is memory rather than port I/O, and requires at least 0x100 bytes.
+- oxygen_port_io.cpp reads the PortCls IResourceList translated list, selects exactly one I/O-port descriptor of at least 0x100 bytes, ignores unrelated memory descriptors, and fails closed if the port descriptor is missing or ambiguous. It does not infer a BAR number from a raw descriptor index.
 - The six accessors use READ_PORT_UCHAR/USHORT/ULONG and WRITE_PORT_UCHAR/USHORT/ULONG, with bounds and alignment checks.
 - `DgxGetInterruptCount` and `DgxGetTranslatedInterrupt` enumerate interrupt resources using `IResourceList::NumberOfEntriesOfType(CmResourceTypeInterrupt)` and `FindTranslatedEntry(CmResourceTypeInterrupt, index)`. The index is therefore an interrupt-resource ordinal, matching the contract required by `PcNewInterruptSync`; the returned descriptor is copied so callers do not retain a pointer into the resource list.
 
