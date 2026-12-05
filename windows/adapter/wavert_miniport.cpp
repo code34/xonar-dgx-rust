@@ -81,26 +81,42 @@ static PKSDATARANGE g_DgxPcmRangePointers[] = {
     reinterpret_cast<PKSDATARANGE>(&g_DgxPcmRanges[2])
 };
 
+static KSDATARANGE g_DgxAnalogBridgeRange = {
+    sizeof(KSDATARANGE),
+    0,
+    0,
+    0,
+    STATICGUIDOF(KSDATAFORMAT_TYPE_AUDIO),
+    STATICGUIDOF(KSDATAFORMAT_SUBTYPE_ANALOG),
+    STATICGUIDOF(KSDATAFORMAT_SPECIFIER_NONE)
+};
+static PKSDATARANGE g_DgxAnalogBridgeRanges[] = {
+    &g_DgxAnalogBridgeRange
+};
+
 static PCPIN_DESCRIPTOR g_DgxWavePins[] = {
     {
-        1,
-        1,
-        0,
-        nullptr,
+        1, 1, 0, nullptr,
         {
-            0,
-            nullptr,
-            0,
-            nullptr,
-            RTL_NUMBER_OF(g_DgxPcmRangePointers),
-            g_DgxPcmRangePointers,
-            KSPIN_DATAFLOW_IN,
-            KSPIN_COMMUNICATION_SINK,
-            &KSCATEGORY_AUDIO,
-            nullptr,
-            0
+            0, nullptr, 0, nullptr,
+            RTL_NUMBER_OF(g_DgxPcmRangePointers), g_DgxPcmRangePointers,
+            KSPIN_DATAFLOW_IN, KSPIN_COMMUNICATION_SINK,
+            &KSCATEGORY_AUDIO, nullptr, 0
+        }
+    },
+    {
+        0, 0, 0, nullptr,
+        {
+            0, nullptr, 0, nullptr,
+            RTL_NUMBER_OF(g_DgxAnalogBridgeRanges), g_DgxAnalogBridgeRanges,
+            KSPIN_DATAFLOW_OUT, KSPIN_COMMUNICATION_NONE,
+            &KSCATEGORY_AUDIO, nullptr, 0
         }
     }
+};
+
+static PCCONNECTION_DESCRIPTOR g_DgxWaveConnections[] = {
+    { PCFILTER_NODE, 0, PCFILTER_NODE, 1 }
 };
 
 static PCFILTER_DESCRIPTOR g_DgxWaveFilterDescriptor = {
@@ -112,8 +128,48 @@ static PCFILTER_DESCRIPTOR g_DgxWaveFilterDescriptor = {
     sizeof(PCNODE_DESCRIPTOR),
     0,
     nullptr,
+    RTL_NUMBER_OF(g_DgxWaveConnections),
+    g_DgxWaveConnections,
+    0,
+    nullptr
+};
+
+static PCPIN_DESCRIPTOR g_DgxTopologyPins[] = {
+    {
+        0, 0, 0, nullptr,
+        {
+            0, nullptr, 0, nullptr,
+            RTL_NUMBER_OF(g_DgxAnalogBridgeRanges), g_DgxAnalogBridgeRanges,
+            KSPIN_DATAFLOW_IN, KSPIN_COMMUNICATION_NONE,
+            &KSCATEGORY_AUDIO, nullptr, 0
+        }
+    },
+    {
+        0, 0, 0, nullptr,
+        {
+            0, nullptr, 0, nullptr,
+            RTL_NUMBER_OF(g_DgxAnalogBridgeRanges), g_DgxAnalogBridgeRanges,
+            KSPIN_DATAFLOW_OUT, KSPIN_COMMUNICATION_NONE,
+            &KSNODETYPE_SPEAKER, nullptr, 0
+        }
+    }
+};
+
+static PCCONNECTION_DESCRIPTOR g_DgxTopologyConnections[] = {
+    { PCFILTER_NODE, 0, PCFILTER_NODE, 1 }
+};
+
+static PCFILTER_DESCRIPTOR g_DgxTopologyFilterDescriptor = {
     0,
     nullptr,
+    sizeof(PCPIN_DESCRIPTOR),
+    RTL_NUMBER_OF(g_DgxTopologyPins),
+    g_DgxTopologyPins,
+    sizeof(PCNODE_DESCRIPTOR),
+    0,
+    nullptr,
+    RTL_NUMBER_OF(g_DgxTopologyConnections),
+    g_DgxTopologyConnections,
     0,
     nullptr
 };
