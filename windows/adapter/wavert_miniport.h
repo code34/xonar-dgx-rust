@@ -2,10 +2,11 @@
 
 #include <ntddk.h>
 #include <portcls.h>
+#include "dgx_adapter_context.h"
 
 class DgxWaveMiniport final : public IMiniportWaveRT {
 public:
-    DgxWaveMiniport() noexcept;
+    explicit DgxWaveMiniport(PDGX_ADAPTER_CONTEXT Context) noexcept;
     ~DgxWaveMiniport();
 
     static void* operator new(size_t Size, POOL_FLAGS PoolFlags, ULONG Tag) noexcept;
@@ -42,9 +43,11 @@ public:
 
 private:
     volatile LONG m_References;
+    PDGX_ADAPTER_CONTEXT m_Context;
 };
 
 NTSTATUS DgxInstallWaveFilter(
     PDEVICE_OBJECT DeviceObject,
     PIRP Irp,
-    PRESOURCELIST ResourceList);
+    PRESOURCELIST ResourceList,
+    PDGX_ADAPTER_CONTEXT Context);
