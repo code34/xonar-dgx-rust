@@ -52,10 +52,13 @@ typedef struct _DGX_ADAPTER_CONTEXT {
     PINTERRUPTSYNC InterruptSync;
 
     KSPIN_LOCK RegisterLock;
+    KMUTEX StreamStateMutex;
     ULONG RunningChannels;
     USHORT InterruptMask;
-    volatile LONG StreamActive;
-    PVOID ActiveStream;
+    volatile LONG RenderStreamActive;
+    volatile LONG CaptureStreamActive;
+    PVOID ActiveRenderStream;
+    PVOID ActiveCaptureStream;
 } DGX_ADAPTER_CONTEXT, *PDGX_ADAPTER_CONTEXT;
 
 #ifdef __cplusplus
