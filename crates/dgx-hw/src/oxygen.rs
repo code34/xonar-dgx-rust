@@ -107,7 +107,9 @@ pub const SPI_WAIT_DELAY_US: u32 = 4;
 pub trait RegisterIo {
     fn read8(&mut self, register: u8) -> u8;
     fn write8(&mut self, register: u8, value: u8);
+    fn write16(&mut self, register: u8, value: u16);
     fn delay_us(&mut self, microseconds: u32);
+    fn delay_ms(&mut self, milliseconds: u32);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -251,6 +253,18 @@ impl<I: RegisterIo> OxygenController<I> {
         let mut shadow = Cs4245Shadow::read_from(self)?;
         shadow.apply_dgx_defaults();
         shadow.write_to(self)?;
+        Ok(shadow)
+    }
+
+    /// Run the documented DGX codec and anti-pop GPIO startup sequence.
+    /// The caller must invoke this at a context where a millisecond sleep is legal.
+    pub fn initialize_dgx(&mut self) -> Result<Cs4245Shadow, SpiError> {
+        let shadow = self.initialize_dgx_cs4245()?;
+        self.io.write16(reg::GPIO_CONTROL, DGX_POWER_ON_PLAN.gpio_direction);
+        self.io
+            .delay_ms(u32::from(DGX_POWER_ON_PLAN.anti_pop_delay_ms));
+        self.io
+            .write16(reg::GPIO_DATA, DGX_POWER_ON_PLAN.gpio_data_after_anti_pop);
         Ok(shadow)
     }
 }
@@ -427,9 +441,11 @@ mod tests {
     #[derive(Default)]
     struct MockIo {
         writes: Vec<(u8, u8)>,
+        writes16: Vec<(u8, u16)>,
         busy_reads_remaining: u8,
         spi_data1: u8,
-        delays: usize,
+        delays_us: Vec<u32>,
+        delays_ms: Vec<u32>,
     }
 
     impl RegisterIo for MockIo {
@@ -448,9 +464,16 @@ mod tests {
             self.writes.push((register, value));
         }
 
+        fn write16(&mut self, register: u8, value: u16) {
+            self.writes16.push((register, value));
+        }
+
         fn delay_us(&mut self, microseconds: u32) {
-            assert_eq!(microseconds, SPI_WAIT_DELAY_US);
-            self.delays += 1;
+            self.delays_us.push(microseconds);
+        }
+
+        fn delay_ms(&mut self, milliseconds: u32) {
+            self.delays_ms.push(milliseconds);
         }
     }
 
@@ -475,7 +498,7 @@ mod tests {
                 (reg::SPI_CONTROL, CS4245_SPI_CONTROL),
             ]
         );
-        assert_eq!(io.delays, 3);
+        assert_eq!(io.delays_us, vec![SPI_WAIT_DELAY_US; 3]);
     }
 
     #[test]
@@ -553,7 +576,27 @@ mod tests {
         assert_eq!(shadow.value(Cs4245Register::SignalSelect), 0x21);
         assert_eq!(shadow.value(Cs4245Register::MclkFrequency), 0x5A);
         assert_eq!(shadow.value(Cs4245Register::DacControl2), 0xE0);
-        assert_eq!(controller.into_inner().writes.len(), 160);
+        let io = controller.into_inner();
+        assert_eq!(io.writes.len(), 160);
+        assert_eq!(io.delays_us.len(), 48);
+    }
+
+    #[test]
+    fn dgx_startup_sets_gpio_then_waits_before_enabling_output() {
+        let mut controller = OxygenController::new(MockIo {
+            spi_data1: 0x5A,
+            ..MockIo::default()
+        });
+        assert!(controller.initialize_dgx().is_ok());
+        let io = controller.into_inner();
+        assert_eq!(
+            io.writes16,
+            vec![
+                (reg::GPIO_CONTROL, 0x01E0),
+                (reg::GPIO_DATA, 0x0160),
+            ]
+        );
+        assert_eq!(io.delays_ms, vec![2_500]);
     }
 
     #[test]
