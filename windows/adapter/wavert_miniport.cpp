@@ -1,6 +1,5 @@
 #include "wavert_miniport.h"
 #include <ksmedia.h>
-#include <new>
 
 namespace {
 constexpr ULONG kPoolTag = 'wGxD';
@@ -110,8 +109,7 @@ STDMETHODIMP_(ULONG) DgxWaveMiniport::Release()
 {
     const LONG references = InterlockedDecrement(&m_References);
     if (references == 0) {
-        this->~DgxWaveMiniport();
-        ExFreePoolWithTag(this, kPoolTag);
+        delete this;
         return 0;
     }
     return static_cast<ULONG>(references);
@@ -224,13 +222,11 @@ NTSTATUS DgxInstallWaveFilter(
         return status;
     }
 
-    void* allocation = ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(DgxWaveMiniport), kPoolTag);
-    if (allocation == nullptr) {
+    auto* miniport = new (POOL_FLAG_NON_PAGED, kPoolTag) DgxWaveMiniport();
+    if (miniport == nullptr) {
         port->Release();
         return STATUS_INSUFFICIENT_RESOURCES;
     }
-
-    auto* miniport = new (allocation) DgxWaveMiniport();
     status = port->Init(DeviceObject, Irp, miniport, nullptr, ResourceList);
     if (NT_SUCCESS(status)) {
         status = PcRegisterSubdevice(DeviceObject, const_cast<PWSTR>(L"Wave"), port);
