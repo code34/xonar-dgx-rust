@@ -230,7 +230,15 @@ private:
 
 class DgxTopologyMiniport final : public IMiniportTopology {
 public:
-    DgxTopologyMiniport() noexcept : m_References(1) {}
+    DgxTopologyMiniport() noexcept : m_References(1), m_UnknownAdapter(nullptr) {}
+
+    ~DgxTopologyMiniport()
+    {
+        if (m_UnknownAdapter != nullptr) {
+            m_UnknownAdapter->Release();
+            m_UnknownAdapter = nullptr;
+        }
+    }
 
     static void* operator new(size_t Size, POOL_FLAGS PoolFlags, ULONG Tag) noexcept
     {
@@ -297,24 +305,30 @@ public:
         PPORTTOPOLOGY Port) override
     {
         PAGED_CODE();
-        UNREFERENCED_PARAMETER(UnknownAdapter);
         UNREFERENCED_PARAMETER(ResourceList);
-        return Port != nullptr ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
+        if (Port == nullptr || UnknownAdapter == nullptr) {
+            return STATUS_INVALID_PARAMETER;
+        }
+        UnknownAdapter->AddRef();
+        m_UnknownAdapter = UnknownAdapter;
+        return STATUS_SUCCESS;
     }
 
 private:
     volatile LONG m_References;
+    PUNKNOWN m_UnknownAdapter;
 };
 
 static NTSTATUS DgxInstallTopologyFilter(
     PDEVICE_OBJECT DeviceObject,
     PIRP Irp,
     PRESOURCELIST ResourceList,
-    PPORT WavePort)
+    PPORT WavePort,
+    PUNKNOWN AdapterUnknown)
 {
     PAGED_CODE();
     if (DeviceObject == nullptr || Irp == nullptr ||
-        ResourceList == nullptr || WavePort == nullptr) {
+        ResourceList == nullptr || WavePort == nullptr || AdapterUnknown == nullptr) {
         return STATUS_INVALID_PARAMETER;
     }
 
@@ -330,7 +344,7 @@ static NTSTATUS DgxInstallTopologyFilter(
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
-    status = topologyPort->Init(DeviceObject, Irp, miniport, nullptr, ResourceList);
+    status = topologyPort->Init(DeviceObject, Irp, miniport, AdapterUnknown, ResourceList);
     if (NT_SUCCESS(status)) {
         status = PcRegisterSubdevice(
             DeviceObject, const_cast<PWSTR>(L"Topology"), topologyPort);
@@ -596,20 +610,29 @@ NTSTATUS DgxInstallWaveFilter(
         return status;
     }
 
-    auto* miniport = new (POOL_FLAG_NON_PAGED, kPoolTag) DgxWaveMiniport(Context);
-    if (miniport == nullptr) {
+    auto* adapterUnknown = new (POOL_FLAG_NON_PAGED, kPoolTag) DgxAdapterUnknown();
+    if (adapterUnknown == nullptr) {
         port->Release();
         return STATUS_INSUFFICIENT_RESOURCES;
     }
-    status = port->Init(DeviceObject, Irp, miniport, nullptr, ResourceList);
+
+    auto* miniport = new (POOL_FLAG_NON_PAGED, kPoolTag) DgxWaveMiniport(Context);
+    if (miniport == nullptr) {
+        adapterUnknown->Release();
+        port->Release();
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    status = port->Init(DeviceObject, Irp, miniport, adapterUnknown, ResourceList);
     if (NT_SUCCESS(status)) {
         status = PcRegisterSubdevice(DeviceObject, const_cast<PWSTR>(L"Wave"), port);
     }
     if (NT_SUCCESS(status)) {
-        status = DgxInstallTopologyFilter(DeviceObject, Irp, ResourceList, port);
+        status = DgxInstallTopologyFilter(
+            DeviceObject, Irp, ResourceList, port, adapterUnknown);
     }
 
     miniport->Release();
     port->Release();
+    adapterUnknown->Release();
     return status;
 }
