@@ -27,6 +27,7 @@
 - [x] Document the PortCls StartDevice/IResourceList resource lifecycle.
 - [x] Add an unbuilt WDK port-I/O helper scaffold for CMI8788 BAR0.
 - [x] Add typed PortCls translated-interrupt enumeration helper (descriptor inspection only; ISR not implemented).
+- [x] Model CMI8788 interrupt status decoding and acknowledgement plan in tested Rust code.
 - [ ] Compile and validate the WDK helper against the Windows 10 22H2 WDK.
 - [ ] Prototype the smallest Rust kernel integration against documented WDK interfaces.
 - [ ] Verify PnP, resource mapping, interrupt and DMA requirements.
