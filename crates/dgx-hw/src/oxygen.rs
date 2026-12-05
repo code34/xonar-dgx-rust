@@ -654,6 +654,7 @@ impl DmaTransferConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{vec, vec::Vec};
 
     struct MockIo {
         writes: Vec<(u8, u8)>,
