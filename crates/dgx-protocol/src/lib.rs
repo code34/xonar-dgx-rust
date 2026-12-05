@@ -1,8 +1,8 @@
 //! Shared, hardware-independent project types.
 #![no_std]
+#![forbid(unsafe_code)]
 #[cfg(test)]
 extern crate std;
-#![forbid(unsafe_code)]
 
 pub mod cmi8788;
 
