@@ -1,3 +1,7 @@
+#[cfg(test)]
+mod tests {
+    use super::*;
+
     #[test]
     fn dma_register_offsets_match_oxygen_register_map() {
         assert_eq!(reg::DMA_A_ADDRESS, 0x00);
@@ -326,9 +330,6 @@ impl DmaTransferConfig {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
 
     #[test]
     fn spi_write_packet_matches_wire_order() {
