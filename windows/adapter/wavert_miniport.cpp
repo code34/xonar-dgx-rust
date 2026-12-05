@@ -1,0 +1,246 @@
+#include "wavert_miniport.h"
+
+namespace {
+constexpr ULONG kPoolTag = 'wGxD';
+
+// The DGX playback endpoint is initially limited to the two-channel formats
+// documented by ASUS. Rates are listed separately to avoid advertising
+// unsupported intermediate rates through a broad min/max range.
+static KSDATARANGE_AUDIO g_DgxPcmRanges[] = {
+    {{sizeof(KSDATARANGE_AUDIO), 0, 0, 0, KSDATAFORMAT_TYPE_AUDIO,
+      KSDATAFORMAT_SUBTYPE_PCM, KSDATAFORMAT_SPECIFIER_WAVEFORMATEX},
+     2, 16, 16, 44100, 44100},
+    {{sizeof(KSDATARANGE_AUDIO), 0, 0, 0, KSDATAFORMAT_TYPE_AUDIO,
+      KSDATAFORMAT_SUBTYPE_PCM, KSDATAFORMAT_SPECIFIER_WAVEFORMATEX},
+     2, 16, 16, 48000, 48000},
+    {{sizeof(KSDATARANGE_AUDIO), 0, 0, 0, KSDATAFORMAT_TYPE_AUDIO,
+      KSDATAFORMAT_SUBTYPE_PCM, KSDATAFORMAT_SPECIFIER_WAVEFORMATEX},
+     2, 16, 16, 96000, 96000},
+    {{sizeof(KSDATARANGE_AUDIO), 0, 0, 0, KSDATAFORMAT_TYPE_AUDIO,
+      KSDATAFORMAT_SUBTYPE_PCM, KSDATAFORMAT_SPECIFIER_WAVEFORMATEX},
+     2, 24, 24, 44100, 44100},
+    {{sizeof(KSDATARANGE_AUDIO), 0, 0, 0, KSDATAFORMAT_TYPE_AUDIO,
+      KSDATAFORMAT_SUBTYPE_PCM, KSDATAFORMAT_SPECIFIER_WAVEFORMATEX},
+     2, 24, 24, 48000, 48000},
+    {{sizeof(KSDATARANGE_AUDIO), 0, 0, 0, KSDATAFORMAT_TYPE_AUDIO,
+      KSDATAFORMAT_SUBTYPE_WAVEFORMATEX, KSDATAFORMAT_SPECIFIER_WAVEFORMATEX},
+     2, 24, 24, 96000, 96000}
+};
+
+static PKSDATARANGE g_DgxPcmRangePointers[] = {
+    reinterpret_cast<PKSDATARANGE>(&g_DgxPcmRanges[0]),
+    reinterpret_cast<PKSDATARANGE>(&g_DgxPcmRanges[1]),
+    reinterpret_cast<PKSDATARANGE>(&g_DgxPcmRanges[2]),
+    reinterpret_cast<PKSDATARANGE>(&g_DgxPcmRanges[3]),
+    reinterpret_cast<PKSDATARANGE>(&g_DgxPcmRanges[4]),
+    reinterpret_cast<PKSDATARANGE>(&g_DgxPcmRanges[5])
+};
+
+static PCPIN_DESCRIPTOR g_DgxWavePins[] = {
+    {
+        1,
+        1,
+        0,
+        nullptr,
+        {
+            0,
+            nullptr,
+            0,
+            nullptr,
+            RTL_NUMBER_OF(g_DgxPcmRangePointers),
+            g_DgxPcmRangePointers,
+            KSPIN_DATAFLOW_IN,
+            KSPIN_COMMUNICATION_SINK,
+            &KSCATEGORY_AUDIO,
+            nullptr,
+            0
+        }
+    }
+};
+
+static PCFILTER_DESCRIPTOR g_DgxWaveFilterDescriptor = {
+    0,
+    nullptr,
+    sizeof(PCPIN_DESCRIPTOR),
+    RTL_NUMBER_OF(g_DgxWavePins),
+    g_DgxWavePins,
+    sizeof(PCNODE_DESCRIPTOR),
+    0,
+    nullptr,
+    0,
+    nullptr,
+    0,
+    nullptr
+};
+}
+
+DgxWaveMiniport::DgxWaveMiniport() noexcept
+    : m_References(1), m_Port(nullptr)
+{
+}
+
+DgxWaveMiniport::~DgxWaveMiniport()
+{
+    if (m_Port != nullptr) {
+        m_Port->Release();
+        m_Port = nullptr;
+    }
+}
+
+STDMETHODIMP DgxWaveMiniport::QueryInterface(REFIID InterfaceId, PVOID* Object)
+{
+    if (Object == nullptr) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    *Object = nullptr;
+
+    if (IsEqualGUIDAligned(InterfaceId, IID_IUnknown) ||
+        IsEqualGUIDAligned(InterfaceId, IID_IMiniport) ||
+        IsEqualGUIDAligned(InterfaceId, IID_IMiniportWaveRT)) {
+        *Object = static_cast<IMiniportWaveRT*>(this);
+        AddRef();
+        return STATUS_SUCCESS;
+    }
+
+    return STATUS_NOINTERFACE;
+}
+
+STDMETHODIMP_(ULONG) DgxWaveMiniport::AddRef()
+{
+    return static_cast<ULONG>(InterlockedIncrement(&m_References));
+}
+
+STDMETHODIMP_(ULONG) DgxWaveMiniport::Release()
+{
+    const LONG references = InterlockedDecrement(&m_References);
+    if (references == 0) {
+        this->~DgxWaveMiniport();
+        ExFreePoolWithTag(this, kPoolTag);
+        return 0;
+    }
+    return static_cast<ULONG>(references);
+}
+
+STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::GetDescription(
+    PPCFILTER_DESCRIPTOR Description)
+{
+    PAGED_CODE();
+    if (Description == nullptr) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    *Description = &g_DgxWaveFilterDescriptor;
+    return STATUS_SUCCESS;
+}
+
+STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::DataRangeIntersection(
+    ULONG PinId,
+    PKSDATARANGE DataRange,
+    PKSDATARANGE MatchingDataRange,
+    ULONG OutputBufferLength,
+    PVOID ResultantFormat,
+    PULONG ResultantFormatLength)
+{
+    PAGED_CODE();
+    UNREFERENCED_PARAMETER(PinId);
+    UNREFERENCED_PARAMETER(DataRange);
+    UNREFERENCED_PARAMETER(MatchingDataRange);
+    UNREFERENCED_PARAMETER(OutputBufferLength);
+    UNREFERENCED_PARAMETER(ResultantFormat);
+    UNREFERENCED_PARAMETER(ResultantFormatLength);
+    // Defer format intersection to the WaveRT port's standard handler.
+    return STATUS_NOT_IMPLEMENTED;
+}
+
+STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::Init(
+    PUNKNOWN UnknownAdapter,
+    PRESOURCELIST ResourceList,
+    PPORTWAVERT Port)
+{
+    PAGED_CODE();
+    UNREFERENCED_PARAMETER(UnknownAdapter);
+    UNREFERENCED_PARAMETER(ResourceList);
+
+    if (Port == nullptr) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    Port->AddRef();
+    m_Port = Port;
+    return STATUS_SUCCESS;
+}
+
+STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::GetDeviceDescription(
+    PDEVICE_DESCRIPTION DeviceDescription)
+{
+    PAGED_CODE();
+    if (DeviceDescription == nullptr) {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    RtlZeroMemory(DeviceDescription, sizeof(*DeviceDescription));
+    DeviceDescription->Version = DEVICE_DESCRIPTION_VERSION;
+    DeviceDescription->Master = TRUE;
+    DeviceDescription->ScatterGather = FALSE;
+    DeviceDescription->Dma32BitAddresses = TRUE;
+    DeviceDescription->InterfaceType = PCIBus;
+    DeviceDescription->DmaWidth = Width32Bits;
+    DeviceDescription->DmaSpeed = Compatible;
+    DeviceDescription->MaximumLength = 256 * 1024;
+    return STATUS_SUCCESS;
+}
+
+STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::NewStream(
+    PMINIPORTWAVERTSTREAM* Stream,
+    PPORTWAVERTSTREAM PortStream,
+    ULONG Pin,
+    BOOLEAN Capture,
+    PKSDATAFORMAT DataFormat)
+{
+    PAGED_CODE();
+    UNREFERENCED_PARAMETER(PortStream);
+    UNREFERENCED_PARAMETER(Pin);
+    UNREFERENCED_PARAMETER(Capture);
+    UNREFERENCED_PARAMETER(DataFormat);
+
+    if (Stream == nullptr) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    *Stream = nullptr;
+
+    // Stream objects are intentionally not exposed until DMA start/stop,
+    // position reporting and notification handling are implemented together.
+    return STATUS_NOT_SUPPORTED;
+}
+
+NTSTATUS DgxInstallWaveFilter(
+    PDEVICE_OBJECT DeviceObject,
+    PIRP Irp,
+    PRESOURCELIST ResourceList)
+{
+    PAGED_CODE();
+
+    if (DeviceObject == nullptr || Irp == nullptr || ResourceList == nullptr) {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    PPORT port = nullptr;
+    NTSTATUS status = PcNewPort(&port, CLSID_PortWaveRT);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+
+    void* allocation = ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(DgxWaveMiniport), kPoolTag);
+    if (allocation == nullptr) {
+        port->Release();
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    auto* miniport = new (allocation) DgxWaveMiniport();
+    status = port->Init(DeviceObject, Irp, miniport, nullptr, ResourceList);
+    if (NT_SUCCESS(status)) {
+        status = PcRegisterSubdevice(DeviceObject, const_cast<PWSTR>(L"Wave"), port);
+    }
+
+    miniport->Release();
+    port->Release();
+    return status;
+}
