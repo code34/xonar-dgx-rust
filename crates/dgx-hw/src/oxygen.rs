@@ -106,6 +106,7 @@ pub const SPI_WAIT_DELAY_US: u32 = 4;
 /// Minimal register access contract implemented by the eventual Windows PCI layer.
 pub trait RegisterIo {
     fn read8(&mut self, register: u8) -> u8;
+    fn read32(&mut self, register: u8) -> u32;
     fn write8(&mut self, register: u8, value: u8);
     fn write16(&mut self, register: u8, value: u16);
     fn write32(&mut self, register: u8, value: u32);
@@ -117,6 +118,21 @@ pub trait RegisterIo {
 pub enum SpiError {
     Timeout,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DmaTrigger {
+    Start,
+    Stop,
+    Pause,
+    Resume,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DmaPositionError {
+    EngineChannelMismatch,
+    OutsideBuffer,
+}
+
 
 /// Oxygen SPI transaction sequencing, separated from platform-specific MMIO.
 pub struct OxygenController<I> {
@@ -204,6 +220,74 @@ impl<I: RegisterIo> OxygenController<I> {
         self.io.write8(reg::DMA_FLUSH, current | mask);
         let current = self.io.read8(reg::DMA_FLUSH);
         self.io.write8(reg::DMA_FLUSH, current & !mask);
+    }
+
+    /// Prepare a DMA channel and return the updated shared interrupt mask.
+    pub fn prepare_dma(
+        &mut self,
+        channel: DmaChannel,
+        no_period_wakeup: bool,
+        current_interrupt_mask: u16,
+    ) -> u16 {
+        self.flush_dma(channel);
+        let mask = u16::from(channel.channel_mask());
+        let next_mask = if no_period_wakeup {
+            current_interrupt_mask & !mask
+        } else {
+            current_interrupt_mask | mask
+        };
+        self.io.write16(reg::INTERRUPT_MASK, next_mask);
+        next_mask
+    }
+
+    /// Update the running/paused state for a DMA channel.
+    /// The caller owns the shared running mask, as the Linux driver does.
+    pub fn trigger_dma(
+        &mut self,
+        channel: DmaChannel,
+        trigger: DmaTrigger,
+        current_running_mask: u8,
+    ) -> u8 {
+        let mask = channel.channel_mask();
+        match trigger {
+            DmaTrigger::Start => {
+                let next_mask = current_running_mask | mask;
+                self.io.write8(reg::DMA_STATUS, next_mask);
+                next_mask
+            }
+            DmaTrigger::Stop => {
+                let next_mask = current_running_mask & !mask;
+                self.io.write8(reg::DMA_STATUS, next_mask);
+                next_mask
+            }
+            DmaTrigger::Pause => {
+                let current = self.io.read8(reg::DMA_PAUSE);
+                self.io.write8(reg::DMA_PAUSE, current | mask);
+                current_running_mask
+            }
+            DmaTrigger::Resume => {
+                let current = self.io.read8(reg::DMA_PAUSE);
+                self.io.write8(reg::DMA_PAUSE, current & !mask);
+                current_running_mask
+            }
+        }
+    }
+
+    /// Return the current DMA pointer as a byte offset from the ring-buffer base.
+    pub fn dma_position_bytes(
+        &mut self,
+        channel: DmaChannel,
+        config: DmaTransferConfig,
+    ) -> Result<u32, DmaPositionError> {
+        if channel.engine() != config.engine {
+            return Err(DmaPositionError::EngineChannelMismatch);
+        }
+        let current_address = self.io.read32(channel.registers().base_address);
+        let offset = current_address.wrapping_sub(config.base_address);
+        if offset >= config.buffer_bytes {
+            return Err(DmaPositionError::OutsideBuffer);
+        }
+        Ok(offset)
     }
 
     pub fn into_inner(self) -> I {
@@ -502,6 +586,7 @@ pub struct DmaTransferConfig {
     base_address: u32,
     buffer_count_dwords_minus_one: u32,
     period_count_dwords_minus_one: u32,
+    buffer_bytes: u32,
 }
 
 impl DmaTransferConfig {
@@ -561,6 +646,7 @@ impl DmaTransferConfig {
             base_address: dma_address as u32,
             buffer_count_dwords_minus_one: buffer_bytes / DMA_WORD_BYTES - 1,
             period_count_dwords_minus_one: period_bytes / DMA_WORD_BYTES - 1,
+            buffer_bytes,
         })
     }
 }
@@ -574,6 +660,8 @@ mod tests {
         writes: Vec<(u8, u8)>,
         writes16: Vec<(u8, u16)>,
         writes32: Vec<(u8, u32)>,
+        registers8: [u8; 256],
+        current_address: u32,
         busy_reads_remaining: u8,
         spi_data1: u8,
         delays_us: Vec<u32>,
@@ -588,12 +676,21 @@ mod tests {
             } else if register == reg::SPI_DATA1 {
                 self.spi_data1
             } else {
-                0
+                self.registers8[usize::from(register)]
             }
+        }
+
+        fn read32(&mut self, _register: u8) -> u32 {
+            self.current_address
         }
 
         fn write8(&mut self, register: u8, value: u8) {
             self.writes.push((register, value));
+            self.registers8[usize::from(register)] = if register == reg::SPI_CONTROL {
+                value & !SPI_BUSY
+            } else {
+                value
+            };
         }
 
         fn write16(&mut self, register: u8, value: u16) {
@@ -839,6 +936,66 @@ mod tests {
         assert_eq!(
             controller.into_inner().writes,
             vec![(reg::DMA_FLUSH, 0x10), (reg::DMA_FLUSH, 0x00)]
+        );
+    }
+
+    #[test]
+    fn dma_prepare_flushes_channel_and_updates_interrupt_mask() {
+        let mut controller = OxygenController::new(MockIo::default());
+        let next_mask = controller.prepare_dma(DmaChannel::Multichannel, false, 0x0001);
+        assert_eq!(next_mask, 0x0011);
+        let io = controller.into_inner();
+        assert_eq!(io.writes, vec![(reg::DMA_FLUSH, 0x10), (reg::DMA_FLUSH, 0x00)]);
+        assert_eq!(io.writes16, vec![(reg::INTERRUPT_MASK, 0x0011)]);
+    }
+
+    #[test]
+    fn dma_trigger_updates_running_and_pause_registers() {
+        let mut controller = OxygenController::new(MockIo::default());
+        let running = controller.trigger_dma(DmaChannel::A, DmaTrigger::Start, 0);
+        let running = controller.trigger_dma(DmaChannel::B, DmaTrigger::Start, running);
+        let running = controller.trigger_dma(DmaChannel::A, DmaTrigger::Stop, running);
+        assert_eq!(running, 0x02);
+        assert_eq!(
+            controller.trigger_dma(DmaChannel::B, DmaTrigger::Pause, running),
+            running
+        );
+        assert_eq!(
+            controller.trigger_dma(DmaChannel::B, DmaTrigger::Resume, running),
+            running
+        );
+        let io = controller.into_inner();
+        assert_eq!(
+            io.writes,
+            vec![
+                (reg::DMA_STATUS, 0x01),
+                (reg::DMA_STATUS, 0x03),
+                (reg::DMA_STATUS, 0x02),
+                (reg::DMA_PAUSE, 0x02),
+                (reg::DMA_PAUSE, 0x00),
+            ]
+        );
+    }
+
+    #[test]
+    fn dma_position_reports_offset_and_rejects_out_of_range_pointer() {
+        let config = DmaTransferConfig::new(DmaEngine::Stereo, 0x0010_0000, 4096, 1024)
+            .expect("valid DMA ring");
+        let mut controller = OxygenController::new(MockIo {
+            current_address: 0x0010_0800,
+            ..MockIo::default()
+        });
+        assert_eq!(
+            controller.dma_position_bytes(DmaChannel::A, config),
+            Ok(2048)
+        );
+        let mut controller = OxygenController::new(MockIo {
+            current_address: 0x0010_2000,
+            ..MockIo::default()
+        });
+        assert_eq!(
+            controller.dma_position_bytes(DmaChannel::A, config),
+            Err(DmaPositionError::OutsideBuffer)
         );
     }
 
