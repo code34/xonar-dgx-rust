@@ -945,7 +945,10 @@ mod tests {
         let next_mask = controller.prepare_dma(DmaChannel::Multichannel, false, 0x0001);
         assert_eq!(next_mask, 0x0011);
         let io = controller.into_inner();
-        assert_eq!(io.writes, vec![(reg::DMA_FLUSH, 0x10), (reg::DMA_FLUSH, 0x00)]);
+        assert_eq!(
+            io.writes,
+            vec![(reg::DMA_FLUSH, 0x10), (reg::DMA_FLUSH, 0x00)]
+        );
         assert_eq!(io.writes16, vec![(reg::INTERRUPT_MASK, 0x0011)]);
     }
 
