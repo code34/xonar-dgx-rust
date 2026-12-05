@@ -51,3 +51,9 @@ The Windows PnP adapter must identify the translated descriptor for BAR0 and req
 This BAR0 port window is separate from the audio DMA buffers. DMA buffer memory must be allocated independently, and its bus address must fit the Oxygen engine's 32-bit base-address register.
 
 References and implementation checks are in [PCI-RESOURCES.md](PCI-RESOURCES.md).
+
+## PortCls resource ownership and adapter startup
+
+The selected architecture is the PortCls adapter model, so resource discovery belongs in the adapter's StartDevice routine, which receives the PortCls IResourceList. The list exposes translated and untranslated resources. The adapter can retain BAR0 itself and partition other resources into child lists for the WaveRT and topology miniports using PcNewResourceSublist/AddEntryFromParent.
+
+The new windows/port_io helper is a narrow WDK C++ boundary: it validates the first PCI address resource as the expected BAR0 port window and provides width-specific port access functions. The helper is deliberately separate from the Rust protocol/DMA logic. It is not yet a complete adapter driver and has not been compiled against WDK headers.
