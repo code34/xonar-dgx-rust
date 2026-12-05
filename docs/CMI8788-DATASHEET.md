@@ -70,3 +70,15 @@ This is board-specific evidence from the DG/DGX driver, not a generic CMI8788 pi
 - Cross-check all register widths, reserved bits and read/write side effects against the Linux register definitions and the chip datasheet where it contains relevant electrical timing.
 - Validate DMA bus addresses, cache/coherency requirements, interrupt behavior and ring pointer semantics on the physical DGX.
 - Validate the CS4245 and CS4361 clock configuration at each board-supported sample rate. The DGX Linux source warns that invalid clock ratios can mute codec outputs.
+
+## Serial-interface electrical timing
+
+The datasheet's 3-wire control timing table (test condition: SPI clock period 160 ns) specifies:
+- SPI clock period: at least 160 ns (6.25 MHz maximum implied by that period);
+- clock high and low pulse widths: at least 80 ns each;
+- data setup and hold: at least 40 ns;
+- clock-to-chip-enable setup interval: at least 120 ns.
+
+The 2-wire master fast-mode table specifies a maximum SCL frequency of 400 kHz. These are electrical interface timing constraints, not the software SPI busy timeout. The Rust protocol crate now records these limits as constants so later low-level implementations can check divider and waveform choices against the silicon specification.
+
+The datasheet's I2S timing tables are characterized at 96 kHz, MCLK = 512 × fs and 24-bit data; they include minimum MCLK period and I2S data propagation timing. This is a characterization condition, not a restriction of the broader 192 kHz architectural capability stated elsewhere in the datasheet.
