@@ -84,6 +84,7 @@
   <ItemGroup>
     <ClCompile Include="adapter.cpp" />
     <ClCompile Include="wavert_miniport.cpp" />
+    <ClCompile Include="wavert_stream.cpp" />
     <ClCompile Include="..\port_io\oxygen_port_io.cpp" />
     <ClCompile Include="..\port_io\oxygen_interrupt.cpp" />
     <ClCompile Include="..\port_io\oxygen_dma_buffer.cpp" />
