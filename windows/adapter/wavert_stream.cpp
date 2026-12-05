@@ -20,6 +20,8 @@ constexpr UCHAR kRecordRoutingRegister = 0xC2;
 constexpr UCHAR kI2sAFormatRegister = 0x62;
 constexpr USHORT kI2sLeftJustified = 0x0008;
 constexpr USHORT kI2sMaster = 0x0100;
+constexpr USHORT kDgxHeadphoneRouting = 0x18EE;
+constexpr USHORT kDgxMultichannelRouting = 0x18E5;
 constexpr UCHAR kDmaStatusRegister = 0x40;
 constexpr UCHAR kDmaPauseRegister = 0x41;
 constexpr UCHAR kPlayChannelsRegister = 0x43;
@@ -52,6 +54,7 @@ DgxWaveRtStream::DgxWaveRtStream(
       m_Capture(Capture),
       m_State(KSSTATE_STOP),
       m_SampleRate(0),
+      m_Channels(0),
       m_BlockAlign(0),
       m_NotificationCount(0)
 {
@@ -170,12 +173,13 @@ STDMETHODIMP_(ULONG) DgxWaveRtStream::Release()
 BOOLEAN DgxWaveRtStream::ValidateFormat(
     PKSDATAFORMAT DataFormat,
     ULONG* SampleRate,
+    ULONG* Channels,
     ULONG* BlockAlign,
     UCHAR* PlayFormat,
     USHORT* I2sBits) const
 {
-    if (DataFormat == nullptr || SampleRate == nullptr || BlockAlign == nullptr ||
-        PlayFormat == nullptr || I2sBits == nullptr ||
+    if (DataFormat == nullptr || SampleRate == nullptr || Channels == nullptr ||
+        BlockAlign == nullptr || PlayFormat == nullptr || I2sBits == nullptr ||
         DataFormat->FormatSize < sizeof(KSDATAFORMAT_WAVEFORMATEX) ||
         !IsEqualGUIDAligned(DataFormat->MajorFormat, KSDATAFORMAT_TYPE_AUDIO) ||
         !IsEqualGUIDAligned(DataFormat->SubFormat, KSDATAFORMAT_SUBTYPE_PCM) ||
@@ -184,7 +188,9 @@ BOOLEAN DgxWaveRtStream::ValidateFormat(
     }
 
     auto* waveFormat = &reinterpret_cast<PKSDATAFORMAT_WAVEFORMATEX>(DataFormat)->WaveFormatEx;
-    if (waveFormat->nChannels != 2 ||
+    const ULONG channels = waveFormat->nChannels;
+    if ((m_Capture && channels != 2) ||
+        (!m_Capture && channels != 2 && channels != 6) ||
         waveFormat->nAvgBytesPerSec != waveFormat->nSamplesPerSec * waveFormat->nBlockAlign ||
         (waveFormat->wFormatTag != WAVE_FORMAT_PCM &&
          waveFormat->wFormatTag != WAVE_FORMAT_EXTENSIBLE)) {
@@ -194,7 +200,8 @@ BOOLEAN DgxWaveRtStream::ValidateFormat(
     UCHAR playFormat = 0;
     USHORT i2sBits = 0;
     if (waveFormat->wFormatTag == WAVE_FORMAT_PCM) {
-        if (waveFormat->wBitsPerSample != 16 || waveFormat->nBlockAlign != 4) {
+        if (waveFormat->wBitsPerSample != 16 ||
+            waveFormat->nBlockAlign != channels * sizeof(SHORT)) {
             return FALSE;
         }
     } else {
@@ -209,13 +216,13 @@ BOOLEAN DgxWaveRtStream::ValidateFormat(
             return FALSE;
         }
         if (waveFormat->wBitsPerSample == 16 &&
-            waveFormat->nBlockAlign == 4 &&
+            waveFormat->nBlockAlign == channels * sizeof(SHORT) &&
             extensible->Samples.wValidBitsPerSample == 16) {
             // 16-bit PCM in a 16-bit container.
         } else if (waveFormat->wBitsPerSample == 32 &&
-                   waveFormat->nBlockAlign == 8 &&
+                   waveFormat->nBlockAlign == channels * sizeof(ULONG) &&
                    extensible->Samples.wValidBitsPerSample == 24) {
-            // The CMI8788 transports 24 significant bits in a 32-bit slot.
+            // The CMI8788 transports 24 significant bits in 32-bit slots.
             playFormat = 0x01;
             i2sBits = 0x0080;
         } else {
@@ -228,6 +235,7 @@ BOOLEAN DgxWaveRtStream::ValidateFormat(
     }
 
     *SampleRate = waveFormat->nSamplesPerSec;
+    *Channels = channels;
     *BlockAlign = waveFormat->nBlockAlign;
     *PlayFormat = playFormat;
     *I2sBits = i2sBits;
@@ -239,10 +247,11 @@ STDMETHODIMP_(NTSTATUS) DgxWaveRtStream::SetFormat(PKSDATAFORMAT DataFormat)
     PAGED_CODE();
 
     ULONG sampleRate = 0;
+    ULONG channels = 0;
     ULONG blockAlign = 0;
     UCHAR playFormat = 0;
     USHORT i2sBits = 0;
-    if (!ValidateFormat(DataFormat, &sampleRate, &blockAlign, &playFormat, &i2sBits)) {
+    if (!ValidateFormat(DataFormat, &sampleRate, &channels, &blockAlign, &playFormat, &i2sBits)) {
         return STATUS_NO_MATCH;
     }
 
@@ -281,15 +290,19 @@ STDMETHODIMP_(NTSTATUS) DgxWaveRtStream::SetFormat(PKSDATAFORMAT DataFormat)
     } else {
         // Stereo output uses the multichannel playback DMA engine. The DGX
         // headphone DAC is the first I2S pair; the remaining DAC pairs mute.
+        const UCHAR playChannels = channels == 6 ? 0x02 : 0x00;
+        const USHORT playRouting = channels == 6
+            ? kDgxMultichannelRouting
+            : kDgxHeadphoneRouting;
         configured =
             DgxPortWrite8(m_Context->PortBase, m_Context->PortLength,
-                          kPlayChannelsRegister, 0x00) &&
+                          kPlayChannelsRegister, playChannels) &&
             DgxPortWrite8(m_Context->PortBase, m_Context->PortLength,
                           kPlayFormatRegister, static_cast<UCHAR>(playFormat << 2)) &&
             DgxPortWrite16(m_Context->PortBase, m_Context->PortLength,
                            kI2sMultichannelFormatRegister, i2sFormat) &&
             DgxPortWrite16(m_Context->PortBase, m_Context->PortLength,
-                           kPlayRoutingRegister, 0x00EE);
+                           kPlayRoutingRegister, playRouting);
     }
 
     if (!configured) {
@@ -298,6 +311,7 @@ STDMETHODIMP_(NTSTATUS) DgxWaveRtStream::SetFormat(PKSDATAFORMAT DataFormat)
     }
 
     m_SampleRate = sampleRate;
+    m_Channels = channels;
     m_BlockAlign = blockAlign;
     KeReleaseMutex(&m_Context->StreamStateMutex, FALSE);
     return STATUS_SUCCESS;
@@ -324,18 +338,30 @@ NTSTATUS DgxWaveRtStream::AllocateDmaBuffer(
         return STATUS_INVALID_PARAMETER;
     }
 
-    if (RequestedSize > MAXULONG - (PAGE_SIZE - 1)) {
+    // The physical allocation is page-rounded, while every DMA period must
+    // also end on a complete interleaved audio-frame boundary.
+    const ULONGLONG periodAlignment =
+        static_cast<ULONGLONG>(m_BlockAlign) * NotificationCount;
+    auto gcd = [](ULONGLONG left, ULONGLONG right) noexcept {
+        while (right != 0) {
+            const ULONGLONG remainder = left % right;
+            left = right;
+            right = remainder;
+        }
+        return left;
+    };
+    const ULONGLONG alignment =
+        (static_cast<ULONGLONG>(PAGE_SIZE) / gcd(PAGE_SIZE, periodAlignment)) *
+        periodAlignment;
+    if (alignment == 0 || alignment > MAXULONG ||
+        RequestedSize > MAXULONG - static_cast<ULONG>(alignment - 1)) {
         return STATUS_INTEGER_OVERFLOW;
     }
-    const ULONG roundedSize = (RequestedSize + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
-    if (roundedSize < RequestedSize || roundedSize % NotificationCount != 0) {
-        return STATUS_INVALID_PARAMETER;
-    }
-
+    const ULONG roundedSize = static_cast<ULONG>(
+        ((static_cast<ULONGLONG>(RequestedSize) + alignment - 1) / alignment) * alignment);
     const ULONG periodBytes = roundedSize / NotificationCount;
     if (periodBytes < 64 || (periodBytes & 3) != 0 ||
-        (periodBytes % m_BlockAlign) != 0 ||
-        (roundedSize % m_BlockAlign) != 0) {
+        (periodBytes % m_BlockAlign) != 0) {
         return STATUS_INVALID_PARAMETER;
     }
 
@@ -354,6 +380,7 @@ NTSTATUS DgxWaveRtStream::AllocateDmaBuffer(
     }
 
     if (m_DmaBuffer.BufferBytes < RequestedSize ||
+        m_DmaBuffer.BufferBytes % (NotificationCount * m_BlockAlign) != 0 ||
         m_DmaBuffer.BufferBytes % NotificationCount != 0 ||
         m_DmaBuffer.PeriodBytes != periodBytes) {
         DgxFreeContiguousDmaBuffer(m_PortStream, &m_DmaBuffer);
