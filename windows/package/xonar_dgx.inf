@@ -1,0 +1,55 @@
+[Version]
+Signature="$WINDOWS NT$"
+Class=MEDIA
+ClassGuid={4D36E96C-E325-11CE-BFC1-08002BE10318}
+Provider=%Provider%
+DriverVer=12/05/2026,0.1.0.0
+CatalogFile=xonar_dgx_probe.cat
+PnpLockdown=1
+
+[Manufacturer]
+%Provider%=Models,NTamd64.10.0...19041
+
+[Models.NTamd64.10.0...19041]
+%DeviceDescription%=XonarDgx_Install,PCI\VEN_13F6&DEV_8788&SUBSYS_85211043
+
+[XonarDgx_Install.NT]
+Include=ks.inf,wdmaudio.inf
+Needs=KS.Registration,WDMAUDIO.Registration.NT
+CopyFiles=XonarDgx_CopyFiles
+AddReg=XonarDgx_AddReg
+
+[XonarDgx_Install.NT.Services]
+AddService=xonar_dgx_probe,0x00000002,XonarDgx_Service
+
+[XonarDgx_Service]
+DisplayName=%ServiceDescription%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%12%\xonar_dgx_probe.sys
+
+[XonarDgx_CopyFiles]
+xonar_dgx_probe.sys
+
+[XonarDgx_AddReg]
+HKR,,AssociatedFilters,,"wdmaud"
+HKR,,Driver,,xonar_dgx_probe.sys
+HKR,Drivers,SubClasses,,"wave"
+HKR,Drivers\wave\Wdmaud.drv,Driver,,Wdmaud.drv
+HKR,Drivers\wave\Wdmaud.drv,Description,,%DeviceDescription%
+
+[DestinationDirs]
+XonarDgx_CopyFiles=12
+
+[SourceDisksNames]
+1=%DiskName%
+
+[SourceDisksFiles]
+xonar_dgx_probe.sys=1
+
+[Strings]
+Provider="code34"
+DeviceDescription="Xonar DGX Rust WaveRT (experimental)"
+ServiceDescription="Xonar DGX Rust PortCls driver"
+DiskName="Xonar DGX driver package"
