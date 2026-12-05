@@ -133,7 +133,6 @@ pub enum DmaPositionError {
     OutsideBuffer,
 }
 
-
 /// Oxygen SPI transaction sequencing, separated from platform-specific MMIO.
 pub struct OxygenController<I> {
     io: I,
