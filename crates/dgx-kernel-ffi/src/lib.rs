@@ -12,12 +12,12 @@ use dgx_hw::oxygen::{
     configure_dac_clock, Cs4245Register, DmaEngine, DmaTransferConfig, OxygenController, RegisterIo,
 };
 
-type DgxRead8 = extern "system" fn(*mut c_void, u8) -> u8;
-type DgxRead32 = extern "system" fn(*mut c_void, u8) -> u32;
-type DgxWrite8 = extern "system" fn(*mut c_void, u8, u8);
-type DgxWrite16 = extern "system" fn(*mut c_void, u8, u16);
-type DgxWrite32 = extern "system" fn(*mut c_void, u8, u32);
-type DgxDelay = extern "system" fn(*mut c_void, u32);
+pub type DgxRead8 = extern "system" fn(*mut c_void, u8) -> u8;
+pub type DgxRead32 = extern "system" fn(*mut c_void, u8) -> u32;
+pub type DgxWrite8 = extern "system" fn(*mut c_void, u8, u8);
+pub type DgxWrite16 = extern "system" fn(*mut c_void, u8, u16);
+pub type DgxWrite32 = extern "system" fn(*mut c_void, u8, u32);
+pub type DgxDelay = extern "system" fn(*mut c_void, u32);
 
 #[repr(C)]
 pub struct DgxRegisterIoCallbacks {
