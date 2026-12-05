@@ -45,6 +45,7 @@ impl SampleRate {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::prelude::v1::*;
 
     #[test]
     fn pci_identity_matches_device_manager() {
