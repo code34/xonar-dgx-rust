@@ -75,6 +75,32 @@ static PCFILTER_DESCRIPTOR g_DgxWaveFilterDescriptor = {
 };
 }
 
+void* DgxWaveMiniport::operator new(
+    size_t Size,
+    POOL_FLAGS PoolFlags,
+    ULONG Tag) noexcept
+{
+    return ExAllocatePool2(PoolFlags, Size, Tag);
+}
+
+void DgxWaveMiniport::operator delete(void* Memory) noexcept
+{
+    if (Memory != nullptr) {
+        ExFreePoolWithTag(Memory, kPoolTag);
+    }
+}
+
+void DgxWaveMiniport::operator delete(
+    void* Memory,
+    POOL_FLAGS PoolFlags,
+    ULONG Tag) noexcept
+{
+    UNREFERENCED_PARAMETER(PoolFlags);
+    if (Memory != nullptr) {
+        ExFreePoolWithTag(Memory, Tag);
+    }
+}
+
 DgxWaveMiniport::DgxWaveMiniport() noexcept
     : m_References(1)
 {
