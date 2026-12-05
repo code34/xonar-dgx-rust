@@ -21,7 +21,7 @@ constexpr UCHAR kI2sAFormatRegister = 0x62;
 constexpr USHORT kI2sLeftJustified = 0x0008;
 constexpr USHORT kI2sMaster = 0x0100;
 constexpr USHORT kDgxHeadphoneRouting = 0x18EE;
-constexpr USHORT kDgxMultichannelRouting = 0x18E5;
+constexpr USHORT kDgxMultichannelRouting = 0x24E5;
 constexpr UCHAR kDmaStatusRegister = 0x40;
 constexpr UCHAR kDmaPauseRegister = 0x41;
 constexpr UCHAR kPlayChannelsRegister = 0x43;
@@ -215,6 +215,10 @@ BOOLEAN DgxWaveRtStream::ValidateFormat(
         if (!IsEqualGUIDAligned(extensible->SubFormat, KSDATAFORMAT_SUBTYPE_PCM)) {
             return FALSE;
         }
+        if (channels == 6 &&
+            extensible->dwChannelMask != KSAUDIO_SPEAKER_5POINT1) {
+            return FALSE;
+        }
         if (waveFormat->wBitsPerSample == 16 &&
             waveFormat->nBlockAlign == channels * sizeof(SHORT) &&
             extensible->Samples.wValidBitsPerSample == 16) {
@@ -291,6 +295,9 @@ STDMETHODIMP_(NTSTATUS) DgxWaveRtStream::SetFormat(PKSDATAFORMAT DataFormat)
         // Stereo output uses the multichannel playback DMA engine. The DGX
         // headphone DAC is the first I2S pair; the remaining DAC pairs mute.
         const UCHAR playChannels = channels == 6 ? 0x02 : 0x00;
+        // Windows 5.1 order is FL, FR, FC, LFE, BL, BR. The DGX board
+        // wires I2S2 to center/LFE, I2S3 to surround, and I2S4 to front;
+        // 0x24E5 routes those Windows channel pairs to the matching DACs.
         const USHORT playRouting = channels == 6
             ? kDgxMultichannelRouting
             : kDgxHeadphoneRouting;
