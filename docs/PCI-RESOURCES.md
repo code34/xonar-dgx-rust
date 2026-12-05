@@ -1,0 +1,44 @@
+# CMI8788 PCI resource and register access
+
+## Confirmed hardware access model
+
+The upstream Linux Oxygen PCI probe explicitly requires:
+
+- PCI BAR0 to have the I/O-resource flag (not a memory BAR);
+- BAR0 length to be at least OXYGEN_IO_SIZE;
+- the register base to be taken from PCI resource 0.
+
+The Linux header defines OXYGEN_IO_SIZE as 0x100 bytes. The Xonar DGX therefore uses a 256-byte PCI I/O-port register window in the upstream driver model. This is stronger evidence than a generic assumption based on the controller being a PCI device.
+
+Sources:
+- Linux oxygen_lib.c, BAR0 type and length check: https://github.com/torvalds/linux/blob/master/sound/pci/oxygen/oxygen_lib.c
+- Linux oxygen.h, OXYGEN_IO_SIZE = 0x100: https://github.com/torvalds/linux/blob/master/sound/pci/oxygen/oxygen.h
+- Linux oxygen_io.c, byte/word/dword port access: https://github.com/torvalds/linux/blob/master/sound/pci/oxygen/oxygen_io.c
+
+## Windows translation
+
+The Windows PnP start path must inspect the translated resource list and identify the descriptor corresponding to BAR0. It must not infer the BAR from an arbitrary descriptor index: Windows documents that additional descriptors can be interleaved, and resource-list indices do not universally equal BAR indices.
+
+For this device, the selected BAR0 descriptor must be CmResourceTypePort, and its length must be at least 0x100 bytes. A memory descriptor is not an acceptable substitute. If BAR0 is not exposed as a port resource, fail device initialization rather than guessing another resource.
+
+The Windows register layer should use the port access primitives READ_PORT_UCHAR, READ_PORT_USHORT, READ_PORT_ULONG and corresponding WRITE_PORT_* with the translated port range. Do not call MmMapIoSpace for this I/O-port BAR. Microsoft documents MmMapIoSpace for translated memory resources; WDF's resource guidance says port resources do not require memory mapping.
+
+Relevant Microsoft documentation:
+- Resource lists and BAR ordering: https://learn.microsoft.com/en-us/windows-hardware/drivers/wdf/raw-and-translated-resources
+- Mapping translated memory resources: https://learn.microsoft.com/en-us/windows-hardware/drivers/wdf/finding-and-mapping-hardware-resources
+- READ_PORT_UCHAR: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-read_port_uchar
+- WRITE_PORT_UCHAR: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-write_port_uchar
+
+## Rust validation added
+
+crates/dgx-hw/src/pci.rs models the selected translated BAR0 descriptor and validates:
+- resource kind is port I/O;
+- resource length is nonzero and at least 0x100;
+- base plus resource length does not overflow;
+- each byte/word/dword register access stays inside the assigned range.
+
+This is a pure validation layer. It does not claim the resource, enumerate Windows PnP descriptors, issue port I/O, or replace the PortCls adapter driver's Plug and Play lifecycle. The Windows WDM/PortCls bridge still has to supply the correctly identified translated BAR0 descriptor.
+
+## Do not confuse register access with DMA
+
+BAR0 is the controller's CPU-visible register interface. Audio DMA buffers are a separate system-memory resource. The DMA engine is programmed with 32-bit bus addresses, so the Windows audio implementation must independently allocate and validate DMA buffers that the controller can address. Mapping BAR0 does not allocate or make an audio DMA buffer valid.
