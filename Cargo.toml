@@ -14,5 +14,8 @@ unsafe_code = "deny"
 [workspace.lints.clippy]
 all = "warn"
 
+[profile.dev]
+panic = "abort"
+
 [profile.release]
 panic = "abort"
