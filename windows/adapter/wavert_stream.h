@@ -10,7 +10,6 @@
 class DgxWaveMiniport;
 
 class DgxWaveRtStream final :
-    public IMiniportWaveRTStream,
     public IMiniportWaveRTStreamNotification {
 public:
     DgxWaveRtStream(
