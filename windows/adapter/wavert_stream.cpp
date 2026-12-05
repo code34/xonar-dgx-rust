@@ -17,20 +17,6 @@ constexpr UCHAR kI2sMultichannelFormatRegister = 0x60;
 constexpr UCHAR kPlayRoutingRegister = 0xC0;
 constexpr UCHAR kDmaFlushRegister = 0xE1;
 
-DGX_REGISTER_IO_CALLBACKS BuildRegisterIo(PDGX_ADAPTER_CONTEXT Context)
-{
-    extern UCHAR NTAPI DgxRustRead8(PVOID, UCHAR);
-    extern ULONG NTAPI DgxRustRead32(PVOID, UCHAR);
-    extern VOID NTAPI DgxRustWrite8(PVOID, UCHAR, UCHAR);
-    extern VOID NTAPI DgxRustWrite16(PVOID, UCHAR, USHORT);
-    extern VOID NTAPI DgxRustWrite32(PVOID, UCHAR, ULONG);
-    extern VOID NTAPI DgxRustDelayUs(PVOID, ULONG);
-    extern VOID NTAPI DgxRustDelayMs(PVOID, ULONG);
-
-    return { Context, DgxRustRead8, DgxRustRead32, DgxRustWrite8,
-             DgxRustWrite16, DgxRustWrite32, DgxRustDelayUs, DgxRustDelayMs };
-}
-
 ULONG RateRegisterValue(ULONG Rate)
 {
     switch (Rate) {
@@ -222,7 +208,7 @@ STDMETHODIMP_(NTSTATUS) DgxWaveRtStream::SetFormat(PKSDATAFORMAT DataFormat)
         return STATUS_DEVICE_BUSY;
     }
 
-    if (dgx_oxygen_configure_dac_rate(BuildRegisterIo(m_Context), sampleRate) == 0) {
+    if (DgxConfigureDacRate(m_Context, sampleRate) == 0) {
         return STATUS_IO_TIMEOUT;
     }
 
@@ -248,6 +234,7 @@ STDMETHODIMP_(NTSTATUS) DgxWaveRtStream::SetFormat(PKSDATAFORMAT DataFormat)
 
 NTSTATUS DgxWaveRtStream::AllocateDmaBuffer(
     ULONG NotificationCount,
+    BOOLEAN UseNotifications,
     ULONG RequestedSize,
     PMDL* AudioBufferMdl,
     ULONG* ActualSize,
@@ -320,7 +307,7 @@ NTSTATUS DgxWaveRtStream::AllocateDmaBuffer(
     *ActualSize = m_DmaBuffer.BufferBytes;
     *OffsetFromFirstPage = m_DmaBuffer.OffsetFromFirstPage;
     *CacheType = m_DmaBuffer.CacheType;
-    m_NotificationCount = NotificationCount == 4 ? 0 : NotificationCount;
+    m_NotificationCount = UseNotifications ? NotificationCount : 0;
     return STATUS_SUCCESS;
 }
 
@@ -331,7 +318,7 @@ STDMETHODIMP_(NTSTATUS) DgxWaveRtStream::AllocateAudioBuffer(
     ULONG* OffsetFromFirstPage,
     MEMORY_CACHING_TYPE* CacheType)
 {
-    return AllocateDmaBuffer(4, RequestedSize, AudioBufferMdl, ActualSize,
+    return AllocateDmaBuffer(4, FALSE, RequestedSize, AudioBufferMdl, ActualSize,
                              OffsetFromFirstPage, CacheType);
 }
 
@@ -359,7 +346,7 @@ STDMETHODIMP_(NTSTATUS) DgxWaveRtStream::AllocateBufferWithNotification(
     if (NotificationCount < 2 || NotificationCount > 16) {
         return STATUS_INVALID_PARAMETER;
     }
-    return AllocateDmaBuffer(NotificationCount, RequestedSize, AudioBufferMdl,
+    return AllocateDmaBuffer(NotificationCount, TRUE, RequestedSize, AudioBufferMdl,
                              ActualSize, OffsetFromFirstPage, CacheType);
 }
 
