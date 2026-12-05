@@ -31,6 +31,7 @@
 - [x] Model CMI8788 interrupt status decoding and acknowledgement plan in tested Rust code.
 - [x] Compile the adapter and interrupt helper with the WDK in x64 CI; verify the generated PE32+ native x64 image.\n- [ ] Complete Windows driver API validation with a working ApiValidator toolchain; the NuGet-packaged ApiValidator step currently fails in CI and is bypassed.
 - [x] Build and link the no_std Rust kernel core into the x64 WDK probe through a narrow C ABI; the adapter still does not connect the ISR helper.
+- [x] Add a WaveRT contiguous-DMA buffer allocator constrained below 4 GiB and validate its register counts through Rust; not yet called by a WaveRT miniport.
 - [x] Add a reusable PortCls IInterruptSync helper and Oxygen ISR decode/ack path (not yet connected to a miniport or hardware-tested).\n- [ ] Verify PnP, resource mapping, interrupt and DMA requirements.
 - [ ] Determine whether a narrow C ABI/WDK shim is necessary; isolate it if so.
 - [ ] Define test-signing, recovery and hardware test procedures.
