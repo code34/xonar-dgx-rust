@@ -1,0 +1,50 @@
+# Xonar DGX Rust
+
+Rust-first research project for an independent ASUS Xonar DGX audio driver and audio stack targeting Windows 10 22H2 x64.
+
+**Status: scaffold only. This repository does not yet contain a working or installable Windows driver.**
+
+## Confirmed target identity
+
+From the owner's Windows Device Manager:
+
+- Hardware ID: `PCI\VEN_13F6&DEV_8788&SUBSYS_85211043&REV_00`
+- PCI vendor/device: `13F6:8788`
+- ASUS subsystem: `85211043`
+- Revision: `00`
+- OS: Windows 10 22H2 x64
+- Reference ASUS driver: `8.1.8.1823`, dated 2015-06-02
+
+These identifiers are the current confirmed facts. Exact controller naming, codec population, board routing, GPIO assignments, clocking, BAR layout and DMA behavior still require primary-source verification.
+
+## Goals
+
+- Replace the ASUS driver rather than merely wrap its user-mode control panel.
+- Preserve playback, capture, headphone output/amplifier control, analog routing and S/PDIF where supported.
+- Recreate software controls and effects where technically and legally possible.
+- Reduce latency and glitch rate based on repeatable measurements, not assumptions.
+- Keep the DSP engine, diagnostics and control panel in Rust.
+- Investigate a Rust-first Windows kernel integration; isolate any unavoidable WDK ABI bridge.
+
+Proprietary Dolby Headphone, GX/EAX and other licensed technology must not be copied or claimed as reproduced without a lawful implementation or license. An independently implemented spatializer can be evaluated separately.
+
+## Workspace
+
+- `crates/dgx-protocol`: shared hardware-independent types.
+- `crates/dgx-dsp`: safe DSP primitives.
+- `crates/dgx-hw`: hardware identity and research abstractions; no live I/O yet.
+- `docs`: evidence, hardware research, Windows driver architecture and roadmap.
+
+## Build
+
+```powershell
+cargo test --workspace
+```
+
+## Important engineering constraints
+
+A real Windows PCI audio driver must implement Plug and Play, resource mapping, interrupts, DMA, streaming, power management, packaging and signing. PortCls/WaveRT and the exact supported Windows driver model must be validated. A user-mode WASAPI program cannot replace the kernel driver.
+
+Do not uninstall the working ASUS driver or test unverified register writes on the daily-use system. Early kernel tests require a recovery plan and preferably a separate test machine.
+
+See [ROADMAP.md](docs/ROADMAP.md), [HARDWARE.md](docs/HARDWARE.md) and [WINDOWS-DRIVER.md](docs/WINDOWS-DRIVER.md).
