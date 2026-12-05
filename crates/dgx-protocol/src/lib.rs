@@ -1,4 +1,6 @@
 //! Shared, hardware-independent project types.
+
+pub mod cmi8788;
 #![forbid(unsafe_code)]
 
 /// PCI identity captured from the owner's Windows Device Manager.
@@ -15,6 +17,8 @@ pub enum SampleFormat {
     F32,
 }
 
+/// Sample rates published by ASUS for DGX analog and S/PDIF endpoints.
+/// This is deliberately narrower than the CMI8788 silicon's 192 kHz ceiling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SampleRate {
     Hz44100,
