@@ -244,7 +244,7 @@ class DgxTopologyMiniport final : public IMiniportTopology {
 public:
     DgxTopologyMiniport() noexcept : m_References(1), m_UnknownAdapter(nullptr) {}
 
-    ~DgxTopologyMiniport()
+    virtual ~DgxTopologyMiniport()
     {
         if (m_UnknownAdapter != nullptr) {
             m_UnknownAdapter->Release();
@@ -309,6 +309,24 @@ public:
         }
         *Description = &g_DgxTopologyFilterDescriptor;
         return STATUS_SUCCESS;
+    }
+
+    STDMETHODIMP_(NTSTATUS) DataRangeIntersection(
+        ULONG PinId,
+        PKSDATARANGE DataRange,
+        PKSDATARANGE MatchingDataRange,
+        ULONG OutputBufferLength,
+        PVOID ResultantFormat,
+        PULONG ResultantFormatLength) override
+    {
+        PAGED_CODE();
+        UNREFERENCED_PARAMETER(PinId);
+        UNREFERENCED_PARAMETER(DataRange);
+        UNREFERENCED_PARAMETER(MatchingDataRange);
+        UNREFERENCED_PARAMETER(OutputBufferLength);
+        UNREFERENCED_PARAMETER(ResultantFormat);
+        UNREFERENCED_PARAMETER(ResultantFormatLength);
+        return STATUS_NOT_IMPLEMENTED;
     }
 
     STDMETHODIMP_(NTSTATUS) Init(
