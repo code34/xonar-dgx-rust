@@ -1,5 +1,6 @@
 #include <initguid.h>
 #include "wavert_miniport.h"
+#include "wavert_stream.h"
 #include <ksmedia.h>
 
 namespace {
@@ -8,6 +9,60 @@ constexpr ULONG kPoolTag = 'wGxD';
 // The DGX playback endpoint is initially limited to the two-channel formats
 // documented by ASUS. Rates are listed separately to avoid advertising
 // unsupported intermediate rates through a broad min/max range.
+UCHAR NTAPI DgxRustRead8(PVOID Context, UCHAR Register)
+{
+    auto* adapter = static_cast<PDGX_ADAPTER_CONTEXT>(Context);
+    UCHAR value = 0;
+    (void)DgxPortRead8(adapter->PortBase, adapter->PortLength, Register, &value);
+    return value;
+}
+
+ULONG NTAPI DgxRustRead32(PVOID Context, UCHAR Register)
+{
+    auto* adapter = static_cast<PDGX_ADAPTER_CONTEXT>(Context);
+    ULONG value = 0;
+    (void)DgxPortRead32(adapter->PortBase, adapter->PortLength, Register, &value);
+    return value;
+}
+
+VOID NTAPI DgxRustWrite8(PVOID Context, UCHAR Register, UCHAR Value)
+{
+    auto* adapter = static_cast<PDGX_ADAPTER_CONTEXT>(Context);
+    (void)DgxPortWrite8(adapter->PortBase, adapter->PortLength, Register, Value);
+}
+
+VOID NTAPI DgxRustWrite16(PVOID Context, UCHAR Register, USHORT Value)
+{
+    auto* adapter = static_cast<PDGX_ADAPTER_CONTEXT>(Context);
+    (void)DgxPortWrite16(adapter->PortBase, adapter->PortLength, Register, Value);
+}
+
+VOID NTAPI DgxRustWrite32(PVOID Context, UCHAR Register, ULONG Value)
+{
+    auto* adapter = static_cast<PDGX_ADAPTER_CONTEXT>(Context);
+    (void)DgxPortWrite32(adapter->PortBase, adapter->PortLength, Register, Value);
+}
+
+VOID NTAPI DgxRustDelayUs(PVOID Context, ULONG Duration)
+{
+    UNREFERENCED_PARAMETER(Context);
+    KeStallExecutionProcessor(Duration);
+}
+
+VOID NTAPI DgxRustDelayMs(PVOID Context, ULONG Duration)
+{
+    UNREFERENCED_PARAMETER(Context);
+    LARGE_INTEGER interval;
+    interval.QuadPart = -static_cast<LONGLONG>(Duration) * 10000;
+    (void)KeDelayExecutionThread(KernelMode, FALSE, &interval);
+}
+
+DGX_REGISTER_IO_CALLBACKS DgxBuildRegisterIo(PDGX_ADAPTER_CONTEXT Context)
+{
+    return { Context, DgxRustRead8, DgxRustRead32, DgxRustWrite8,
+             DgxRustWrite16, DgxRustWrite32, DgxRustDelayUs, DgxRustDelayMs };
+}
+
 static KSDATARANGE_AUDIO g_DgxPcmRanges[] = {
     {{sizeof(KSDATARANGE_AUDIO), 0, 0, 0, STATICGUIDOF(KSDATAFORMAT_TYPE_AUDIO),
       STATICGUIDOF(KSDATAFORMAT_SUBTYPE_PCM), STATICGUIDOF(KSDATAFORMAT_SPECIFIER_WAVEFORMATEX)},
