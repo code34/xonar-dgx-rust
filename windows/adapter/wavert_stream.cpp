@@ -759,9 +759,11 @@ STDMETHODIMP_(VOID) DgxWaveRtStream::GetHWLatency(PKSRTAUDIO_HWLATENCY Latency)
     if (Latency == nullptr) {
         return;
     }
+    // Upstream Oxygen PCM code reports 1024 bytes for multichannel
+    // playback and 256 bytes for the stereo recording engines.
     Latency->ChipsetDelay = 0;
     Latency->CodecDelay = 0;
-    Latency->FifoSize = 0;
+    Latency->FifoSize = m_Capture ? 256 : 1024;
 }
 
 extern "C"
