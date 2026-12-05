@@ -1,6 +1,8 @@
 //! Small no_std ABI boundary used by the WDK C++ glue.
 #![no_std]
 #![forbid(unsafe_code)]
+#[cfg(test)]
+extern crate std;
 
 #[cfg(not(test))]
 use core::panic::PanicInfo;
@@ -56,6 +58,7 @@ fn panic(_info: &PanicInfo<'_>) -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::prelude::v1::*;
     use dgx_hw::interrupt::status;
 
     #[test]
