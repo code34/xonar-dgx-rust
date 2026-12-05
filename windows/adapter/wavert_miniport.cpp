@@ -107,6 +107,7 @@ static PKSDATARANGE g_DgxAnalogBridgeRanges[] = {
 };
 
 static PCPIN_DESCRIPTOR g_DgxWavePins[] = {
+    // Render stream pin.
     {
         1, 1, 0, nullptr,
         {
@@ -116,6 +117,7 @@ static PCPIN_DESCRIPTOR g_DgxWavePins[] = {
             &KSCATEGORY_AUDIO, nullptr, 0
         }
     },
+    // Render bridge pin connected to the topology speaker path.
     {
         0, 0, 0, nullptr,
         {
@@ -124,11 +126,32 @@ static PCPIN_DESCRIPTOR g_DgxWavePins[] = {
             KSPIN_DATAFLOW_OUT, KSPIN_COMMUNICATION_NONE,
             &KSCATEGORY_AUDIO, nullptr, 0
         }
+    },
+    // Capture stream pin.
+    {
+        1, 1, 0, nullptr,
+        {
+            0, nullptr, 0, nullptr,
+            RTL_NUMBER_OF(g_DgxPcmRangePointers), g_DgxPcmRangePointers,
+            KSPIN_DATAFLOW_OUT, KSPIN_COMMUNICATION_SINK,
+            &KSCATEGORY_AUDIO, nullptr, 0
+        }
+    },
+    // Capture bridge pin connected to the topology microphone path.
+    {
+        0, 0, 0, nullptr,
+        {
+            0, nullptr, 0, nullptr,
+            RTL_NUMBER_OF(g_DgxAnalogBridgeRanges), g_DgxAnalogBridgeRanges,
+            KSPIN_DATAFLOW_IN, KSPIN_COMMUNICATION_NONE,
+            &KSCATEGORY_AUDIO, nullptr, 0
+        }
     }
 };
 
 static PCCONNECTION_DESCRIPTOR g_DgxWaveConnections[] = {
-    { PCFILTER_NODE, 0, PCFILTER_NODE, 1 }
+    { PCFILTER_NODE, 0, PCFILTER_NODE, 1 },
+    { PCFILTER_NODE, 3, PCFILTER_NODE, 2 }
 };
 
 static PCFILTER_DESCRIPTOR g_DgxWaveFilterDescriptor = {
@@ -147,6 +170,7 @@ static PCFILTER_DESCRIPTOR g_DgxWaveFilterDescriptor = {
 };
 
 static PCPIN_DESCRIPTOR g_DgxTopologyPins[] = {
+    // Playback bridge from the WaveRT filter.
     {
         0, 0, 0, nullptr,
         {
@@ -156,6 +180,7 @@ static PCPIN_DESCRIPTOR g_DgxTopologyPins[] = {
             &KSCATEGORY_AUDIO, nullptr, 0
         }
     },
+    // Physical speaker output.
     {
         0, 0, 0, nullptr,
         {
@@ -164,11 +189,32 @@ static PCPIN_DESCRIPTOR g_DgxTopologyPins[] = {
             KSPIN_DATAFLOW_OUT, KSPIN_COMMUNICATION_NONE,
             &KSNODETYPE_SPEAKER, nullptr, 0
         }
+    },
+    // Physical microphone input (DGX default input route).
+    {
+        0, 0, 0, nullptr,
+        {
+            0, nullptr, 0, nullptr,
+            RTL_NUMBER_OF(g_DgxAnalogBridgeRanges), g_DgxAnalogBridgeRanges,
+            KSPIN_DATAFLOW_IN, KSPIN_COMMUNICATION_NONE,
+            &KSNODETYPE_MICROPHONE, nullptr, 0
+        }
+    },
+    // Capture bridge to the WaveRT filter.
+    {
+        0, 0, 0, nullptr,
+        {
+            0, nullptr, 0, nullptr,
+            RTL_NUMBER_OF(g_DgxAnalogBridgeRanges), g_DgxAnalogBridgeRanges,
+            KSPIN_DATAFLOW_OUT, KSPIN_COMMUNICATION_NONE,
+            &KSCATEGORY_AUDIO, nullptr, 0
+        }
     }
 };
 
 static PCCONNECTION_DESCRIPTOR g_DgxTopologyConnections[] = {
-    { PCFILTER_NODE, 0, PCFILTER_NODE, 1 }
+    { PCFILTER_NODE, 0, PCFILTER_NODE, 1 },
+    { PCFILTER_NODE, 2, PCFILTER_NODE, 3 }
 };
 
 static PCFILTER_DESCRIPTOR g_DgxTopologyFilterDescriptor = {
@@ -382,6 +428,10 @@ static NTSTATUS DgxInstallTopologyFilter(
     if (NT_SUCCESS(status)) {
         status = PcRegisterPhysicalConnection(
             DeviceObject, WavePort, 1, topologyPort, 0);
+    }
+    if (NT_SUCCESS(status)) {
+        status = PcRegisterPhysicalConnection(
+            DeviceObject, topologyPort, 3, WavePort, 3);
     }
 
     miniport->Release();
@@ -599,7 +649,7 @@ STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::NewStream(
 {
     PAGED_CODE();
     if (Stream == nullptr || PortStream == nullptr || DataFormat == nullptr ||
-        m_Context == nullptr || Pin != 0 || Capture) {
+        m_Context == nullptr || (Capture ? Pin != 2 : Pin != 0)) {
         return STATUS_INVALID_PARAMETER;
     }
     *Stream = nullptr;
@@ -609,7 +659,7 @@ STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::NewStream(
     }
 
     auto* stream = new (POOL_FLAG_NON_PAGED, kPoolTag)
-        DgxWaveRtStream(this, PortStream, m_Context);
+        DgxWaveRtStream(this, PortStream, m_Context, Capture);
     if (stream == nullptr) {
         InterlockedExchange(&m_Context->StreamActive, 0);
         return STATUS_INSUFFICIENT_RESOURCES;
