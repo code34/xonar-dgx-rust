@@ -29,3 +29,9 @@ jobs:
         uses: microsoft/setup-msbuild@v2
       - name: Build PortCls probe with WDK
         run: msbuild windows/adapter/adapter.vcxproj -restore -p:Configuration=Release -p:Platform=x64 -p:SignMode=Off -verbosity:minimal
+      - name: Publish probe driver artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: xonar-dgx-probe-sys
+          path: artifacts/wdk/Release/xonar_dgx_probe.sys
+          if-no-files-found: error
