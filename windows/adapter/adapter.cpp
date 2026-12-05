@@ -63,7 +63,7 @@ NTSTATUS DgxStartDevice(
     context->ActiveRenderStream = nullptr;
     context->ActiveCaptureStream = nullptr;
 
-    // Register the WaveRT render filter and initialize the miniport resources.
+    // Register the WaveRT render/capture filters and initialize miniport resources.
     status = DgxInstallWaveFilter(DeviceObject, Irp, ResourceList, context);
     if (!NT_SUCCESS(status)) {
         context->ResourcesValidated = FALSE;
