@@ -96,6 +96,55 @@ impl Cs4245Write {
     }
 }
 
+pub const SPI_BUSY: u8 = 0x01;
+pub const SPI_DATA_LENGTH_3: u8 = 0x02;
+pub const SPI_WAIT_ATTEMPTS: u8 = 50;
+pub const SPI_WAIT_DELAY_US: u32 = 4;
+
+/// Minimal register access contract implemented by the eventual Windows PCI layer.
+pub trait RegisterIo {
+    fn read8(&mut self, register: u8) -> u8;
+    fn write8(&mut self, register: u8, value: u8);
+    fn delay_us(&mut self, microseconds: u32);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpiError {
+    Timeout,
+}
+
+/// Oxygen SPI transaction sequencing, separated from platform-specific MMIO.
+pub struct OxygenController<I> {
+    io: I,
+}
+
+impl<I: RegisterIo> OxygenController<I> {
+    pub const fn new(io: I) -> Self {
+        Self { io }
+    }
+
+    pub fn write_spi(&mut self, control: u8, data: u32) -> Result<(), SpiError> {
+        self.io.write8(reg::SPI_DATA1, data as u8);
+        self.io.write8(reg::SPI_DATA2, (data >> 8) as u8);
+        if control & SPI_DATA_LENGTH_3 != 0 {
+            self.io.write8(reg::SPI_DATA3, (data >> 16) as u8);
+        }
+        self.io.write8(reg::SPI_CONTROL, control);
+
+        for _ in 0..SPI_WAIT_ATTEMPTS {
+            self.io.delay_us(SPI_WAIT_DELAY_US);
+            if self.io.read8(reg::SPI_CONTROL) & SPI_BUSY == 0 {
+                return Ok(());
+            }
+        }
+        Err(SpiError::Timeout)
+    }
+
+    pub fn into_inner(self) -> I {
+        self.io
+    }
+}
+
 /// Values explicitly overwritten by the Linux DG/DGX CS4245 initialization.
 /// None means the value is first read from the codec and retained in shadow.
 pub const fn cs4245_initial_overrides() -> [Option<u8>; 17] {
@@ -281,6 +330,71 @@ impl DmaTransferConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Default)]
+    struct MockIo {
+        writes: Vec<(u8, u8)>,
+        busy_reads_remaining: u8,
+        delays: usize,
+    }
+
+    impl RegisterIo for MockIo {
+        fn read8(&mut self, register: u8) -> u8 {
+            if register == reg::SPI_CONTROL && self.busy_reads_remaining > 0 {
+                self.busy_reads_remaining -= 1;
+                SPI_BUSY
+            } else {
+                0
+            }
+        }
+
+        fn write8(&mut self, register: u8, value: u8) {
+            self.writes.push((register, value));
+        }
+
+        fn delay_us(&mut self, microseconds: u32) {
+            assert_eq!(microseconds, SPI_WAIT_DELAY_US);
+            self.delays += 1;
+        }
+    }
+
+    #[test]
+    fn spi_controller_writes_payload_before_trigger_and_waits_for_completion() {
+        let io = MockIo {
+            busy_reads_remaining: 2,
+            ..MockIo::default()
+        };
+        let mut controller = OxygenController::new(io);
+        assert_eq!(
+            controller.write_spi(CS4245_SPI_CONTROL, 0x009E_0CE0),
+            Ok(())
+        );
+        let io = controller.into_inner();
+        assert_eq!(
+            io.writes,
+            vec![
+                (reg::SPI_DATA1, 0xE0),
+                (reg::SPI_DATA2, 0x0C),
+                (reg::SPI_DATA3, 0x9E),
+                (reg::SPI_CONTROL, CS4245_SPI_CONTROL),
+            ]
+        );
+        assert_eq!(io.delays, 3);
+    }
+
+    #[test]
+    fn spi_controller_times_out_after_fifty_polls() {
+        let io = MockIo {
+            busy_reads_remaining: u8::MAX,
+            ..MockIo::default()
+        };
+        let mut controller = OxygenController::new(io);
+        assert_eq!(
+            controller.write_spi(CS4245_SPI_CONTROL, 0x009E_0CE0),
+            Err(SpiError::Timeout)
+        );
+        assert_eq!(controller.into_inner().delays, usize::from(SPI_WAIT_ATTEMPTS));
+    }
 
     #[test]
     fn spi_write_packet_matches_wire_order() {
