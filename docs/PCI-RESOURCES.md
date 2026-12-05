@@ -42,3 +42,12 @@ This is a pure validation layer. It does not claim the resource, enumerate Windo
 ## Do not confuse register access with DMA
 
 BAR0 is the controller's CPU-visible register interface. Audio DMA buffers are a separate system-memory resource. The DMA engine is programmed with 32-bit bus addresses, so the Windows audio implementation must independently allocate and validate DMA buffers that the controller can address. Mapping BAR0 does not allocate or make an audio DMA buffer valid.
+
+## WDK bridge scaffold
+
+The initial WDK-facing helper is in windows/port_io/:
+- oxygen_port_io.h declares the C ABI.
+- oxygen_port_io.cpp reads the PortCls IResourceList translated list, finds the first address resource (BAR0 by PCI resource ordering), fails if that first BAR is memory rather than port I/O, and requires at least 0x100 bytes.
+- The six accessors use READ_PORT_UCHAR/USHORT/ULONG and WRITE_PORT_UCHAR/USHORT/ULONG, with bounds and alignment checks.
+
+The helper is a source scaffold, not yet built against a locally installed WDK or loaded in Windows. It must be integrated into the PortCls adapter's StartDevice lifecycle and its port base retained only for the lifetime of the assigned resources. The current repository does not yet include DriverEntry, AddDevice, the PortCls miniport COM objects, INF or a .sys binary.
