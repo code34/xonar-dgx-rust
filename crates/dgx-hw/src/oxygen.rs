@@ -203,7 +203,7 @@ impl<I: RegisterIo> OxygenController<I> {
 
     /// Toggle the selected DMA channel's flush bit, as the upstream prepare path does.
     pub fn flush_dma(&mut self, channel: DmaChannel) {
-        let mask = channel.interrupt_mask();
+        let mask = channel.channel_mask();
         let current = self.io.read8(reg::DMA_FLUSH);
         self.io.write8(reg::DMA_FLUSH, current | mask);
         let current = self.io.read8(reg::DMA_FLUSH);
@@ -454,7 +454,7 @@ impl DmaChannel {
         }
     }
 
-    pub const fn interrupt_mask(self) -> u8 {
+    pub const fn channel_mask(self) -> u8 {
         1 << (self as u8)
     }
 }
