@@ -39,6 +39,23 @@ crates/dgx-hw/src/pci.rs models the selected translated BAR0 descriptor and vali
 
 This is a pure validation layer. It does not claim the resource, enumerate Windows PnP descriptors, issue port I/O, or replace the PortCls adapter driver's Plug and Play lifecycle. The Windows WDM/PortCls bridge still has to supply the correctly identified translated BAR0 descriptor.
 
+## Observed Windows allocation (target PC, 2026-12-05)
+
+The read-only WMI query returned the following resources associated with the Xonar DGX PnP device (PCI ID 13F6:8788, subsystem 1043:8521):
+
+| Resource | Windows-reported value |
+|---|---|
+| I/O port range | 0xCF00–0xCFFF |
+| I/O port length | 0x100 bytes (256 bytes) |
+| IRQ | 18 |
+| WMI Status | OK |
+
+The reported port range has exactly the 0x100-byte size required by the CMI8788 register window, and is consistent with the BAR0 I/O-port model confirmed in the Linux driver. The WMI association output does not itself identify the PCI BAR number, however, so this is a strong consistency check rather than a direct BAR-index proof. The PortCls StartDevice implementation must still inspect the actual translated resource descriptors and select the descriptor corresponding to BAR0.
+
+WMI also returned TriggerLevel=2 and TriggerType=2 for IRQ 18. These raw WMI values are recorded without interpreting their enum meanings. Shareability was not populated in the output. Therefore IRQ mode, sharing policy, and the exact translated interrupt descriptor still need to be read from the Windows resource list before implementing ISR registration.
+
+This observation is specific to the tested machine and its current PnP allocation; do not hard-code 0xCF00 or IRQ 18 in the driver. The driver must use the resources assigned at each device start.
+
 ## Do not confuse register access with DMA
 
 BAR0 is the controller's CPU-visible register interface. Audio DMA buffers are a separate system-memory resource. The DMA engine is programmed with 32-bit bus addresses, so the Windows audio implementation must independently allocate and validate DMA buffers that the controller can address. Mapping BAR0 does not allocate or make an audio DMA buffer valid.
