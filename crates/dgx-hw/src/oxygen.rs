@@ -224,9 +224,9 @@ impl Cs4245Shadow {
 
     pub fn apply_dgx_defaults(&mut self) {
         let overrides = cs4245_initial_overrides();
-        for index in 1..=16 {
-            if let Some(value) = overrides[index] {
-                self.values[index] = value;
+        for (index, value) in overrides.iter().enumerate().skip(1) {
+            if let Some(value) = value {
+                self.values[index] = *value;
             }
         }
     }
