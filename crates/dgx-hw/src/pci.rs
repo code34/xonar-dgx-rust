@@ -97,18 +97,18 @@ impl OxygenPortWindow {
         width: PortAccessWidth,
     ) -> Result<u64, PciResourceError> {
         let access_width = width.bytes();
-        if !register_offset.is_multiple_of(access_width) {
-            return Err(PciResourceError::MisalignedRegisterAccess {
-                offset: register_offset,
-                width: access_width,
-            });
-        }
         let end = u32::from(register_offset) + u32::from(access_width);
         if end > self.length {
             return Err(PciResourceError::RegisterOutsideWindow {
                 offset: register_offset,
                 width: access_width,
                 length: self.length,
+            });
+        }
+        if !register_offset.is_multiple_of(access_width) {
+            return Err(PciResourceError::MisalignedRegisterAccess {
+                offset: register_offset,
+                width: access_width,
             });
         }
         self.start
