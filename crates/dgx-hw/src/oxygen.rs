@@ -1,59 +1,8 @@
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn dma_register_offsets_match_oxygen_register_map() {
-        assert_eq!(reg::DMA_A_ADDRESS, 0x00);
-        assert_eq!(reg::DMA_MULTICH_ADDRESS, 0x20);
-        assert_eq!(reg::DMA_MULTICH_COUNT, 0x24);
-        assert_eq!(reg::DMA_MULTICH_TCOUNT, 0x28);
-        assert_eq!(reg::DMA_STATUS, 0x40);
-        assert_eq!(reg::DMA_FLUSH, 0xE1);
-    }
-
-    #[test]
-    fn dma_engine_limits_match_oxygen_counter_widths() {
-        assert_eq!(DmaEngine::Stereo.counter_bits(), 16);
-        assert_eq!(DmaEngine::Stereo.max_buffer_bytes(), 262_144);
-        assert_eq!(DmaEngine::Multichannel.counter_bits(), 24);
-        assert_eq!(DmaEngine::Multichannel.max_buffer_bytes(), 67_108_864);
-        assert_eq!(DMA_MIN_PERIOD_BYTES, 64);
-    }
-
-    #[test]
-    fn dma_counts_are_programmed_as_dwords_minus_one() {
-        let config = DmaTransferConfig::new(DmaEngine::Stereo, 0x0010_0000, 4096, 1024)
-            .expect("valid DMA ring");
-        assert_eq!(config.base_address, 0x0010_0000);
-        assert_eq!(config.buffer_count_dwords_minus_one, 1023);
-        assert_eq!(config.period_count_dwords_minus_one, 255);
-    }
-
-    #[test]
-    fn dma_validation_rejects_unsupported_buffer_sizes_and_addresses() {
-        assert_eq!(
-            DmaTransferConfig::new(DmaEngine::Stereo, 0x1000, 262_148, 1024),
-            Err(DmaConfigError::BufferExceedsEngineLimit)
-        );
-        assert_eq!(
-            DmaTransferConfig::new(DmaEngine::Stereo, 0x1000, 4096, 60),
-            Err(DmaConfigError::PeriodTooSmall)
-        );
-        assert_eq!(
-            DmaTransferConfig::new(DmaEngine::Stereo, 0x1000, 4096, 1022),
-            Err(DmaConfigError::NotDwordAligned)
-        );
-        assert_eq!(
-            DmaTransferConfig::new(DmaEngine::Stereo, 0xFFFF_F000, 8192, 1024),
-            Err(DmaConfigError::AddressExceeds32Bit)
-        );
-    }
-
 //! Side-effect-free register and codec protocol model for the Xonar DGX.
 //!
 //! Register definitions are cross-checked against the Linux kernel's
 //! Oxygen/Xonar DGX implementation. This module does not perform hardware I/O.
+
 pub mod reg {
     pub const DMA_A_ADDRESS: u8 = 0x00;
     pub const DMA_A_COUNT: u8 = 0x04;
@@ -76,7 +25,6 @@ pub mod reg {
     pub const DMA_STATUS: u8 = 0x40;
     pub const DMA_PAUSE: u8 = 0x41;
     pub const DMA_RESET: u8 = 0x42;
-    pub const DMA_FLUSH: u8 = 0xE1;
     pub const PLAY_CHANNELS: u8 = 0x43;
     pub const INTERRUPT_MASK: u8 = 0x44;
     pub const FUNCTION: u8 = 0x50;
@@ -88,6 +36,7 @@ pub mod reg {
     pub const GPIO_CONTROL: u8 = 0xA8;
     pub const PLAY_ROUTING: u8 = 0xC0;
     pub const REVISION: u8 = 0xE6;
+    pub const DMA_FLUSH: u8 = 0xE1;
 }
 
 pub mod gpio {
@@ -153,16 +102,16 @@ impl Cs4245Write {
 /// None means the value is first read from the codec and retained in shadow.
 pub const fn cs4245_initial_overrides() -> [Option<u8>; 17] {
     let mut values = [None; 17];
-    values[0x02] = Some(0x00); // power up codec internals
-    values[0x03] = Some(0x00); // single-speed, left-justified DAC
-    values[0x04] = Some(0x00); // single-speed, left-justified ADC
-    values[0x06] = Some(0x21); // DAC output, asynchronous mode
-    values[0x07] = Some(0x00); // PGA B gain
-    values[0x08] = Some(0x00); // PGA A gain
-    values[0x09] = Some(0x18); // PGA soft ramp and zero-cross
-    values[0x0A] = Some(0x08); // DAC channel A attenuation
-    values[0x0B] = Some(0x08); // DAC channel B attenuation
-    values[0x0C] = Some(0xE0); // DAC soft ramp, zero-cross, inverted output
+    values[0x02] = Some(0x00);
+    values[0x03] = Some(0x00);
+    values[0x04] = Some(0x00);
+    values[0x06] = Some(0x21);
+    values[0x07] = Some(0x00);
+    values[0x08] = Some(0x00);
+    values[0x09] = Some(0x18);
+    values[0x0A] = Some(0x08);
+    values[0x0B] = Some(0x08);
+    values[0x0C] = Some(0xE0);
     values
 }
 
@@ -241,7 +190,7 @@ pub const DGX_POWER_ON_PLAN: DgxPowerOnPlan = DgxPowerOnPlan {
     gpio_direction: gpio::OUTPUT_ENABLE | gpio::HP_REAR | gpio::INPUT_ROUTE,
     gpio_data_after_anti_pop: gpio::OUTPUT_ENABLE | gpio::INPUT_ROUTE,
     anti_pop_delay_ms: 2_500,
-};
+}
 
 /// Oxygen DMA engine variants. The multichannel engine has a wider counter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -266,6 +215,7 @@ impl DmaEngine {
     }
 }
 
+/// Minimum period advertised by the upstream Linux driver, not a proven silicon limit.
 pub const DMA_MIN_PERIOD_BYTES: u32 = 64;
 pub const DMA_ADDRESS_BITS: u8 = 32;
 pub const DMA_WORD_BYTES: u32 = 4;
@@ -330,6 +280,9 @@ impl DmaTransferConfig {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
 
     #[test]
     fn spi_write_packet_matches_wire_order() {
@@ -382,5 +335,53 @@ impl DmaTransferConfig {
         assert_eq!(DGX_POWER_ON_PLAN.gpio_direction, 0x01E0);
         assert_eq!(DGX_POWER_ON_PLAN.gpio_data_after_anti_pop, 0x0160);
         assert_eq!(DGX_POWER_ON_PLAN.anti_pop_delay_ms, 2_500);
+    }
+
+    #[test]
+    fn dma_register_offsets_match_oxygen_register_map() {
+        assert_eq!(reg::DMA_A_ADDRESS, 0x00);
+        assert_eq!(reg::DMA_MULTICH_ADDRESS, 0x20);
+        assert_eq!(reg::DMA_MULTICH_COUNT, 0x24);
+        assert_eq!(reg::DMA_MULTICH_TCOUNT, 0x28);
+        assert_eq!(reg::DMA_STATUS, 0x40);
+        assert_eq!(reg::DMA_FLUSH, 0xE1);
+    }
+
+    #[test]
+    fn dma_engine_limits_match_oxygen_counter_widths() {
+        assert_eq!(DmaEngine::Stereo.counter_bits(), 16);
+        assert_eq!(DmaEngine::Stereo.max_buffer_bytes(), 262_144);
+        assert_eq!(DmaEngine::Multichannel.counter_bits(), 24);
+        assert_eq!(DmaEngine::Multichannel.max_buffer_bytes(), 67_108_864);
+        assert_eq!(DMA_MIN_PERIOD_BYTES, 64);
+    }
+
+    #[test]
+    fn dma_counts_are_programmed_as_dwords_minus_one() {
+        let config = DmaTransferConfig::new(DmaEngine::Stereo, 0x0010_0000, 4096, 1024)
+            .expect("valid DMA ring");
+        assert_eq!(config.base_address, 0x0010_0000);
+        assert_eq!(config.buffer_count_dwords_minus_one, 1023);
+        assert_eq!(config.period_count_dwords_minus_one, 255);
+    }
+
+    #[test]
+    fn dma_validation_rejects_unsupported_buffer_sizes_and_addresses() {
+        assert_eq!(
+            DmaTransferConfig::new(DmaEngine::Stereo, 0x1000, 262_148, 1024),
+            Err(DmaConfigError::BufferExceedsEngineLimit)
+        );
+        assert_eq!(
+            DmaTransferConfig::new(DmaEngine::Stereo, 0x1000, 4096, 60),
+            Err(DmaConfigError::PeriodTooSmall)
+        );
+        assert_eq!(
+            DmaTransferConfig::new(DmaEngine::Stereo, 0x1000, 4096, 1022),
+            Err(DmaConfigError::NotDwordAligned)
+        );
+        assert_eq!(
+            DmaTransferConfig::new(DmaEngine::Stereo, 0xFFFF_F000, 8192, 1024),
+            Err(DmaConfigError::AddressExceeds32Bit)
+        );
     }
 }
