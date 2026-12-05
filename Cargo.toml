@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/dgx-protocol", "crates/dgx-dsp", "crates/dgx-hw"]
+members = ["crates/dgx-protocol", "crates/dgx-dsp", "crates/dgx-hw", "crates/dgx-kernel-ffi"]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,3 +13,6 @@ unsafe_code = "forbid"
 
 [workspace.lints.clippy]
 all = "warn"
+
+[profile.release]
+panic = "abort"
