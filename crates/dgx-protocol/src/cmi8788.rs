@@ -21,6 +21,16 @@ pub const MULTICHANNEL_PLAYBACK_CHANNELS: u8 = 8;
 pub const SPDIF_OUTPUT_CHANNELS: u8 = 2;
 /// Nominal oscillator frequency described by C-Media.
 pub const NOMINAL_OSCILLATOR_HZ: u32 = 24_576_000;
+/// Minimum SPI clock cycle time in the datasheet's 3-wire timing table.
+pub const SPI_MIN_CLOCK_PERIOD_NS: u16 = 160;
+/// Minimum SPI high and low pulse widths.
+pub const SPI_MIN_HIGH_LOW_NS: u8 = 80;
+/// Minimum SPI data setup and hold times.
+pub const SPI_DATA_SETUP_HOLD_NS: u8 = 40;
+/// Minimum clock-to-chip-enable deassertion setup interval.
+pub const SPI_CEN_SETUP_NS: u16 = 120;
+/// Maximum 2-wire master clock frequency in fast mode.
+pub const TWO_WIRE_MAX_CLOCK_HZ: u32 = 400_000;
 
 #[cfg(test)]
 mod tests {
@@ -35,5 +45,10 @@ mod tests {
         assert_eq!(RECORDING_DMA_ENGINES, 3);
         assert_eq!(SPDIF_OUTPUT_CHANNELS, 2);
         assert_eq!(NOMINAL_OSCILLATOR_HZ, 24_576_000);
+        assert_eq!(SPI_MIN_CLOCK_PERIOD_NS, 160);
+        assert_eq!(SPI_MIN_HIGH_LOW_NS, 80);
+        assert_eq!(SPI_DATA_SETUP_HOLD_NS, 40);
+        assert_eq!(SPI_CEN_SETUP_NS, 120);
+        assert_eq!(TWO_WIRE_MAX_CLOCK_HZ, 400_000);
     }
 }
