@@ -1,4 +1,4 @@
-//! Hardware identity layer. No PCI/MMIO/port I/O is performed yet.
+//! Hardware identity and verified, side-effect-free hardware protocol models.\npub mod oxygen;\n
 #![forbid(unsafe_code)]
 
 pub use dgx_protocol::{
