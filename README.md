@@ -2,7 +2,7 @@
 
 Rust-first research project for an independent ASUS Xonar DGX audio driver and audio stack targeting Windows 10 22H2 x64.
 
-**Status: early implementation. The repository does not yet contain a working or installable Windows driver.**
+**Status: WaveRT render/capture source implementation in progress. The driver is unsigned, not packaged for installation, and has not been validated on the physical Xonar DGX. Do not install the CI artifact.**
 
 ## Confirmed target identity
 
@@ -49,7 +49,7 @@ A real Windows PCI audio driver must implement Plug and Play, resource mapping, 
 
 Do not uninstall the working ASUS driver or test unverified register writes on the daily-use system. Early kernel tests require a recovery plan and preferably a separate test machine.
 
-See [ROADMAP.md](docs/ROADMAP.md), [HARDWARE.md](docs/HARDWARE.md), [CMI8788-DATASHEET.md](docs/CMI8788-DATASHEET.md), [PCI-RESOURCES.md](docs/PCI-RESOURCES.md) and [WINDOWS-DRIVER.md](docs/WINDOWS-DRIVER.md).
+See [ROADMAP.md](docs/ROADMAP.md), [WAVERT-IMPLEMENTATION.md](docs/WAVERT-IMPLEMENTATION.md), [HARDWARE.md](docs/HARDWARE.md), [CMI8788-DATASHEET.md](docs/CMI8788-DATASHEET.md), [PCI-RESOURCES.md](docs/PCI-RESOURCES.md) and [WINDOWS-DRIVER.md](docs/WINDOWS-DRIVER.md).
 
 ## Windows PCI resource inspection
 
