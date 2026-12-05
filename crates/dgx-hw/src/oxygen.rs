@@ -36,12 +36,8 @@ pub mod reg {
     pub const REC_ROUTING: u8 = 0xC2;
     pub const ADC_MONITOR: u8 = 0xC3;
     pub const A_MONITOR_ROUTING: u8 = 0xC4;
-    pub const DMA_PAUSE: u8 = 0x41;
     pub const DMA_RESET: u8 = 0x42;
-    pub const PLAY_CHANNELS: u8 = 0x43;
-    pub const INTERRUPT_MASK: u8 = 0x44;
     pub const INTERRUPT_STATUS: u8 = 0x46;
-    pub const FUNCTION: u8 = 0x50;
     pub const SPI_CONTROL: u8 = 0x98;
     pub const SPI_DATA1: u8 = 0x99;
     pub const SPI_DATA2: u8 = 0x9A;
