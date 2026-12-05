@@ -51,7 +51,8 @@
 
 ## Phase 3 — WaveRT miniport and audio engine
 
-- [ ] Implement the WaveRT render miniport, filter descriptors and audio endpoint registration.
+- [x] Add an initial IMiniportWaveRT render filter and register the WaveRT port/miniport pair; NewStream is intentionally not supported yet and no endpoint is exposed.
+- [ ] Implement a functional WaveRT stream and topology endpoint registration.
 - [ ] Integrate the contiguous DMA helper into `IMiniportWaveRTStream::AllocateAudioBuffer` and `FreeAudioBuffer`.
 - [ ] Implement hardware position reporting and stream state transitions.
 - [ ] Connect the ISR/DPC helper to WaveRT stream notification events.
