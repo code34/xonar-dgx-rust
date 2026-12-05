@@ -2,14 +2,55 @@
 
 ## Current verified state
 
-- Rust formatting, workspace tests and Clippy passed on the last completed CI run before the newest WaveRT changes; the latest WaveRT commits are being rebuilt in GitHub Actions.
-- The x64 WDK job has previously produced an unsigned `xonar_dgx_probe.sys` with PE32+, AMD64 and native-subsystem verification. The latest playback/capture changes still require a green WDK run.
+- Rust formatting, workspace tests and Clippy pass on the latest completed test job (commit `e5df1e0`).
+- The x64 WDK job successfully built and linked the WaveRT render/capture implementation through commit `820609e`; CI verified a PE32+, AMD64, native-subsystem image. A final small 5.1 format-validation guard is being rebuilt in the latest WDK run.
+- The verified CI artifact `xonar_dgx_probe.sys` is unsigned, 28,672 bytes, PE32+ AMD64, native subsystem. It is not a signed or packaged installer.
 - The PortCls adapter registers a WaveRT render/capture filter and a topology filter in source.
 - Render supports stereo headphone PCM and six-channel 5.1 PCM; capture supports stereo from the CS4245 ADC's default microphone route. Supported rates are 44.1/48/96 kHz; 24-bit samples use a 32-bit container.
 - Playback and capture use separate CMI8788 DMA engines and can run simultaneously. The ISR/DPC notification path and shared DMA-state serialization are connected in source.
 - The miniport has not been installed or exercised on the physical Xonar DGX. No audio quality, latency or stability claim is validated.
 - The driver is unsigned and no installable INF/catalog package is produced. Do not install the CI artifact on the daily-use system.
 - The NuGet-packaged ApiValidator step remains bypassed in CI; Windows driver API validation remains open.
+
+## Phase 0 — baseline
+
+- [x] Create repository and Rust workspace scaffold.
+- [x] Record Windows-reported PCI identity and ASUS driver version.
+- [ ] Obtain and inspect the ASUS INF/package (optional comparison, not a dependency).
+
+## Phase 1 — hardware research
+
+- [x] Match the exact PCI/subsystem ID against the upstream Linux Oxygen driver.
+- [x] Inspect DG/DGX board-specific initialization, GPIO and codec paths.
+- [x] Record the CS4245 register map and SPI transaction layout.
+- [x] Implement mock-testable SPI reads/writes and CS4245 shadow initialization in Rust.
+- [x] Model DAC/ADC clock-family and MCLK selection from the DGX driver.
+- [x] Model Oxygen DMA register offsets, 32-bit base address and counter limits.
+- [x] Implement mock-testable DMA register programming and channel flush operations.
+- [x] Model DMA prepare, interrupt-mask updates, start/stop/pause/resume and position reporting.
+- [x] Confirm from the upstream Linux driver that CMI8788 BAR0 is a 0x100-byte I/O-port resource.
+- [x] Record WMI-observed resources on the target PC (I/O 0xCF00–0xCFFF, IRQ 18).
+- [ ] Capture the actual translated PortCls descriptors on the target and prove which descriptor is BAR0.
+- [ ] Verify codec IDs/revisions, clocking, DMA address width, interrupts and power behavior on the physical card.
+- [ ] Record source and confidence for every hardware claim.
+
+## Phase 2 — Windows kernel feasibility
+
+- [x] Select PortCls for the PCI/DMA audio device.
+- [x] Document the PortCls StartDevice/IResourceList resource lifecycle.
+- [x] Implement WDK I/O-port access helpers for the CMI8788's 0x100-byte window.
+- [x] Add typed translated-interrupt resource enumeration.
+- [x] Add a reusable PortCls IInterruptSync ISR and serialized DPC helper.
+- [x] Build and link the Rust no_std interrupt-policy core into the x64 WDK probe through a narrow C ABI.
+- [x] Add synchronized interrupt-mask/running-channel updates through IInterruptSync.
+- [x] Add a WaveRT contiguous-DMA buffer allocator constrained below 4 GiB.
+- [x] Validate DMA buffer limits, alignment, address range and count-register values in Rust.
+- [x] Add the PortCls DriverEntry/AddDevice/StartDevice resource and subdevice registration path.
+- [x] Compile the adapter, WaveRT stream, interrupt helper and DMA helper with the WDK in x64 CI; verify the generated PE32+ native x64 image through commit `820609e`.
+- [x] Keep C++ focused on WDK/PortCls COM and register-I/O operations, with protocol, clock policy and DMA validation in Rust.
+- [ ] Complete Windows driver API validation with a working ApiValidator toolchain.
+- [ ] Capture actual translated resources and verify interrupt sharing/flags on Windows 10 22H2.
+- [ ] Define test-signing, recovery and hardware test procedures.
 
 ## Phase 3 — WaveRT miniport and audio engine
 
