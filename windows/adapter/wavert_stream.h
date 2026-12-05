@@ -68,7 +68,12 @@ private:
         ULONG* OffsetFromFirstPage,
         MEMORY_CACHING_TYPE* CacheType);
     VOID StopDma();
-    BOOLEAN ValidateFormat(PKSDATAFORMAT DataFormat, ULONG* SampleRate, ULONG* BlockAlign) const;
+    BOOLEAN ValidateFormat(
+        PKSDATAFORMAT DataFormat,
+        ULONG* SampleRate,
+        ULONG* BlockAlign,
+        UCHAR* PlayFormat,
+        USHORT* I2sBits) const;
 
     volatile LONG m_References;
     DgxWaveMiniport* m_Miniport;
