@@ -51,7 +51,8 @@ NTSTATUS DgxFindBar0Port(
         for (ULONG index = 0; index < partial->Count; ++index) {
             PCM_PARTIAL_RESOURCE_DESCRIPTOR descriptor = &partial->PartialDescriptors[index];
 
-            if (descriptor->Type == CmResourceTypeMemory) {
+            if (descriptor->Type == CmResourceTypeMemory ||
+                descriptor->Type == CmResourceTypeMemoryLarge) {
                 return STATUS_DEVICE_CONFIGURATION_ERROR;
             }
 
@@ -60,9 +61,17 @@ NTSTATUS DgxFindBar0Port(
                     return STATUS_DEVICE_CONFIGURATION_ERROR;
                 }
 
-                *PortBase = reinterpret_cast<PUCHAR>(
-                    static_cast<ULONG_PTR>(descriptor->u.Port.Start.QuadPart)
-                );
+                const LONGLONG signedStart = descriptor->u.Port.Start.QuadPart;
+                const ULONGLONG start = static_cast<ULONGLONG>(signedStart);
+                const ULONGLONG lastOffset = descriptor->u.Port.Length - 1;
+
+                if (signedStart < 0 ||
+                    start > static_cast<ULONGLONG>(MAXULONG_PTR) ||
+                    lastOffset > static_cast<ULONGLONG>(MAXULONG_PTR) - start) {
+                    return STATUS_DEVICE_CONFIGURATION_ERROR;
+                }
+
+                *PortBase = reinterpret_cast<PUCHAR>(static_cast<ULONG_PTR>(start));
                 *PortLength = descriptor->u.Port.Length;
                 return STATUS_SUCCESS;
             }
