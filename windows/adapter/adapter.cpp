@@ -60,8 +60,7 @@ NTSTATUS DgxStartDevice(
     context->StreamActive = 0;
     context->ActiveStream = nullptr;
 
-    // Register the WaveRT render filter. NewStream remains fail-closed until
-    // the real DMA stream state machine and notification path are complete.
+    // Register the WaveRT render filter and initialize the miniport resources.
     status = DgxInstallWaveFilter(DeviceObject, Irp, ResourceList, context);
     if (!NT_SUCCESS(status)) {
         context->ResourcesValidated = FALSE;
