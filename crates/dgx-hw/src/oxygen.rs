@@ -260,7 +260,8 @@ impl<I: RegisterIo> OxygenController<I> {
     /// The caller must invoke this at a context where a millisecond sleep is legal.
     pub fn initialize_dgx(&mut self) -> Result<Cs4245Shadow, SpiError> {
         let shadow = self.initialize_dgx_cs4245()?;
-        self.io.write16(reg::GPIO_CONTROL, DGX_POWER_ON_PLAN.gpio_direction);
+        self.io
+            .write16(reg::GPIO_CONTROL, DGX_POWER_ON_PLAN.gpio_direction);
         self.io
             .delay_ms(u32::from(DGX_POWER_ON_PLAN.anti_pop_delay_ms));
         self.io
@@ -593,10 +594,7 @@ mod tests {
         let io = controller.into_inner();
         assert_eq!(
             io.writes16,
-            vec![
-                (reg::GPIO_CONTROL, 0x01E0),
-                (reg::GPIO_DATA, 0x0160),
-            ]
+            vec![(reg::GPIO_CONTROL, 0x01E0), (reg::GPIO_DATA, 0x0160),]
         );
         assert_eq!(io.delays_ms, vec![2_500]);
     }
