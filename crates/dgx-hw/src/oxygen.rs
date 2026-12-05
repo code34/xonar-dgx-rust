@@ -172,6 +172,131 @@ pub const DGX_POWER_ON_PLAN: DgxPowerOnPlan = DgxPowerOnPlan {
     anti_pop_delay_ms: 2_500,
 };
 
+/// Oxygen DMA engine variants. The multichannel engine has a wider counter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DmaEngine {
+    Stereo,
+    Multichannel,
+}
+
+impl DmaEngine {
+    pub const fn max_buffer_bytes(self) -> u32 {
+        match self {
+            Self::Stereo => (1 << 16) * 4,
+            Self::Multichannel => (1 << 24) * 4,
+        }
+    }
+
+    pub const fn counter_bits(self) -> u8 {
+        match self {
+            Self::Stereo => 16,
+            Self::Multichannel => 24,
+        }
+    }
+}
+
+pub const DMA_MIN_PERIOD_BYTES: u32 = 64;
+pub const DMA_ADDRESS_BITS: u8 = 32;
+pub const DMA_WORD_BYTES: u32 = 4;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DmaConfigError {
+    ZeroBuffer,
+    PeriodTooSmall,
+    PeriodExceedsBuffer,
+    BufferExceedsEngineLimit,
+    NotDwordAligned,
+    AddressNotDwordAligned,
+    AddressExceeds32Bit,
+}
+
+/// Validated values for the Oxygen base-address and dword-count registers.
+/// The hardware receives one base address and cycles through one contiguous buffer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DmaTransferConfig {
+    pub base_address: u32,
+    pub buffer_count_dwords_minus_one: u32,
+    pub period_count_dwords_minus_one: u32,
+}
+
+impl DmaTransferConfig {
+    pub fn new(
+        engine: DmaEngine,
+        dma_address: u64,
+        buffer_bytes: u32,
+        period_bytes: u32,
+    ) -> Result<Self, DmaConfigError> {
+        if buffer_bytes == 0 {
+            return Err(DmaConfigError::ZeroBuffer);
+        }
+        if period_bytes < DMA_MIN_PERIOD_BYTES {
+            return Err(DmaConfigError::PeriodTooSmall);
+        }
+        if period_bytes > buffer_bytes {
+            return Err(DmaConfigError::PeriodExceedsBuffer);
+        }
+        if buffer_bytes > engine.max_buffer_bytes() {
+            return Err(DmaConfigError::BufferExceedsEngineLimit);
+        }
+        if buffer_bytes % DMA_WORD_BYTES != 0 || period_bytes % DMA_WORD_BYTES != 0 {
+            return Err(DmaConfigError::NotDwordAligned);
+        }
+        if dma_address % u64::from(DMA_WORD_BYTES) != 0 {
+            return Err(DmaConfigError::AddressNotDwordAligned);
+        }
+        let last_byte = dma_address
+            .checked_add(u64::from(buffer_bytes) - 1)
+            .ok_or(DmaConfigError::AddressExceeds32Bit)?;
+        if last_byte > u64::from(u32::MAX) {
+            return Err(DmaConfigError::AddressExceeds32Bit);
+        }
+
+        Ok(Self {
+            base_address: dma_address as u32,
+            buffer_count_dwords_minus_one: buffer_bytes / DMA_WORD_BYTES - 1,
+            period_count_dwords_minus_one: period_bytes / DMA_WORD_BYTES - 1,
+        })
+    }
+}
+
+    #[test]
+    fn dma_engine_limits_match_oxygen_counter_widths() {
+        assert_eq!(DmaEngine::Stereo.counter_bits(), 16);
+        assert_eq!(DmaEngine::Stereo.max_buffer_bytes(), 262_144);
+        assert_eq!(DmaEngine::Multichannel.counter_bits(), 24);
+        assert_eq!(DmaEngine::Multichannel.max_buffer_bytes(), 67_108_864);
+        assert_eq!(DMA_MIN_PERIOD_BYTES, 64);
+    }
+
+    #[test]
+    fn dma_counts_are_programmed_as_dwords_minus_one() {
+        let config = DmaTransferConfig::new(DmaEngine::Stereo, 0x0010_0000, 4096, 1024)
+            .expect("valid DMA ring");
+        assert_eq!(config.base_address, 0x0010_0000);
+        assert_eq!(config.buffer_count_dwords_minus_one, 1023);
+        assert_eq!(config.period_count_dwords_minus_one, 255);
+    }
+
+    #[test]
+    fn dma_validation_rejects_unsupported_buffer_sizes_and_addresses() {
+        assert_eq!(
+            DmaTransferConfig::new(DmaEngine::Stereo, 0x1000, 262_148, 1024),
+            Err(DmaConfigError::BufferExceedsEngineLimit)
+        );
+        assert_eq!(
+            DmaTransferConfig::new(DmaEngine::Stereo, 0x1000, 4096, 60),
+            Err(DmaConfigError::PeriodTooSmall)
+        );
+        assert_eq!(
+            DmaTransferConfig::new(DmaEngine::Stereo, 0x1000, 4096, 1022),
+            Err(DmaConfigError::NotDwordAligned)
+        );
+        assert_eq!(
+            DmaTransferConfig::new(DmaEngine::Stereo, 0xFFFF_F000, 8192, 1024),
+            Err(DmaConfigError::AddressExceeds32Bit)
+        );
+    }
+
 #[cfg(test)]
 mod tests {
     use super::*;
