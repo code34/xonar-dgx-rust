@@ -32,7 +32,7 @@ Proprietary Dolby Headphone, GX/EAX and other licensed technology must not be co
 
 - `crates/dgx-protocol`: shared hardware-independent types.
 - `crates/dgx-dsp`: safe DSP primitives.
-- `crates/dgx-hw`: device identity, Oxygen/CS4245 protocol model, tested SPI sequencing, codec shadow initialization, clock configuration and validated DMA ring constraints.
+- `crates/dgx-hw`: device identity, Oxygen/CS4245 protocol model, tested SPI sequencing, codec shadow initialization, clock configuration, validated DMA rings and DMA stream-control models.
 - `docs`: evidence, hardware research, Windows driver architecture and roadmap.
 
 ## Build
