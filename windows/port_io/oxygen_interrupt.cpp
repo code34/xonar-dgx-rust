@@ -16,17 +16,37 @@ static VOID NTAPI DgxOxygenDeferredProcedure(
         return;
     }
 
-    const ULONG pendingStatus = static_cast<ULONG>(
-        InterlockedExchange(&state->PendingStatus, 0));
-    const ULONG elapsedChannels = static_cast<ULONG>(
-        InterlockedExchange(&state->PendingElapsedChannels, 0));
+    // The same KDPC can be queued on another CPU while this invocation is
+    // running. Serialize callbacks and drain again if an ISR races this pass.
+    if (InterlockedCompareExchange(&state->DeferredDpcActive, 1, 0) != 0) {
+        return;
+    }
 
-    if (state->DeferredCallback != nullptr &&
-        (pendingStatus != 0 || elapsedChannels != 0)) {
-        state->DeferredCallback(
-            state->DeferredContext,
-            pendingStatus,
-            elapsedChannels);
+    for (;;) {
+        const ULONG pendingStatus = static_cast<ULONG>(
+            InterlockedExchange(&state->PendingStatus, 0));
+        const ULONG elapsedChannels = static_cast<ULONG>(
+            InterlockedExchange(&state->PendingElapsedChannels, 0));
+
+        if (state->DeferredCallback != nullptr &&
+            (pendingStatus != 0 || elapsedChannels != 0)) {
+            state->DeferredCallback(
+                state->DeferredContext,
+                pendingStatus,
+                elapsedChannels);
+        }
+
+        InterlockedExchange(&state->DeferredDpcActive, 0);
+        KeMemoryBarrier();
+
+        if (InterlockedCompareExchange(&state->PendingStatus, 0, 0) == 0 &&
+            InterlockedCompareExchange(&state->PendingElapsedChannels, 0, 0) == 0) {
+            break;
+        }
+
+        if (InterlockedCompareExchange(&state->DeferredDpcActive, 1, 0) != 0) {
+            break;
+        }
     }
 }
 
@@ -162,6 +182,7 @@ NTSTATUS DgxConnectInterruptSync(
     State->RunningChannels = 0;
     InterlockedExchange(&State->PendingStatus, 0);
     InterlockedExchange(&State->PendingElapsedChannels, 0);
+    InterlockedExchange(&State->DeferredDpcActive, 0);
     KeInitializeDpc(
         &State->DeferredDpc,
         DgxOxygenDeferredProcedure,
@@ -217,7 +238,7 @@ VOID DgxDisconnectInterruptSync(
 {
     PAGED_CODE();
 
-    if (InterruptSync == nullptr || *InterruptSync == nullptr || State == nullptr) {
+    if (InterruptSync == nullptr || *InterruptSync == nullptr) {
         return;
     }
 
