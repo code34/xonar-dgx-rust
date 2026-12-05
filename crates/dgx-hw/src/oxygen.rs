@@ -92,9 +92,7 @@ impl Cs4245Write {
 
     /// The three payload bytes packed into the low 24 bits.
     pub const fn packed(self) -> u32 {
-        self.bytes[0] as u32
-            | ((self.bytes[1] as u32) << 8)
-            | ((self.bytes[2] as u32) << 16)
+        self.bytes[0] as u32 | ((self.bytes[1] as u32) << 8) | ((self.bytes[2] as u32) << 16)
     }
 }
 
