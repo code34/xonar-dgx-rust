@@ -26,6 +26,7 @@
 - [ ] Prove WaveRT contiguous-buffer allocation and position reporting on this 32-bit-DMA controller; compare WaveCyclic if it cannot meet the hardware constraints.
 - [x] Document the PortCls StartDevice/IResourceList resource lifecycle.
 - [x] Add an unbuilt WDK port-I/O helper scaffold for CMI8788 BAR0.
+- [x] Add typed PortCls translated-interrupt enumeration helper (descriptor inspection only; ISR not implemented).
 - [ ] Compile and validate the WDK helper against the Windows 10 22H2 WDK.
 - [ ] Prototype the smallest Rust kernel integration against documented WDK interfaces.
 - [ ] Verify PnP, resource mapping, interrupt and DMA requirements.
