@@ -1,5 +1,59 @@
 #include "oxygen_interrupt.h"
 
+typedef struct _DGX_INTERRUPT_UPDATE_CONTEXT {
+    PDGX_INTERRUPT_STATE State;
+    USHORT InterruptMask;
+    USHORT RunningChannels;
+} DGX_INTERRUPT_UPDATE_CONTEXT, *PDGX_INTERRUPT_UPDATE_CONTEXT;
+
+static NTSTATUS NTAPI DgxApplyInterruptState(
+    PINTERRUPTSYNC InterruptSync,
+    PVOID DynamicContext
+)
+{
+    UNREFERENCED_PARAMETER(InterruptSync);
+
+    auto* update = static_cast<PDGX_INTERRUPT_UPDATE_CONTEXT>(DynamicContext);
+    if (update == nullptr || update->State == nullptr) {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if (!DgxPortWrite16(
+            update->State->PortBase,
+            update->State->PortLength,
+            DGX_OXYGEN_INTERRUPT_MASK,
+            update->InterruptMask)) {
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    }
+
+    update->State->InterruptMask = update->InterruptMask;
+    update->State->RunningChannels = update->RunningChannels;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS DgxUpdateInterruptState(
+    PINTERRUPTSYNC InterruptSync,
+    PDGX_INTERRUPT_STATE State,
+    USHORT InterruptMask,
+    USHORT RunningChannels
+)
+{
+    if (InterruptSync == nullptr || State == nullptr ||
+        State->PortBase == nullptr ||
+        (RunningChannels & ~0x003F) != 0) {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    DGX_INTERRUPT_UPDATE_CONTEXT update = {
+        State,
+        InterruptMask,
+        RunningChannels
+    };
+    return InterruptSync->CallSynchronizedRoutine(
+        DgxApplyInterruptState,
+        &update);
+}
+
 static VOID NTAPI DgxOxygenDeferredProcedure(
     PKDPC Dpc,
     PVOID DeferredContext,
@@ -240,6 +294,12 @@ VOID DgxDisconnectInterruptSync(
 
     if (InterruptSync == nullptr || *InterruptSync == nullptr) {
         return;
+    }
+
+    if (State != nullptr) {
+        // Stop DMA before calling this routine; then mask all Oxygen sources
+        // while synchronized against the ISR.
+        (void)DgxUpdateInterruptState(*InterruptSync, State, 0, 0);
     }
 
     (*InterruptSync)->Disconnect();
