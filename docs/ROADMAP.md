@@ -2,64 +2,27 @@
 
 ## Current verified state
 
-- Rust formatting, workspace tests and Clippy pass in GitHub Actions.
-- The x64 WDK build produces an unsigned `xonar_dgx_probe.sys`; CI verifies PE32+, AMD64 machine type and native subsystem.
-- The WDK probe links the Rust `no_std` static library through a narrow C ABI.
-- The PortCls ISR/DPC helper and the contiguous WaveRT DMA allocation helper compile, but neither is called by an audio miniport yet.
-- No audio endpoint is registered. The driver has not been installed or exercised on the physical Xonar DGX.
-- The NuGet-packaged ApiValidator step is bypassed in CI after it failed; Windows driver API validation remains open.
-
-## Phase 0 — baseline
-
-- [x] Create repository and Rust workspace scaffold.
-- [x] Record Windows-reported PCI identity and ASUS driver version.
-- [ ] Obtain and inspect the ASUS INF/package (optional comparison, not a dependency).
-
-## Phase 1 — hardware research
-
-- [x] Match the exact PCI/subsystem ID against the upstream Linux Oxygen driver.
-- [x] Inspect DG/DGX board-specific initialization, GPIO and codec paths.
-- [x] Record the CS4245 register map and SPI transaction layout.
-- [x] Implement mock-testable SPI reads/writes and CS4245 shadow initialization in Rust.
-- [x] Model DAC/ADC clock-family and MCLK selection from the DGX driver.
-- [x] Model Oxygen DMA register offsets, 32-bit base address and counter limits.
-- [x] Implement mock-testable DMA register programming and channel flush operations.
-- [x] Model DMA prepare, interrupt-mask updates, start/stop/pause/resume and position reporting.
-- [x] Confirm from the upstream Linux driver that CMI8788 BAR0 is a 0x100-byte I/O-port resource.
-- [x] Record WMI-observed resources on the target PC (I/O 0xCF00–0xCFFF, IRQ 18).
-- [ ] Capture the actual translated PortCls descriptors on the target and prove which descriptor is BAR0.
-- [ ] Verify codec IDs/revisions, clocking, DMA address width, interrupts and power behavior on the physical card.
-- [ ] Record source and confidence for every hardware claim.
-
-## Phase 2 — Windows kernel feasibility
-
-- [x] Select PortCls for the PCI/DMA audio device.
-- [x] Document the PortCls StartDevice/IResourceList resource lifecycle.
-- [x] Implement WDK I/O-port access helpers for the CMI8788's 0x100-byte window.
-- [x] Add typed translated-interrupt resource enumeration.
-- [x] Add a reusable PortCls IInterruptSync ISR and serialized DPC helper.
-- [x] Build and link the Rust no_std interrupt-policy core into the x64 WDK probe through a narrow C ABI.
-- [x] Add synchronized interrupt-mask/running-channel updates through IInterruptSync.
-- [x] Add a WaveRT contiguous-DMA buffer allocator constrained below 4 GiB.
-- [x] Validate DMA buffer limits, alignment, address range and count-register values in Rust.
-- [x] Add the minimal PortCls DriverEntry/AddDevice/StartDevice resource-probe skeleton.
-- [x] Compile the adapter, interrupt helper and DMA helper with the WDK in x64 CI; verify the generated PE32+ native x64 image.
-- [x] Keep C++ limited to WDK/PortCls operations and call the Rust core through a narrow C ABI.
-- [ ] Complete Windows driver API validation with a working ApiValidator toolchain.
-- [ ] Capture actual translated resources and verify interrupt sharing/flags on Windows 10 22H2.
-- [ ] Define test-signing, recovery and hardware test procedures.
+- Rust formatting, workspace tests and Clippy passed on the last completed CI run before the newest WaveRT changes; the latest WaveRT commits are being rebuilt in GitHub Actions.
+- The x64 WDK job has previously produced an unsigned `xonar_dgx_probe.sys` with PE32+, AMD64 and native-subsystem verification. The latest playback/capture changes still require a green WDK run.
+- The PortCls adapter registers a WaveRT render/capture filter and a topology filter in source.
+- Render supports stereo headphone PCM and six-channel 5.1 PCM; capture supports stereo from the CS4245 ADC's default microphone route. Supported rates are 44.1/48/96 kHz; 24-bit samples use a 32-bit container.
+- Playback and capture use separate CMI8788 DMA engines and can run simultaneously. The ISR/DPC notification path and shared DMA-state serialization are connected in source.
+- The miniport has not been installed or exercised on the physical Xonar DGX. No audio quality, latency or stability claim is validated.
+- The driver is unsigned and no installable INF/catalog package is produced. Do not install the CI artifact on the daily-use system.
+- The NuGet-packaged ApiValidator step remains bypassed in CI; Windows driver API validation remains open.
 
 ## Phase 3 — WaveRT miniport and audio engine
 
-- [x] Add an initial IMiniportWaveRT render filter and register the WaveRT port/miniport pair; NewStream is intentionally not supported yet and no endpoint is exposed.
-- [ ] Implement a functional WaveRT stream and topology endpoint registration.
-- [ ] Integrate the contiguous DMA helper into `IMiniportWaveRTStream::AllocateAudioBuffer` and `FreeAudioBuffer`.
-- [ ] Implement hardware position reporting and stream state transitions.
-- [ ] Connect the ISR/DPC helper to WaveRT stream notification events.
-- [ ] Implement playback DMA start/stop and channel routing.
-- [ ] Add capture miniport and ADC DMA path.
-- [ ] Implement format conversion and channel mapping.
-- [ ] Design bounded, real-time-safe audio processing.
+- [x] Implement the WaveRT render/capture stream object and topology endpoint registration in source.
+- [x] Integrate the contiguous DMA helper into `AllocateAudioBuffer`, `AllocateBufferWithNotification` and their free paths.
+- [x] Implement cyclic DMA position reporting and STOP/ACQUIRE/PAUSE/RUN transitions.
+- [x] Connect the PortCls ISR/DPC helper to WaveRT notification events.
+- [x] Implement playback DMA start/stop, interrupt masks and headphone/5.1 routing.
+- [x] Add stereo CS4245 ADC capture on DMA A, including its own clock configuration and interrupt path.
+- [x] Advertise stereo and six-channel 16-bit PCM plus 24-valid-bit/32-container PCM at 44.1/48/96 kHz.
+- [ ] Verify 5.1 channel identification and the Windows channel-mask-to-DGX-DAC mapping on physical hardware.
+- [ ] Implement input source selection, volume/mute controls, headphone jack detection and power-resume behavior.
+- [ ] Add software conversion/DSP only if needed; the current stream path transfers native PCM without conversion.
 - [ ] Add repeatable latency, CPU and glitch benchmarks.
 
 ## Phase 4 — hardware validation and features
