@@ -2,20 +2,20 @@
 
 Rust-first research project for an independent ASUS Xonar DGX audio driver and audio stack targeting Windows 10 22H2 x64.
 
-**Status: scaffold only. This repository does not yet contain a working or installable Windows driver.**
+**Status: early implementation. The repository does not yet contain a working or installable Windows driver.**
 
 ## Confirmed target identity
 
 From the owner's Windows Device Manager:
 
-- Hardware ID: `PCI\VEN_13F6&DEV_8788&SUBSYS_85211043&REV_00`
+- Hardware ID: `PCI\\VEN_13F6&DEV_8788&SUBSYS_85211043&REV_00`
 - PCI vendor/device: `13F6:8788`
 - ASUS subsystem: `85211043`
 - Revision: `00`
 - OS: Windows 10 22H2 x64
 - Reference ASUS driver: `8.1.8.1823`, dated 2015-06-02
 
-These identifiers are the current confirmed facts. Exact controller naming, codec population, board routing, GPIO assignments, clocking, BAR layout and DMA behavior still require primary-source verification.
+The upstream Linux Oxygen driver matches ASUS subsystem `1043:8521` to the Xonar DGX and documents the board-specific CS4245/CS4361 codec topology and GPIO wiring.
 
 ## Goals
 
@@ -32,7 +32,7 @@ Proprietary Dolby Headphone, GX/EAX and other licensed technology must not be co
 
 - `crates/dgx-protocol`: shared hardware-independent types.
 - `crates/dgx-dsp`: safe DSP primitives.
-- `crates/dgx-hw`: hardware identity and research abstractions; no live I/O yet.
+- `crates/dgx-hw`: device identity and side-effect-free Oxygen/CS4245 hardware protocol model.
 - `docs`: evidence, hardware research, Windows driver architecture and roadmap.
 
 ## Build
@@ -42,6 +42,8 @@ cargo test --workspace
 ```
 
 ## Important engineering constraints
+
+The current hardware module only describes register offsets, GPIO masks and codec transactions. It does not touch the card.
 
 A real Windows PCI audio driver must implement Plug and Play, resource mapping, interrupts, DMA, streaming, power management, packaging and signing. PortCls/WaveRT and the exact supported Windows driver model must be validated. A user-mode WASAPI program cannot replace the kernel driver.
 
