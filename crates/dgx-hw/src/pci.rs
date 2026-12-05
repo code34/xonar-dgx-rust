@@ -126,7 +126,11 @@ mod tests {
     use super::*;
 
     fn bar0(kind: PciResourceKind, start: u64, length: u32) -> PciResourceDescriptor {
-        PciResourceDescriptor { kind, start, length }
+        PciResourceDescriptor {
+            kind,
+            start,
+            length,
+        }
     }
 
     #[test]
