@@ -38,12 +38,14 @@ NTSTATUS DgxFindBar0Port(
     }
 
     /*
-     * Windows preserves PCI BAR resource order. Ignore non-address resources
-     * (for example interrupts); the first Port/Memory descriptor is BAR0.
-     * The Linux Oxygen driver independently confirms BAR0 is an I/O resource.
-     * If Windows reports memory for BAR0, fail closed instead of guessing that
-     * a later I/O resource is the register window.
+     * Do not assume that the first address descriptor is BAR0: translated
+     * resource lists can contain resources for other BARs and other devices.
+     * The CMI8788 reference driver identifies BAR0 as a 0x100-byte I/O window.
+     * Accept exactly one qualifying I/O-port descriptor and reject ambiguity.
+     * Memory descriptors are unrelated resources and are not candidates.
      */
+    PCM_PARTIAL_RESOURCE_DESCRIPTOR selectedPort = nullptr;
+
     for (ULONG fullIndex = 0; fullIndex < translated->Count; ++fullIndex) {
         PCM_FULL_RESOURCE_DESCRIPTOR full = &translated->List[fullIndex];
         PCM_PARTIAL_RESOURCE_LIST partial = &full->PartialResourceList;
@@ -51,35 +53,36 @@ NTSTATUS DgxFindBar0Port(
         for (ULONG index = 0; index < partial->Count; ++index) {
             PCM_PARTIAL_RESOURCE_DESCRIPTOR descriptor = &partial->PartialDescriptors[index];
 
-            if (descriptor->Type == CmResourceTypeMemory ||
-                descriptor->Type == CmResourceTypeMemoryLarge) {
+            if (descriptor->Type != CmResourceTypePort) {
+                continue;
+            }
+
+            if (selectedPort != nullptr ||
+                descriptor->u.Port.Length < DGX_OXYGEN_IO_WINDOW_BYTES) {
                 return STATUS_DEVICE_CONFIGURATION_ERROR;
             }
 
-            if (descriptor->Type == CmResourceTypePort) {
-                if (descriptor->u.Port.Length < DGX_OXYGEN_IO_WINDOW_BYTES) {
-                    return STATUS_DEVICE_CONFIGURATION_ERROR;
-                }
-
-                const LONGLONG signedStart = descriptor->u.Port.Start.QuadPart;
-                const ULONGLONG start = static_cast<ULONGLONG>(signedStart);
-                const ULONGLONG lastOffset = descriptor->u.Port.Length - 1;
-
-                if (signedStart < 0 ||
-                    start > static_cast<ULONGLONG>(MAXULONG_PTR) ||
-                    lastOffset > static_cast<ULONGLONG>(MAXULONG_PTR) - start) {
-                    return STATUS_DEVICE_CONFIGURATION_ERROR;
-                }
-
-                *PortBase = reinterpret_cast<PUCHAR>(static_cast<ULONG_PTR>(start));
-                *PortLength = descriptor->u.Port.Length;
-                return STATUS_SUCCESS;
-            }
+            selectedPort = descriptor;
         }
     }
 
-    return STATUS_DEVICE_CONFIGURATION_ERROR;
-}
+    if (selectedPort == nullptr) {
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    }
+
+    const LONGLONG signedStart = selectedPort->u.Port.Start.QuadPart;
+    const ULONGLONG start = static_cast<ULONGLONG>(signedStart);
+    const ULONGLONG lastOffset = selectedPort->u.Port.Length - 1;
+
+    if (signedStart < 0 ||
+        start > static_cast<ULONGLONG>(MAXULONG_PTR) ||
+        lastOffset > static_cast<ULONGLONG>(MAXULONG_PTR) - start) {
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    }
+
+    *PortBase = reinterpret_cast<PUCHAR>(static_cast<ULONG_PTR>(start));
+    *PortLength = selectedPort->u.Port.Length;
+    return STATUS_SUCCESS;
 
 
 extern "C"
