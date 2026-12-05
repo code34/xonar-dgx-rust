@@ -2,24 +2,42 @@
 
 Target: Windows 10 22H2 x64.
 
-## What a real replacement requires
+## Candidate audio stack: PortCls + WaveRT
 
-A kernel-mode PCI audio driver must correctly handle Plug and Play, resource assignment and mapping, interrupts, DMA, audio streaming and position reporting, power transitions, device removal, recovery, INF packaging and signing.
+Microsoft documents PortCls as the normal architecture for PCI/DMA audio adapters. A WaveRT miniport supplies the hardware-specific rendering/capture functions while PortCls provides the common audio port implementation. WaveRT supports Windows Vista and later.
 
-A user-mode WASAPI program cannot replace the kernel driver or perform the full hardware initialization.
+The Oxygen controller exposes cyclic DMA engines with one base address per ring buffer, a buffer count and a period/interrupt count. The Linux driver writes the base address as a 32-bit value. Its normal stereo engines use 16-bit dword counters (maximum 256 KiB); its multichannel engine uses 24-bit counters (maximum 64 MiB). The minimum period reported by the Linux driver is 64 bytes.
 
-## Driver model
+This means the Windows implementation must allocate a physically contiguous cyclic buffer whose entire DMA range is below 4 GiB, then program the corresponding base/count registers. PortCls WaveRT exposes `AllocateContiguousPagesForMdl` for exactly the case where the device requires contiguous physical pages. We must verify on Windows 10 22H2 that the returned MDL's physical range can be constrained below 4 GiB and that the actual allocation size meets the Oxygen engine's limits.
 
-Investigate documented Windows audio models and their support on Windows 10 22H2 before committing to one. PortCls/WaveRT is a candidate for a conventional PCI audio miniport. Do not select ACX solely because it is newer; verify framework and OS support.
+WaveRT remains the leading candidate, not yet a final decision. Microsoft describes WaveRT-friendly devices as having scatter/gather DMA; the Oxygen engines instead expose a single contiguous base address. The contiguous-page allocation path may bridge that difference, but this needs a real WDK prototype. If the framework cannot meet the DMA constraints, compare the legacy WaveCyclic path before deciding. Do not select WaveRT merely because it is newer.
+
+## Required PortCls subdevices
+
+A complete adapter will likely expose at least:
+- WaveRT render miniport(s) for stereo/headphone and multichannel output;
+- WaveRT capture miniport for analog input;
+- topology miniport for volume, routing, jack and hardware controls.
+
+Exact pin/format/channel descriptors must follow the actual DGX wiring and tested hardware capabilities, not assumed generic Xonar features.
+
+## Streaming and latency
+
+The hardware exposes DMA status, pause/reset and period counters. The miniport must implement reliable position reporting, start/stop/pause transitions, interrupt handling, power transitions and buffer teardown. Register stream resources with PortCls where applicable; Windows 10 supports `PcAddStreamResource` / `PcRemoveStreamResource` for WaveRT miniports. This is relevant to low-latency scheduling but does not itself guarantee lower latency.
 
 ## Rust approach
 
-Rust is preferred for new code. Prove that required WDK/DDI entry points, callbacks, IRQL rules, memory ownership and ABI requirements can be met safely and maintainably. If a small C/C++ WDK bridge is required by the supported toolchain/framework, isolate it to ABI glue; keep DSP, policy, protocol and UI in Rust.
+Rust remains preferred for protocol, DMA validation, DSP, policy and control logic. Microsoft documents PortCls miniports as C++ COM implementations, so a Rust implementation must prove ABI/COM vtable compatibility, correct IRQL behavior, lifetime rules and WDK integration. A narrow C++ shim for DriverEntry/COM/PortCls glue may be required; keep it minimal and keep the substantive implementation in Rust. Do not assume a fully Rust-only kernel driver is straightforward or supported by the standard WDK toolchain.
 
-## Safety
+## Required lifecycle and safety
 
-- Do not uninstall the working ASUS driver before a tested recovery path exists.
-- Use a disposable test environment or separate test machine for early kernel work.
-- Do not disable Secure Boot or kernel signature enforcement as a normal installation procedure.
-- Test signing is development-only; distribution requires applicable Microsoft signing.
-- Provide recovery instructions before hardware tests.
+A kernel-mode PCI audio driver must correctly handle:
+- Plug and Play start, stop, surprise removal and resource rebalance;
+- BAR/resource mapping and safe register access;
+- DMA allocation, address-width constraints, cache coherency and buffer lifetime;
+- interrupts and deferred work at correct IRQL;
+- stream state, position reporting and underrun/overrun behavior;
+- D0/Dx power transitions and codec anti-pop sequencing;
+- INF packaging, catalog signing, test-signing and recovery.
+
+Do not uninstall the working ASUS driver before a tested recovery path exists. Use a disposable test environment or separate test machine for early kernel work. Do not disable Secure Boot or kernel signature enforcement as a normal installation procedure.
