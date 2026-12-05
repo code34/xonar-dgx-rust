@@ -358,8 +358,8 @@ mod tests {
 
     #[test]
     fn dma_counts_are_programmed_as_dwords_minus_one() {
-        let config =
-            DmaTransferConfig::new(DmaEngine::Stereo, 0x0010_0000, 4096, 1024).expect("valid DMA ring");
+        let config = DmaTransferConfig::new(DmaEngine::Stereo, 0x0010_0000, 4096, 1024)
+            .expect("valid DMA ring");
         assert_eq!(config.base_address, 0x0010_0000);
         assert_eq!(config.buffer_count_dwords_minus_one, 1023);
         assert_eq!(config.period_count_dwords_minus_one, 255);
