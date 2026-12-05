@@ -26,7 +26,7 @@
 - [ ] Prove WaveRT contiguous-buffer allocation and position reporting on this 32-bit-DMA controller; compare WaveCyclic if it cannot meet the hardware constraints.
 - [x] Document the PortCls StartDevice/IResourceList resource lifecycle.
 - [x] Add an unbuilt WDK port-I/O helper scaffold for CMI8788 BAR0.
-- [x] Add typed PortCls translated-interrupt enumeration helper and reusable IInterruptSync ISR helper; Rust no_std status decoding is linked into the WDK probe (not yet connected to a miniport).
+- [x] Add typed PortCls translated-interrupt enumeration helper and reusable IInterruptSync ISR plus serialized DPC helper; Rust no_std status decoding is linked into the WDK probe (not yet connected to a miniport).
 - [x] Add minimal PortCls DriverEntry/AddDevice/StartDevice resource-probe skeleton (WDK-compiled; no audio subdevices and no ISR connection yet).
 - [x] Model CMI8788 interrupt status decoding and acknowledgement plan in tested Rust code.
 - [x] Compile the adapter and interrupt helper with the WDK in x64 CI; verify the generated PE32+ native x64 image.\n- [ ] Complete Windows driver API validation with a working ApiValidator toolchain; the NuGet-packaged ApiValidator step currently fails in CI and is bypassed.
