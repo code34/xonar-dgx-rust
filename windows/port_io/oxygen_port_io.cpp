@@ -11,6 +11,10 @@ static BOOLEAN DgxPortRangeValid(
         return FALSE;
     }
 
+    if ((((ULONG)Offset) & (Width - 1)) != 0) {
+        return FALSE;
+    }
+
     return ((ULONG)Offset + Width) <= PortLength;
 }
 
