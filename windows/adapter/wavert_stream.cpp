@@ -1133,8 +1133,6 @@ NTSTATUS DgxAdapterPowerChangeState(
     Context->InterruptState.HardwareAccessible = FALSE;
     KeReleaseSpinLock(&Context->RegisterLock, powerIrql);
     if (!Context->ResourcesValidated || Context->InterruptSync == nullptr) {
-        Context->HardwareReady = FALSE;
-        Context->InterruptState.HardwareAccessible = FALSE;
         KeReleaseMutex(&Context->StreamStateMutex, FALSE);
         return STATUS_DEVICE_NOT_READY;
     }
@@ -1142,8 +1140,6 @@ NTSTATUS DgxAdapterPowerChangeState(
     const ULONG initializeResult =
         dgx_oxygen_initialize(DgxBuildRegisterIo(Context));
     if (initializeResult != 1) {
-        Context->HardwareReady = FALSE;
-        Context->InterruptState.HardwareAccessible = FALSE;
         KeReleaseMutex(&Context->StreamStateMutex, FALSE);
         return initializeResult == 2
             ? STATUS_DEVICE_NOT_CONNECTED
@@ -1159,8 +1155,6 @@ NTSTATUS DgxAdapterPowerChangeState(
                        static_cast<UCHAR>(kDmaCaptureAMask | kDmaMultichannelMask)) ||
         !DgxPortWrite16(Context->PortBase, Context->PortLength,
                         kInterruptMaskRegister, 0)) {
-        Context->HardwareReady = FALSE;
-        Context->InterruptState.HardwareAccessible = FALSE;
         KeReleaseMutex(&Context->StreamStateMutex, FALSE);
         return STATUS_DEVICE_CONFIGURATION_ERROR;
     }
@@ -1171,8 +1165,10 @@ NTSTATUS DgxAdapterPowerChangeState(
     NTSTATUS status = DgxUpdateInterruptState(
         Context->InterruptSync, &Context->InterruptState, 0, 0);
     if (!NT_SUCCESS(status)) {
+        KeAcquireSpinLock(&Context->RegisterLock, &powerIrql);
         Context->HardwareReady = FALSE;
         Context->InterruptState.HardwareAccessible = FALSE;
+        KeReleaseSpinLock(&Context->RegisterLock, powerIrql);
         KeReleaseMutex(&Context->StreamStateMutex, FALSE);
         return status;
     }
