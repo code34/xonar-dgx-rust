@@ -122,6 +122,49 @@ std::wstring name(IMMDevice* d) {
     PropVariantClear(&v);
     return result;
 }
+// Read-only format probes: do not Initialize or Start an audio stream.
+// An exclusive-mode refusal may also mean that the device is busy.
+void report_formats(IMMDevice* d, IAudioClient* c) {
+    const PROPERTYKEY physical = {{0x1da5d803,0xd492,0x4edd,
+        {0x8c,0x23,0xe0,0xc0,0xff,0xee,0x7f,0x0e}},3};
+    ComPtr<IPropertyStore> store;
+    if (SUCCEEDED(d->OpenPropertyStore(STGM_READ, &store))) {
+        PROPVARIANT value{};
+        const HRESULT hr = store->GetValue(physical, &value);
+        if (SUCCEEDED(hr) && value.vt == VT_UI4)
+            std::wprintf(L"   Speaker configuration mask: 0x%lx\n", value.ulVal);
+        else
+            std::wprintf(L"   Speaker configuration mask unavailable (0x%08lx, type %u)\n",
+                static_cast<unsigned long>(hr), static_cast<unsigned>(value.vt));
+        PropVariantClear(&value);
+    }
+    const GUID pcm = {1,0,0x0010,{0x80,0,0,0xaa,0,0x38,0x9b,0x71}};
+    for (UINT16 channels : {UINT16(2),UINT16(8)}) {
+        for (UINT16 bits : {UINT16(16),UINT16(32)}) {
+            WAVEFORMATEXTENSIBLE candidate{};
+            candidate.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+            candidate.Format.nChannels = channels;
+            candidate.Format.nSamplesPerSec = Rate;
+            candidate.Format.wBitsPerSample = bits;
+            candidate.Format.nBlockAlign = static_cast<WORD>(channels * (bits / 8));
+            candidate.Format.nAvgBytesPerSec = Rate * candidate.Format.nBlockAlign;
+            candidate.Format.cbSize = 22;
+            candidate.Samples.wValidBitsPerSample = bits == 32 ? 24 : 16;
+            candidate.dwChannelMask = channels == 8 ? 0x63f : 3;
+            candidate.SubFormat = pcm;
+            WAVEFORMATEX* alternative = nullptr;
+            const HRESULT shared = c->IsFormatSupported(AUDCLNT_SHAREMODE_SHARED,
+                &candidate.Format, &alternative);
+            CoTaskMemFree(alternative);
+            const HRESULT exclusive = c->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE,
+                &candidate.Format, nullptr);
+            std::wprintf(L"   PCM %u ch %u/%u bits: shared=0x%08lx exclusive=0x%08lx\n",
+                channels, candidate.Samples.wValidBitsPerSample, bits,
+                static_cast<unsigned long>(shared), static_cast<unsigned long>(exclusive));
+        }
+    }
+}
+
 void list(IMMDeviceCollection* devices, UINT count) {
     for (UINT i=0; i<count; ++i) {
         try {
@@ -131,6 +174,7 @@ void list(IMMDeviceCollection* devices, UINT count) {
             std::wprintf(L"%u: %ls | %u channels %lu Hz | mask 0x%lx | %ls\n", i,
                 name(d.Get()).c_str(), f->nChannels, f->nSamplesPerSec,
                 mask(*f), float48(*f) ? L"float48" : L"not supported");
+            report_formats(d.Get(), c.Get());
         } catch (const std::exception& e) { std::fprintf(stderr, "%u: %s\n", i, e.what()); }
     }
 }
