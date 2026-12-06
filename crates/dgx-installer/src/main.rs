@@ -10,6 +10,9 @@ const ROOT: &str = "XonarDgxRust\\Recovery";
 const COMPONENT_ID: &str = "SWC\\VEN_CODE34&CID_DGXAPO";
 // Release gate: hardware and rollback validation have not passed.
 const INSTALL_ENABLED: bool = false;
+// A lab executable is built against the thumbprint of its own ephemeral
+// signing certificate. A normal build cannot enter the lab install route.
+const LAB_CERT: Option<&str> = option_env!("DGX_LAB_CERT_THUMBPRINT");
 
 const WINRE_SCRIPT: &str = r#"@echo off
 setlocal EnableExtensions DisableDelayedExpansion
@@ -84,18 +87,30 @@ fn main() {
         None | Some("gui") => gui(),
         Some("preflight") if args.len() == 2 => preflight(Path::new(&args[1])),
         Some("status") => status(),
+        Some("lab-check") => lab_check(),
+        Some("install-lab") if args.len() == 3 && args[2] == "--isolated-test-system" => {
+            let root = Path::new(&args[1]);
+            lab_check().and_then(|()| {
+                install(
+                    &root.join("driver").join("xonar_dgx.inf"),
+                    Some(&root.join("component").join("dgx_apo.inf")),
+                    true,
+                )
+            })
+        }
         Some("backup") => backup().map(|path| println!("Backup: {}", path.display())),
-        Some("install") if args.len() == 2 => install(Path::new(&args[1]), None),
+        Some("install") if args.len() == 2 => install(Path::new(&args[1]), None, false),
         Some("install-integrated") if args.len() == 2 => {
             let root = Path::new(&args[1]);
             install(
                 &root.join("driver").join("xonar_dgx.inf"),
                 Some(&root.join("component").join("dgx_apo.inf")),
+                false,
             )
         }
         Some("restore") | Some("uninstall") => restore_latest(),
         _ => {
-            println!("XonarDgxInstaller [gui | status | preflight <folder> | backup | install <inf> | install-integrated <folder> | uninstall]");
+            println!("XonarDgxInstaller [gui | status | preflight <folder> | lab-check | backup | install <inf> | install-integrated <folder> | uninstall]");
             Ok(())
         }
     };
@@ -135,6 +150,72 @@ fn preflight(root: &Path) -> Result<(), String> {
     );
     println!("Release gate: installation disabled; no changes made.");
     status()
+}
+
+// SystemCodeIntegrityInformation (103) reports the running kernel's flags,
+// rather than just the next boot's BCD settings. No system setting is changed.
+fn lab_check() -> Result<(), String> {
+    if !cfg!(feature = "lab-install") || LAB_CERT.is_none() {
+        return Err("This executable is not a certificate-pinned laboratory build.".into());
+    }
+    admin()?;
+    let result = ps(r#"
+$ErrorActionPreference = 'Stop'
+$os = Get-CimInstance Win32_OperatingSystem
+if ($os.BuildNumber -ne '19045' -or -not [Environment]::Is64BitOperatingSystem) {
+    throw 'Only Windows 10 22H2 x64 is targeted'
+}
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class DgxCi {
+    [StructLayout(LayoutKind.Sequential)]
+    public struct Info { public UInt32 Length; public UInt32 Options; }
+    [DllImport("ntdll.dll")]
+    private static extern int NtQuerySystemInformation(int cls, ref Info info, uint size, out uint returned);
+    public static uint Read() {
+        Info info = new Info { Length = 8 };
+        uint returned;
+        int status = NtQuerySystemInformation(103, ref info, 8, out returned);
+        if (status != 0 || info.Length != 8) throw new InvalidOperationException("Code integrity query failed");
+        return info.Options;
+    }
+}
+'@
+$flags = [DgxCi]::Read()
+if (($flags -band 3) -ne 3) { throw 'Running kernel must have code integrity and test signing enabled' }
+'OK'
+"#)?;
+    if result.trim() != "OK" {
+        return Err("Lab environment validation failed.".into());
+    }
+    println!("Windows 10 22H2 x64 and active test-signing verified.");
+    println!("Independent test OS and recoverable system image must be confirmed by operator.");
+    status()
+}
+
+fn verify_lab_signature(inf: &Path) -> Result<(), String> {
+    let thumbprint = LAB_CERT.ok_or("Missing embedded lab certificate thumbprint.")?;
+    if thumbprint.len() != 40 || !thumbprint.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Invalid embedded lab certificate identity.".into());
+    }
+    let directory = inf.parent().ok_or("Invalid package directory")?;
+    let (catalog, image) = match inf.file_name().and_then(|name| name.to_str()) {
+        Some("xonar_dgx.inf") => ("xonar_dgx_apo_probe.cat", "xonar_dgx_probe.sys"),
+        Some("dgx_apo.inf") => ("dgx_apo.cat", "DgxApo.dll"),
+        _ => return Err("Unexpected lab INF.".into()),
+    };
+    for file in [catalog, image] {
+        let path = directory.join(file);
+        let escaped = path.display().to_string().replace("'", "''");
+        let command = format!(
+            "$s=Get-AuthenticodeSignature -LiteralPath '{escaped}'; if($s.Status -ne 'Valid' -or $s.SignerCertificate.Thumbprint -ne '{thumbprint}') {{ exit 9 }}; 'OK'"
+        );
+        if ps(&command)?.trim() != "OK" {
+            return Err(format!("Lab certificate mismatch: {file}"));
+        }
+    }
+    Ok(())
 }
 
 fn status() -> Result<(), String> {
@@ -259,8 +340,8 @@ fn record_stage(
     Ok(published)
 }
 
-fn install(inf: &Path, component: Option<&Path>) -> Result<(), String> {
-    if !INSTALL_ENABLED {
+fn install(inf: &Path, component: Option<&Path>, lab: bool) -> Result<(), String> {
+    if !INSTALL_ENABLED && !lab {
         return Err("Installation disabled until hardware and recovery validation pass.".into());
     }
     admin()?;
@@ -283,6 +364,11 @@ fn install(inf: &Path, component: Option<&Path>) -> Result<(), String> {
     let component = component
         .map(|path| verified_inf(path, "dgx_apo.inf", COMPONENT_ID))
         .transpose()?;
+    if lab {
+        verify_lab_signature(&inf)?;
+        let (component_path, _) = component.as_ref().ok_or("Lab package requires APO.")?;
+        verify_lab_signature(component_path)?;
+    }
     let recovery = backup()?;
     println!("Verified ASUS backup: {}", recovery.display());
     let inf_path = inf.to_str().ok_or("Bad INF path")?;
