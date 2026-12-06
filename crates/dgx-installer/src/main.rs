@@ -249,7 +249,9 @@ fn restore(directory: &Path) -> Result<(), String> {
     }
     let staged_inf = staged_inf.ok_or("Recovery manifest has no staged experimental INF.")?;
     if !current.0.eq_ignore_ascii_case(&staged_inf) {
-        return Err("Active code34 INF differs from the recorded package; refusing to remove it.".into());
+        return Err(
+            "Active code34 INF differs from the recorded package; refusing to remove it.".into(),
+        );
     }
 
     let stage_asus = Command::new("pnputil.exe")
