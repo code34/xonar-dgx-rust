@@ -67,8 +67,8 @@ jobs:
           Copy-Item "windows/package/xonar_dgx.inf" $package
           Copy-Item "artifacts/wdk/Release/xonar_dgx_probe.sys" $package
           $roots = @(
-            "$env:ProgramFiles(x86)\\Windows Kits\\10\\bin",
-            "$env:USERPROFILE\\.nuget\\packages\\microsoft.windows.wdk.x64"
+            "$env:ProgramFiles(x86)\Windows Kits\10\bin",
+            "$env:USERPROFILE\.nuget\packages\microsoft.windows.wdk.x64"
           )
           $inf2cat = Get-ChildItem -Path $roots -Filter Inf2Cat.exe -Recurse -ErrorAction SilentlyContinue |
             Sort-Object FullName -Descending | Select-Object -First 1
