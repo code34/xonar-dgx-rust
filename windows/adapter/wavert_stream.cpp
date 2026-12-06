@@ -35,6 +35,8 @@ constexpr UCHAR kDmaStatusRegister = 0x40;
 constexpr UCHAR kDmaPauseRegister = 0x41;
 constexpr UCHAR kPlayChannelsRegister = 0x43;
 constexpr UCHAR kInterruptMaskRegister = 0x44;
+constexpr UCHAR kGpioDataRegister = 0xA6;
+constexpr USHORT kGpioOutputEnable = 0x0100;
 constexpr UCHAR kPlayFormatRegister = 0x4B;
 constexpr UCHAR kI2sMultichannelFormatRegister = 0x60;
 constexpr UCHAR kPlayRoutingRegister = 0xC0;
@@ -1116,18 +1118,35 @@ NTSTATUS DgxAdapterPowerChangeState(
         // before the device enters a state in which register I/O is forbidden.
         BOOLEAN quiesced = TRUE;
         if (Context->InterruptState.HardwareAccessible) {
+            // Mirror the upstream DGX suspend sequence: disable the speaker
+            // amplifier GPIO before the controller leaves D0.
+            USHORT gpioData = 0;
+            const BOOLEAN gpioRead = DgxPortRead16(
+                Context->PortBase, Context->PortLength,
+                kGpioDataRegister, &gpioData);
+            const BOOLEAN outputDisabled = gpioRead && DgxPortWrite16(
+                Context->PortBase, Context->PortLength,
+                kGpioDataRegister,
+                static_cast<USHORT>(gpioData & ~kGpioOutputEnable));
+
+            // Attempt every independent quiesce operation even if one fails.
+            const BOOLEAN dmaStopped = DgxPortWrite8(
+                Context->PortBase, Context->PortLength,
+                kDmaStatusRegister, 0);
             UCHAR paused = 0;
-            quiesced =
-                DgxPortWrite8(Context->PortBase, Context->PortLength,
-                              kDmaStatusRegister, 0) &&
-                DgxPortRead8(Context->PortBase, Context->PortLength,
-                             kDmaPauseRegister, &paused) &&
-                DgxPortWrite8(Context->PortBase, Context->PortLength,
-                              kDmaPauseRegister,
-                              static_cast<UCHAR>(paused |
-                                  kDmaCaptureAMask | kDmaMultichannelMask)) &&
-                DgxPortWrite16(Context->PortBase, Context->PortLength,
-                               kInterruptMaskRegister, 0);
+            const BOOLEAN pauseRead = DgxPortRead8(
+                Context->PortBase, Context->PortLength,
+                kDmaPauseRegister, &paused);
+            const BOOLEAN enginesPaused = pauseRead && DgxPortWrite8(
+                Context->PortBase, Context->PortLength,
+                kDmaPauseRegister,
+                static_cast<UCHAR>(paused |
+                    kDmaCaptureAMask | kDmaMultichannelMask));
+            const BOOLEAN interruptsMasked = DgxPortWrite16(
+                Context->PortBase, Context->PortLength,
+                kInterruptMaskRegister, 0);
+            quiesced = outputDisabled && dmaStopped &&
+                enginesPaused && interruptsMasked;
         }
 
         KIRQL powerIrql;
@@ -1171,13 +1190,14 @@ NTSTATUS DgxAdapterPowerChangeState(
 
     // Initialization resets the pause register. Keep every DMA engine stopped
     // and paused while the cached stream configuration is being restored.
-    if (!DgxPortWrite8(Context->PortBase, Context->PortLength,
-                       kDmaStatusRegister, 0) ||
-        !DgxPortWrite8(Context->PortBase, Context->PortLength,
-                       kDmaPauseRegister,
-                       static_cast<UCHAR>(kDmaCaptureAMask | kDmaMultichannelMask)) ||
-        !DgxPortWrite16(Context->PortBase, Context->PortLength,
-                        kInterruptMaskRegister, 0)) {
+    const BOOLEAN dmaStopped = DgxPortWrite8(
+        Context->PortBase, Context->PortLength, kDmaStatusRegister, 0);
+    const BOOLEAN enginesPaused = DgxPortWrite8(
+        Context->PortBase, Context->PortLength, kDmaPauseRegister,
+        static_cast<UCHAR>(kDmaCaptureAMask | kDmaMultichannelMask));
+    const BOOLEAN interruptsMasked = DgxPortWrite16(
+        Context->PortBase, Context->PortLength, kInterruptMaskRegister, 0);
+    if (!dmaStopped || !enginesPaused || !interruptsMasked) {
         KeReleaseMutex(&Context->StreamStateMutex, FALSE);
         return STATUS_DEVICE_CONFIGURATION_ERROR;
     }
