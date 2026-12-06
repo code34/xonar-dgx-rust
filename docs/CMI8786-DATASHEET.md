@@ -73,8 +73,9 @@ This is board-specific evidence from the DG/DGX driver. GPIO and codec routing m
 2. Keep the PCI identity (`13F6:8788`) separate from the silicon model name (CMI8786).
 3. Keep the board endpoint contract narrower than the silicon architecture: stereo headphone, six-channel 5.1 speaker output, stereo capture.
 4. Use the DG/DGX Linux source only to fill gaps that the public datasheet does not cover; label register-level interpretations as provisional and independently test them.
-5. CS4245 register 01h is read-only. Register 0Dh is read-to-clear; initialization therefore skips reading 0Dh and skips writing 01h/0Dh, even though the Linux shadow helper iterates across the whole register range.
-6. The mock register tests establish deterministic register sequencing only. They do not prove physical DMA, interrupt behavior, audio quality or latency.
+5. CS4245 register 01h is read-only. Register 0Dh is read-to-clear; initialization therefore validates 01h, skips reading 0Dh, and skips writing 01h/0Dh, even though the Linux shadow helper iterates across the whole register range.
+6. CS4245 DS656F5 §4.1 requires configuration while global PDN is asserted, then clearing PDN last. The driver now enforces and tests that order rather than copying the Linux write order.
+7. The mock register tests establish deterministic register sequencing only. They do not prove physical DMA, interrupt behavior, audio quality or latency.
 
 ## Open verification items
 
