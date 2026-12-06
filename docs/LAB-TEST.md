@@ -109,3 +109,17 @@ Le test précédent a accepté les huit canaux, mais seuls les canaux 1 et 2 ét
     .\diagnostics\trace_apo.ps1 -EndpointIndex INDEX
 
 Remplacer INDEX par le numéro de l'unique sortie DGX de test. Le script collecte WASAPI, événements ETW du fournisseur DGX et Code Integrity dans un dossier distinct; il ne change ni registre, ni services, ni certificats, ni démarrage. Une absence d'événements ne prouve pas un rejet PETrust; corréler avec la trace de chargement des images. Distinguer une activation COM, une initialisation de découverte et un LockForProcess réussi. Aucun événement n'est écrit dans APOProcess : les compteurs de blocs traités et d'erreurs sont restitués lors d'UnlockForProcess. Une suggestion S_FALSE est possible si le format proposé par l'autre connexion conserve exactement la disposition de canaux. Aucun repli silencieux du 7.1 vers une entrée stéréo. Ne pas relâcher la protection audio pour obtenir un résultat.
+
+## Scripts de preparation et de restauration
+
+Sur le Windows de laboratoire isolé, vérifier le SHA256 de l'archive téléchargée contre celui publié par GitHub Actions avant d'exécuter un script. Relever l'empreinte du certificat dans le journal CI de signature du build correspondant (source indépendante du contenu extrait). Depuis PowerShell administrateur, remplacer EMPREINTE_CI par les 40 caractères hexadécimaux :
+
+    .\install_lab_cert.ps1 -ExpectedThumbprint EMPREINTE_CI -IsolatedTestSystem
+
+Ce script vérifie les identités de signature, importe le même certificat dans Root et TrustedPublisher, vérifie les signatures, exécute lab-check, backup et preflight. En cas d'échec, il retire les entrées de confiance qu'il vient d'ajouter. Il n'installe pas le pilote. Conserver la sauvegarde et suivre la procédure install-lab ci-dessus.
+
+Après les essais, depuis le package exact installé :
+
+    .\uninstall_lab.ps1 -ExpectedThumbprint EMPREINTE_CI
+
+Le script restaure ASUS via l'installateur existant, vérifie l'association PnP et refuse de retirer la confiance tant qu'un autre package de pilote utilise ce certificat. Il retire uniquement le certificat du build indiqué, même si importé manuellement auparavant. Le mode test reste inchangé par défaut ; ajouter -ExitTestMode pour le désactiver au prochain démarrage après restauration réussie. Aucun redémarrage forcé. Les entrées COM globales temporaires du diagnostic précédent doivent être retirées séparément avant restauration. Ces scripts sont réservés au laboratoire et ne remplacent pas une image système restaurable.
