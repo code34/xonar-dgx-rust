@@ -230,14 +230,15 @@ fn restore(directory: &Path) -> Result<(), String> {
     };
     let original_inf = value("original_inf").ok_or("Manifest missing original INF")?;
     let saved_inf = value("backup_inf").ok_or("Manifest missing backup INF")?;
+    let staged_inf = value("experimental_inf");
     let current = driver()?;
 
     if current.0.eq_ignore_ascii_case(&original_inf)
         && current.1.to_ascii_lowercase().contains("asus")
     {
-        if let Some(staged_inf) = value("experimental_inf") {
+        if let Some(staged_inf) = &staged_inf {
             let _ = Command::new("pnputil.exe")
-                .args(["/delete-driver", &staged_inf])
+                .args(["/delete-driver", staged_inf])
                 .output();
         }
         println!("ASUS driver already active.");
@@ -245,6 +246,10 @@ fn restore(directory: &Path) -> Result<(), String> {
     }
     if !current.1.to_ascii_lowercase().contains("code34") {
         return Err("Active provider is not code34; refusing to remove any driver.".into());
+    }
+    let staged_inf = staged_inf.ok_or("Recovery manifest has no staged experimental INF.")?;
+    if !current.0.eq_ignore_ascii_case(&staged_inf) {
+        return Err("Active code34 INF differs from the recorded package; refusing to remove it.".into());
     }
 
     let stage_asus = Command::new("pnputil.exe")
