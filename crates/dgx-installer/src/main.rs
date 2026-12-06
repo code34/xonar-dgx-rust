@@ -106,7 +106,10 @@ fn verified_inf(
         return Err("Unexpected INF filename.".into());
     }
     let data = fs::read_to_string(&inf).map_err(err)?;
-    if !data.to_ascii_uppercase().contains(&expected_id.to_ascii_uppercase()) {
+    if !data
+        .to_ascii_uppercase()
+        .contains(&expected_id.to_ascii_uppercase())
+    {
         return Err("INF does not match the expected hardware/component ID.".into());
     }
     let catalog_name = data
@@ -120,7 +123,9 @@ fn verified_inf(
         .ok_or("INF CatalogFile entry missing")?;
     let name = Path::new(&catalog_name);
     if name.components().count() != 1
-        || !name.extension().is_some_and(|v| v.eq_ignore_ascii_case("cat"))
+        || !name
+            .extension()
+            .is_some_and(|v| v.eq_ignore_ascii_case("cat"))
     {
         return Err("Invalid catalog filename.".into());
     }
@@ -134,7 +139,10 @@ fn verified_inf(
     );
     let signature = ps(&signature_command)?;
     if signature.trim() != "Valid" {
-        return Err(format!("Catalog signature is {}. Installation refused.", signature.trim()));
+        return Err(format!(
+            "Catalog signature is {}. Installation refused.",
+            signature.trim()
+        ));
     }
     Ok((inf, data))
 }
@@ -150,14 +158,18 @@ fn published_path(name: &str) -> Result<PathBuf, String> {
     if !valid_published_inf(name) {
         return Err("Invalid published INF identifier.".into());
     }
-    Ok(PathBuf::from(env::var("SystemRoot").map_err(err)?).join("INF").join(name))
+    Ok(PathBuf::from(env::var("SystemRoot").map_err(err)?)
+        .join("INF")
+        .join(name))
 }
 
 // Confirm the published INF is byte-identical to the preserved input before
 // recording it or removing it. Never trust a provider name or oemNN alone.
 fn verify_published_inf(name: &str, saved: &Path) -> Result<(), String> {
     if fs::read(published_path(name)?).map_err(err)? != fs::read(saved).map_err(err)? {
-        return Err(format!("Published package identity mismatch: {name}. No deletion performed."));
+        return Err(format!(
+            "Published package identity mismatch: {name}. No deletion performed."
+        ));
     }
     Ok(())
 }
@@ -195,14 +207,19 @@ fn install(inf: &Path, component: Option<&Path>) -> Result<(), String> {
     admin()?;
     let current = driver()?;
     if !current.1.to_ascii_lowercase().contains("asus") || current.2 != "True" {
-        return Err("A signed ASUS driver must be active before installation. No changes made.".into());
+        return Err(
+            "A signed ASUS driver must be active before installation. No changes made.".into(),
+        );
     }
     let (inf, data) = verified_inf(inf, "xonar_dgx.inf", ID)?;
     let uses_component = data.lines().any(|line| {
-        line.split_once('=').is_some_and(|(key, _)| key.trim().eq_ignore_ascii_case("AddComponent"))
+        line.split_once('=')
+            .is_some_and(|(key, _)| key.trim().eq_ignore_ascii_case("AddComponent"))
     });
     if uses_component != component.is_some() {
-        return Err("Integrated package requires install-integrated and both signed catalogs.".into());
+        return Err(
+            "Integrated package requires install-integrated and both signed catalogs.".into(),
+        );
     }
     let component = component
         .map(|path| verified_inf(path, "dgx_apo.inf", COMPONENT_ID))
@@ -214,7 +231,12 @@ fn install(inf: &Path, component: Option<&Path>) -> Result<(), String> {
     // Stage both packages and durably record exact identities before binding
     // the parent, which creates the software-component child.
     if let Some((component, _)) = component {
-        record_stage(&recovery, &component, "component_inf", "component-staged.inf")?;
+        record_stage(
+            &recovery,
+            &component,
+            "component_inf",
+            "component-staged.inf",
+        )?;
     }
     let staged_inf = record_stage(&recovery, &inf, "experimental_inf", "driver-staged.inf")?;
     let output = Command::new("pnputil.exe")
@@ -316,11 +338,17 @@ fn restore_latest() -> Result<(), String> {
         .collect();
     directories.retain(|path| {
         fs::read_to_string(path.join("manifest.txt")).is_ok_and(|manifest| {
-            manifest.lines().any(|line| line.starts_with("experimental_inf=") || line.starts_with("component_inf="))
+            manifest.lines().any(|line| {
+                line.starts_with("experimental_inf=") || line.starts_with("component_inf=")
+            })
         })
     });
     directories.sort();
-    restore(&directories.pop().ok_or("No recorded installation to restore")?)
+    restore(
+        &directories
+            .pop()
+            .ok_or("No recorded installation to restore")?,
+    )
 }
 
 fn restore(directory: &Path) -> Result<(), String> {
@@ -335,9 +363,16 @@ fn restore(directory: &Path) -> Result<(), String> {
     let staged_inf = value("experimental_inf");
     let component_inf = value("component_inf");
     if !valid_published_inf(&original_inf)
-        || staged_inf.as_ref().is_some_and(|n| !valid_published_inf(n) || n.eq_ignore_ascii_case(&original_inf))
-        || component_inf.as_ref().is_some_and(|n| !valid_published_inf(n) || n.eq_ignore_ascii_case(&original_inf)
-            || staged_inf.as_ref().is_some_and(|p| p.eq_ignore_ascii_case(n)))
+        || staged_inf
+            .as_ref()
+            .is_some_and(|n| !valid_published_inf(n) || n.eq_ignore_ascii_case(&original_inf))
+        || component_inf.as_ref().is_some_and(|n| {
+            !valid_published_inf(n)
+                || n.eq_ignore_ascii_case(&original_inf)
+                || staged_inf
+                    .as_ref()
+                    .is_some_and(|p| p.eq_ignore_ascii_case(n))
+        })
     {
         return Err("Invalid or conflicting recovery manifest package identifiers.".into());
     }
@@ -428,7 +463,9 @@ fn remove_recorded_package(name: &str, saved: &Path, uninstall: bool) -> Result<
     let output = command.output().map_err(err)?;
     show(&output);
     if !output.status.success() {
-        return Err(format!("Removal failed for recorded package {name}. Backup retained."));
+        return Err(format!(
+            "Removal failed for recorded package {name}. Backup retained."
+        ));
     }
     Ok(())
 }
