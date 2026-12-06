@@ -402,7 +402,9 @@ fn install(inf: &Path, component: Option<&Path>, lab: bool) -> Result<(), String
 
     if let Err(error) = wait_binding(&staged_inf, "xonar_dgx_probe") {
         return match restore(&recovery) {
-            Ok(()) => Err(format!("Experimental binding failed ({error}); ASUS restored.")),
+            Ok(()) => Err(format!(
+                "Experimental binding failed ({error}); ASUS restored."
+            )),
             Err(rollback) => Err(format!(
                 "Experimental binding failed ({error}); rollback failed ({rollback}). Backup: {}",
                 recovery.display()
@@ -757,9 +759,7 @@ fn pnp_binding() -> Result<(String, String, u32), String> {
 }
 
 fn binding_matches(binding: &(String, String, u32), inf: &str, service: &str) -> bool {
-    binding.0.eq_ignore_ascii_case(inf)
-        && binding.1.eq_ignore_ascii_case(service)
-        && binding.2 == 0
+    binding.0.eq_ignore_ascii_case(inf) && binding.1.eq_ignore_ascii_case(service) && binding.2 == 0
 }
 
 fn wait_binding(inf: &str, service: &str) -> Result<(), String> {
