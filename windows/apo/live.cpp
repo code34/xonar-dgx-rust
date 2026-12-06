@@ -12,6 +12,7 @@
 #include <memory>
 #include <stdexcept>
 #include <cwchar>
+#include <iterator>
 using Microsoft::WRL::ComPtr;
 
 namespace {
@@ -130,7 +131,7 @@ void list(IMMDeviceCollection* devices, UINT count) {
             std::wprintf(L"%u: %ls | %u channels %lu Hz | mask 0x%lx | %ls\n", i,
                 name(d.Get()).c_str(), f->nChannels, f->nSamplesPerSec,
                 mask(*f), float48(*f) ? L"float48" : L"not supported");
-        } catch (const std::exception& e) { std::printf("%u: %s\n", i, e.what()); }
+        } catch (const std::exception& e) { std::fprintf(stderr, "%u: %s\n", i, e.what()); }
     }
 }
 UINT number(const wchar_t* s, UINT maximum) {
@@ -210,7 +211,7 @@ int run(IMMDevice* source, IMMDevice* sink, UINT seconds) {
         // Drain capture before each render. Both endpoints retain their own clock.
         UINT32 n=0;
         require(capture->GetNextPacketSize(&n),"Next packet");
-        while (n) {
+        while (n && !InterlockedCompareExchange(&stopped,0,0)) {
             BYTE* bytes=nullptr; DWORD flags=0; UINT32 frames=0;
             require(capture->GetBuffer(&bytes,&frames,&flags,nullptr,nullptr),"Capture buffer");
             if (frames>csize) { capture->ReleaseBuffer(frames); throw std::runtime_error("Capture packet exceeds capacity"); }
@@ -255,9 +256,9 @@ int run(IMMDevice* source, IMMDevice* sink, UINT seconds) {
             require(render->ReleaseBuffer(available,0),"Render release");
         }
     }
-    std::printf("Live packets=%llu frames=%llu DSP max=%.1f us late=%llu discontinuities=%llu queue_underflow_frames=%llu queue_overflow_frames=%llu timeouts=%llu MMCSS=%s\n",
+    std::fprintf(stderr, "Live packets=%llu frames=%llu DSP max=%.1f us late=%llu discontinuities=%llu queue_underflow_frames=%llu queue_overflow_frames=%llu timeouts=%llu MMCSS=%s\n",
         packets,captured,worst,late,discontinuities,under,over,timeouts,mmcss.handle?"yes":"no");
-    std::puts("Diagnostic only: separate clocks can drift. Queue counts are not measured end-to-end latency.");
+    std::fputs("Diagnostic only: separate clocks can drift. Queue counts are not measured end-to-end latency.\n", stderr);
     return packets ? 0 : 3;
 }
 }
