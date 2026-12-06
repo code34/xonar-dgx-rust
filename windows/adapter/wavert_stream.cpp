@@ -607,6 +607,132 @@ STDMETHODIMP_(NTSTATUS) DgxWaveRtStream::UnregisterNotificationEvent(PKEVENT Not
     return STATUS_SUCCESS;
 }
 
+BOOLEAN DgxWaveRtStream::TryAddRef() noexcept
+{
+    LONG current = InterlockedCompareExchange(&m_References, 0, 0);
+    while (current > 0 && current < MAXLONG) {
+        const LONG observed = InterlockedCompareExchange(
+            &m_References, current + 1, current);
+        if (observed == current) {
+            return TRUE;
+        }
+        current = observed;
+    }
+    return FALSE;
+}
+
+// Called at PASSIVE_LEVEL with Context->StreamStateMutex held. The controller
+// has just been reinitialized; restore the codec clock, stream format and DMA
+// descriptors, but leave every engine stopped and paused for PortCls to resume.
+NTSTATUS DgxWaveRtStream::RestoreHardware()
+{
+    PAGED_CODE();
+    if (m_Context == nullptr || m_Context->PowerState != PowerDeviceD0 ||
+        !m_Context->InterruptState.HardwareAccessible || m_SampleRate == 0) {
+        return STATUS_DEVICE_NOT_READY;
+    }
+
+    const ULONG codecConfigured = m_Capture
+        ? DgxConfigureAdcRate(m_Context, m_SampleRate)
+        : DgxConfigureDacRate(m_Context, m_SampleRate);
+    if (codecConfigured == 0) {
+        return STATUS_IO_TIMEOUT;
+    }
+
+    const ULONG rateValue = RateRegisterValue(m_SampleRate);
+    if (rateValue == MAXULONG) {
+        return STATUS_NOT_SUPPORTED;
+    }
+    const UCHAR rate = static_cast<UCHAR>(rateValue);
+    const USHORT mclk = m_SampleRate <= 48000 ? 0x0010 : 0x0000;
+    const USHORT i2sFormat = static_cast<USHORT>(
+        rate | mclk | (m_BlockAlign / m_Channels == 4 ? 0x0080 : 0) |
+        kI2sLeftJustified | kI2sMaster);
+
+    BOOLEAN configured = FALSE;
+    if (m_Capture) {
+        configured =
+            DgxPortWrite8(m_Context->PortBase, m_Context->PortLength,
+                          kRecordFormatRegister,
+                          m_BlockAlign / m_Channels == 4 ? 0x01 : 0x00) &&
+            DgxPortWrite16(m_Context->PortBase, m_Context->PortLength,
+                           kI2sAFormatRegister, i2sFormat) &&
+            DgxPortWrite8(m_Context->PortBase, m_Context->PortLength,
+                          kRecordRoutingRegister, 0x00);
+    } else {
+        const UCHAR playChannels = m_Channels == 6 ? 0x02 : 0x00;
+        const USHORT routing = m_Channels == 6
+            ? kDgxMultichannelRouting
+            : kDgxHeadphoneRouting;
+        const UCHAR playFormat = m_BlockAlign / m_Channels == 4 ? 0x04 : 0x00;
+        configured =
+            DgxPortWrite8(m_Context->PortBase, m_Context->PortLength,
+                          kPlayChannelsRegister, playChannels) &&
+            DgxPortWrite8(m_Context->PortBase, m_Context->PortLength,
+                          kPlayFormatRegister, playFormat) &&
+            DgxPortWrite16(m_Context->PortBase, m_Context->PortLength,
+                           kI2sMultichannelFormatRegister, i2sFormat) &&
+            DgxPortWrite16(m_Context->PortBase, m_Context->PortLength,
+                           kPlayRoutingRegister, routing);
+    }
+    if (!configured) {
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    }
+
+    if (m_DmaBuffer.Mdl == nullptr) {
+        return STATUS_SUCCESS;
+    }
+
+    const UCHAR dmaMask = m_Capture ? kDmaCaptureAMask : kDmaMultichannelMask;
+    BOOLEAN programmed = FALSE;
+    if (m_Capture) {
+        if (m_DmaBuffer.BufferCountDwordsMinusOne > MAXUSHORT ||
+            m_DmaBuffer.PeriodCountDwordsMinusOne > MAXUSHORT) {
+            return STATUS_INVALID_BUFFER_SIZE;
+        }
+        programmed =
+            DgxPortWrite32(m_Context->PortBase, m_Context->PortLength,
+                           kDmaAAddressRegister, m_DmaBuffer.PhysicalAddress.LowPart) &&
+            DgxPortWrite16(m_Context->PortBase, m_Context->PortLength,
+                           kDmaACountRegister,
+                           static_cast<USHORT>(m_DmaBuffer.BufferCountDwordsMinusOne)) &&
+            DgxPortWrite16(m_Context->PortBase, m_Context->PortLength,
+                           kDmaATCountRegister,
+                           static_cast<USHORT>(m_DmaBuffer.PeriodCountDwordsMinusOne));
+    } else {
+        programmed =
+            DgxPortWrite32(m_Context->PortBase, m_Context->PortLength,
+                           kDmaMultichannelAddressRegister,
+                           m_DmaBuffer.PhysicalAddress.LowPart) &&
+            DgxPortWrite32(m_Context->PortBase, m_Context->PortLength,
+                           kDmaMultichannelCountRegister,
+                           m_DmaBuffer.BufferCountDwordsMinusOne) &&
+            DgxPortWrite32(m_Context->PortBase, m_Context->PortLength,
+                           kDmaMultichannelTCountRegister,
+                           m_DmaBuffer.PeriodCountDwordsMinusOne);
+    }
+    if (!programmed) {
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    }
+
+    UCHAR flush = 0;
+    if (!DgxPortRead8(m_Context->PortBase, m_Context->PortLength,
+                      kDmaFlushRegister, &flush) ||
+        !DgxPortWrite8(m_Context->PortBase, m_Context->PortLength,
+                       kDmaFlushRegister, static_cast<UCHAR>(flush | dmaMask))) {
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    }
+    UCHAR currentFlush = 0;
+    if (!DgxPortRead8(m_Context->PortBase, m_Context->PortLength,
+                      kDmaFlushRegister, &currentFlush) ||
+        !DgxPortWrite8(m_Context->PortBase, m_Context->PortLength,
+                       kDmaFlushRegister,
+                       static_cast<UCHAR>(currentFlush & ~dmaMask))) {
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    }
+    return STATUS_SUCCESS;
+}
+
 VOID DgxWaveRtStream::OnDmaInterrupt(ULONG ElapsedChannels)
 {
     const ULONG dmaMask = m_Capture ? kDmaCaptureAMask : kDmaMultichannelMask;
