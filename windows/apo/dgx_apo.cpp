@@ -5,9 +5,11 @@
 #include <ksmedia.h>
 #include <audioenginebaseapo.h>
 #include <audiomediatype.h>
+#include <evntprov.h>
 #include <new>
 #include <memory>
 #include <cstring>
+#include <cwchar>
 #include "dgx_apo_ffi.h"
 #include "dgx_profiles.h"
 
@@ -16,6 +18,25 @@ const GUID kClass = {0x87a9fa55, 0x136b, 0x4e77, {0x93,0x33,0x27,0xd3,0x97,0xaa,
 const GUID kFloat = {3,0,0x0010,{0x80,0,0,0xaa,0,0x38,0x9b,0x71}};
 volatile LONG g_objects = 0;
 volatile LONG g_locks = 0;
+
+// Diagnostic provider: {0D0E0A69-94D7-48EC-82E5-B99255E65E6D}.
+// Register/write/unregister only on non-real-time COM/control paths. Failure
+// to emit telemetry must never change the audio result or security policy.
+const GUID kDiagnosticProvider = {0x0d0e0a69,0x94d7,0x48ec,{0x82,0xe5,0xb9,0x92,0x55,0xe6,0x5e,0x6d}};
+HRESULT diagnostic(const wchar_t* stage, HRESULT hr, UINT32 a = 0, UINT32 b = 0) noexcept {
+    REGHANDLE provider = 0;
+    if (EventRegister(&kDiagnosticProvider, nullptr, nullptr, &provider) == ERROR_SUCCESS) {
+        if (EventProviderEnabled(provider, 4, 0)) {
+            wchar_t message[192]{};
+            if (swprintf_s(message, L"DGX APO %ls hr=0x%08lX a=%u b=%u", stage,
+                           static_cast<unsigned long>(hr), a, b) > 0) {
+                EventWriteString(provider, 4, 0, message);
+            }
+        }
+        EventUnregister(provider);
+    }
+    return hr;
+}
 
 bool format(IAudioMediaType* type, UNCOMPRESSEDAUDIOFORMAT& f, bool input) noexcept {
     if (!type || FAILED(type->GetUncompressedAudioFormat(&f)) ||
@@ -59,10 +80,12 @@ class DgxApo final : public IAudioProcessingObject,
         UNCOMPRESSEDAUDIOFORMAT a{}, b{};
         if (!format(requested, a, input) ||
             (opposite && !format(opposite, b, !input)))
-            return APOERR_FORMAT_NOT_SUPPORTED;
+            return diagnostic(input ? L"InputFormat" : L"OutputFormat", APOERR_FORMAT_NOT_SUPPORTED,
+                              a.dwSamplesPerFrame, b.dwSamplesPerFrame);
         requested->AddRef();
         *supported = requested;
-        return S_OK;
+        return diagnostic(input ? L"InputFormat" : L"OutputFormat", S_OK,
+                          a.dwSamplesPerFrame, b.dwSamplesPerFrame);
     }
 
 public:
@@ -92,11 +115,12 @@ public:
         return n;
     }
     HRESULT STDMETHODCALLTYPE Initialize(UINT32 size, BYTE* data) override {
-        if (initialized_) return E_UNEXPECTED;
-        if (size < sizeof(APOInitBaseStruct) || !data) return E_INVALIDARG;
+        if (initialized_) return diagnostic(L"Initialize duplicate", E_UNEXPECTED, size);
+        if (size < sizeof(APOInitBaseStruct) || !data) return diagnostic(L"Initialize size", E_INVALIDARG, size);
         APOInitBaseStruct header{};
         std::memcpy(&header, data, sizeof(header));
-        if (header.cbSize != size || header.clsid != kClass) return E_INVALIDARG;
+        if (header.cbSize != size || header.clsid != kClass)
+            return diagnostic(L"Initialize header", E_INVALIDARG, size, header.cbSize);
         // Windows 8.1+ supplies processing mode and discovery-only context.
         // Base initialization remains supported by the standalone test host.
         if (size == sizeof(APOInitSystemEffects2)) {
@@ -105,10 +129,10 @@ public:
             raw_mode_ = init.AudioProcessingMode == AUDIO_SIGNALPROCESSINGMODE_RAW;
             discovery_only_ = init.InitializeForDiscoveryOnly != FALSE;
         } else if (size != sizeof(APOInitBaseStruct) && size != sizeof(APOInitSystemEffects)) {
-            return E_INVALIDARG;
+            return diagnostic(L"Initialize unsupported structure", E_INVALIDARG, size);
         }
         initialized_ = true;
-        return S_OK;
+        return diagnostic(L"Initialize", S_OK, size, (discovery_only_ ? 1u : 0u) | (raw_mode_ ? 2u : 0u));
     }
     HRESULT STDMETHODCALLTYPE GetEffectsList(LPGUID* effects, UINT* count, HANDLE event) override {
         // The configured effects are immutable for this instance. There are
@@ -170,30 +194,32 @@ public:
     }
     HRESULT STDMETHODCALLTYPE LockForProcess(UINT32 ni, APO_CONNECTION_DESCRIPTOR** in,
         UINT32 no, APO_CONNECTION_DESCRIPTOR** out) override {
-        if (!initialized_ || locked_ || discovery_only_) return E_UNEXPECTED;
+        if (!initialized_ || locked_ || discovery_only_) return diagnostic(L"Lock state", E_UNEXPECTED);
         // SFX is not registered for RAW. Do not silently process a RAW graph.
-        if (raw_mode_) return APOERR_FORMAT_NOT_SUPPORTED;
-        if (ni != 1 || no != 1 || !in || !out || !in[0] || !out[0]) return E_INVALIDARG;
+        if (raw_mode_) return diagnostic(L"Lock RAW", APOERR_FORMAT_NOT_SUPPORTED);
+        if (ni != 1 || no != 1 || !in || !out || !in[0] || !out[0])
+            return diagnostic(L"Lock connections", E_INVALIDARG, ni, no);
         UNCOMPRESSEDAUDIOFORMAT a{}, b{};
         if (!format(in[0]->pFormat, a, true) || !format(out[0]->pFormat, b, false))
-            return APOERR_FORMAT_NOT_SUPPORTED;
+            return diagnostic(L"Lock format", APOERR_FORMAT_NOT_SUPPORTED, a.dwSamplesPerFrame, b.dwSamplesPerFrame);
         UINT32 cap = in[0]->u32MaxFrameCount;
-        if (!cap || cap > 16384 || out[0]->u32MaxFrameCount < cap) return E_INVALIDARG;
+        if (!cap || cap > 16384 || out[0]->u32MaxFrameCount < cap)
+            return diagnostic(L"Lock capacity", E_INVALIDARG, cap, out[0]->u32MaxFrameCount);
         const UINT32 ch = a.dwSamplesPerFrame;
         const UINT32 outputCh = b.dwSamplesPerFrame;
         std::unique_ptr<float[]> stereo;
         if (outputCh == 8) {
             stereo.reset(new (std::nothrow) float[cap * 2]{});
-            if (!stereo) return E_OUTOFMEMORY;
+            if (!stereo) return diagnostic(L"Lock stereo allocation", E_OUTOFMEMORY);
         }
         if (ch != 2) {
             std::unique_ptr<float[]> zero(new (std::nothrow) float[cap * ch]{});
-            if (!zero) return E_OUTOFMEMORY;
+            if (!zero) return diagnostic(L"Lock silence allocation", E_OUTOFMEMORY);
             const float gains[10]{};
             const auto* profile = ch == 6 ? kProfile51 : kProfile71;
             const size_t size = ch == 6 ? sizeof(kProfile51) : sizeof(kProfile71);
             context_ = dgx_apo_create(48000, ch, a.dwChannelMask, cap, profile, size, gains, 0.0f);
-            if (!context_) return E_FAIL;
+            if (!context_) return diagnostic(L"Lock DSP creation", E_FAIL, ch, outputCh);
             silence_ = std::move(zero);
         }
         stereo_ = std::move(stereo);
@@ -201,12 +227,12 @@ public:
         output_channels_ = outputCh;
         capacity_ = cap;
         locked_ = true;
-        return S_OK;
+        return diagnostic(L"LockForProcess", S_OK, ch, outputCh);
     }
     HRESULT STDMETHODCALLTYPE UnlockForProcess() override {
         if (!locked_) return E_UNEXPECTED;
         clear();
-        return S_OK;
+        return diagnostic(L"UnlockForProcess", S_OK);
     }
     UINT32 STDMETHODCALLTYPE CalcInputFrames(UINT32 n) override { return n; }
     UINT32 STDMETHODCALLTYPE CalcOutputFrames(UINT32 n) override { return n; }
@@ -282,7 +308,7 @@ public:
         if (!obj) return E_OUTOFMEMORY;
         HRESULT hr = obj->QueryInterface(iid, out);
         obj->Release();
-        return hr;
+        return diagnostic(L"CreateInstance", hr);
     }
     HRESULT STDMETHODCALLTYPE LockServer(BOOL lock) override {
         if (lock) InterlockedIncrement(&g_locks);
@@ -298,12 +324,12 @@ public:
 extern "C" HRESULT WINAPI DgxDllGetClassObject(REFCLSID clsid, REFIID iid, void** out) {
     if (!out) return E_POINTER;
     *out = nullptr;
-    if (clsid != kClass) return CLASS_E_CLASSNOTAVAILABLE;
+    if (clsid != kClass) return diagnostic(L"DllGetClassObject CLSID", CLASS_E_CLASSNOTAVAILABLE);
     auto factory = new (std::nothrow) Factory();
     if (!factory) return E_OUTOFMEMORY;
     HRESULT hr = factory->QueryInterface(iid, out);
     factory->Release();
-    return hr;
+    return diagnostic(L"DllGetClassObject", hr);
 }
 extern "C" HRESULT WINAPI DgxDllCanUnloadNow() {
     return InterlockedCompareExchange(&g_objects, 0, 0) == 0 &&
