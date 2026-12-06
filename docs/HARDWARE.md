@@ -106,6 +106,6 @@ Microsoft references:
 
 ## Validation status and remaining gates
 
-The WDK build and InfVerif package-isolation check passed together on commit `6d9c1a43`. ApiValidator was then re-enabled. Its first run failed inside the WDK post-build target, which selected the x86 ApiValidator executable while validating an x64 driver. The CI now invokes the x64 ApiValidator explicitly; that revised invocation still needs a successful run. This is a tooling/validation failure, not evidence that the driver has passed API-surface validation.
+The WDK compile and x64 ApiValidator passed on commit `c96e74f3819ec23230a98ac378ee175f259413d2`. InfVerif did not run: the CI step used an incorrect hard-coded tool path and failed before invoking the validator. The workflow now searches the installed Windows Kits tools and the WDK NuGet package for `InfVerif.exe`; that corrected discovery and the INF's actual /w validation still require a successful CI run. The earlier InfVerif pass on commit `6d9c1a43` predates the latest driver changes and is not sufficient validation of the current package.
 
 No physical-card test has been performed. The package is unsigned and has not been installed. Do not treat compilation or static validation as proof of stability or as a guarantee against bug checks.
