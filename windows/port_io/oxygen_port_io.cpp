@@ -40,7 +40,7 @@ NTSTATUS DgxFindBar0Port(
     /*
      * Do not assume that the first address descriptor is BAR0: translated
      * resource lists can contain resources for other BARs and other devices.
-     * The CMI8788 reference driver identifies BAR0 as a 0x100-byte I/O window.
+     * The upstream DGX/Oxygen driver identifies BAR0 as a 0x100-byte I/O window.
      * Accept exactly one qualifying I/O-port descriptor and reject ambiguity.
      * Memory descriptors are unrelated resources and are not candidates.
      */
