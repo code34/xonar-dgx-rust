@@ -50,7 +50,7 @@ jobs:
         run: |
           for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
           if errorlevel 1 exit /b 1
-          cl /nologo /std:c++17 /EHsc /O2 /MD /LD /Iartifacts\apo\generated windows\apo\dgx_apo.cpp /link /OUT:artifacts\apo\DgxApo.dll target\release\dgx_apo_ffi.lib ole32.lib advapi32.lib userenv.lib ws2_32.lib bcrypt.lib ntdll.lib kernel32.lib synchronization.lib
+          cl /nologo /std:c++17 /EHsc /O2 /MD /LD /Iartifacts\apo\generated windows\apo\dgx_apo.cpp /link /MANIFEST:NO /OUT:artifacts\apo\DgxApo.dll target\release\dgx_apo_ffi.lib ole32.lib advapi32.lib userenv.lib ws2_32.lib bcrypt.lib ntdll.lib kernel32.lib synchronization.lib
           if errorlevel 1 exit /b 1
           cl /nologo /std:c++17 /EHsc /O2 /MD windows\apo\smoke.cpp /link /OUT:artifacts\apo\DgxApoSmoke.exe ole32.lib
           if errorlevel 1 exit /b 1
@@ -71,4 +71,46 @@ jobs:
         with:
           name: dgx-apo-com-smoke-windows-x64
           path: apo-package/
+          if-no-files-found: error
+
+  integrated-package:
+    needs: apo
+    runs-on: windows-2025-vs2026
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: microsoft/setup-msbuild@v2
+      - uses: actions/download-artifact@v4
+        with:
+          name: dgx-apo-com-smoke-windows-x64
+          path: artifacts/apo-validated
+      - run: cargo build -p dgx-kernel-ffi --target x86_64-pc-windows-msvc --release
+      - run: msbuild windows/adapter/adapter.vcxproj -restore -p:Configuration=Release -p:Platform=x64 -p:SignMode=Off -p:ApiValidator_Enable=false -verbosity:minimal
+      - name: Validate component and parent driver INF and create unsigned catalogs
+        shell: pwsh
+        run: |
+          $base = "artifacts/integrated/driver"
+          $apo = "artifacts/integrated/component"
+          New-Item -ItemType Directory -Force $base,$apo | Out-Null
+          Copy-Item windows/apo/package/xonar_dgx.inf,artifacts/wdk/Release/xonar_dgx_probe.sys $base/
+          Copy-Item windows/apo/package/dgx_apo.inf,artifacts/apo-validated/DgxApo.dll $apo/
+          $wdk = Join-Path $env:USERPROFILE '.nuget\packages\microsoft.windows.wdk.x64'
+          $roots = @("${env:ProgramFiles(x86)}\Windows Kits\10", $wdk)
+          $verifier = Get-ChildItem -Path $roots -Filter InfVerif.exe -Recurse -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+          $cat = Get-ChildItem -Path $roots -Filter Inf2Cat.exe -Recurse -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $verifier -or -not $cat) { throw "WDK validation tools missing" }
+          foreach ($item in @(@{Folder=$base;Inf="xonar_dgx.inf";Cat="xonar_dgx_apo_probe.cat"},@{Folder=$apo;Inf="dgx_apo.inf";Cat="dgx_apo.cat"})) {
+            & $verifier.FullName /w /v (Join-Path $item.Folder $item.Inf)
+            if ($LASTEXITCODE -ne 0) { throw "INF validation failed: $($item.Inf)" }
+            & $cat.FullName "/driver:$($item.Folder)" /os:10_X64 /verbose
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $item.Folder $item.Cat))) { throw "Catalog generation failed: $($item.Inf)" }
+          }
+          Copy-Item artifacts/apo-validated/LICENSE-SADIE.txt,artifacts/apo-validated/NOTICE.txt artifacts/integrated/
+          'UNSIGNED EXPERIMENTAL PACKAGE. Do not install on daily-use Windows. Separate signed driver and APO catalogs, physical tests and rollback validation are required. The baseline ASUS driver and original probe INF are unchanged.' | Set-Content artifacts/integrated/README.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dgx-integrated-unsigned-do-not-install
+          path: artifacts/integrated/
           if-no-files-found: error
