@@ -379,6 +379,15 @@ impl Cs4245Shadow {
         controller: &mut OxygenController<I>,
     ) -> Result<(), SpiError> {
         for register in CS4245_REGISTERS {
+            // Chip ID (01h) is read-only. Interrupt Status (0Dh) is a
+            // hardware status register, not configuration state; writing the
+            // cached read value back could acknowledge or disturb an event.
+            if matches!(
+                register,
+                Cs4245Register::ChipId | Cs4245Register::InterruptStatus
+            ) {
+                continue;
+            }
             controller.write_cs4245_register(register, self.values[register as usize])?;
         }
         Ok(())
@@ -868,8 +877,18 @@ mod tests {
         assert_eq!(shadow.value(Cs4245Register::MclkFrequency), 0x5A);
         assert_eq!(shadow.value(Cs4245Register::DacControl2), 0xE0);
         let io = controller.into_inner();
-        assert_eq!(io.writes.len(), 160);
-        assert_eq!(io.delays_us.len(), 48);
+        // 16 registers are read (two SPI transactions each), but only the
+        // 14 writable configuration registers are written back.
+        assert_eq!(io.writes.len(), 152);
+        let write_transactions = &io.writes[96..];
+        let written_codec_registers: Vec<u8> = write_transactions
+            .chunks_exact(4)
+            .map(|transaction| transaction[1].1)
+            .collect();
+        assert_eq!(written_codec_registers.len(), 14);
+        assert!(!written_codec_registers.contains(&0x01)); // Chip ID
+        assert!(!written_codec_registers.contains(&0x0D)); // Interrupt Status
+        assert_eq!(io.delays_us.len(), 46);
     }
 
     #[test]
