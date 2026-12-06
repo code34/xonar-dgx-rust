@@ -498,7 +498,8 @@ const fn speed_bits(speed: CodecSpeed) -> u8 {
     }
 }
 
-/// Update DAC speed bits (0xC0) and MCLK1 selector (0x70).
+/// Update DAC speed bits (0xC0) and MCLK2 selector (0x07).
+/// DS656F5 maps the DAC input serial port to MCLK2 (register 05h bits 2:0).
 pub const fn configure_dac_clock(
     current_dac_control: u8,
     current_mclk: u8,
@@ -508,14 +509,15 @@ pub const fn configure_dac_clock(
         Some(speed) => speed,
         None => return None,
     };
-    let mclk1 = if rate_hz <= 100_000 { 0x00 } else { 0x20 };
+    let mclk2 = if rate_hz <= 100_000 { 0x00 } else { 0x02 };
     Some((
         (current_dac_control & !0xC0) | speed_bits(speed),
-        (current_mclk & !0x70) | mclk1,
+        (current_mclk & !0x07) | mclk2,
     ))
 }
 
-/// Update ADC speed bits (0xC0) and MCLK2 selector (0x07).
+/// Update ADC speed bits (0xC0) and MCLK1 selector (0x70).
+/// DS656F5 maps the ADC output serial port to MCLK1 (register 05h bits 6:4).
 pub const fn configure_adc_clock(
     current_adc_control: u8,
     current_mclk: u8,
@@ -525,10 +527,10 @@ pub const fn configure_adc_clock(
         Some(speed) => speed,
         None => return None,
     };
-    let mclk2 = if rate_hz <= 100_000 { 0x00 } else { 0x02 };
+    let mclk1 = if rate_hz <= 100_000 { 0x00 } else { 0x20 };
     Some((
         (current_adc_control & !0xC0) | speed_bits(speed),
-        (current_mclk & !0x07) | mclk2,
+        (current_mclk & !0x70) | mclk1,
     ))
 }
 
@@ -990,18 +992,18 @@ mod tests {
     }
 
     #[test]
-    fn dac_clock_matches_linux_mode_and_mclk_selection() {
-        assert_eq!(configure_dac_clock(0x13, 0xA5, 44_100), Some((0x13, 0x85)));
-        assert_eq!(configure_dac_clock(0x13, 0xA5, 96_000), Some((0x53, 0x85)));
-        assert_eq!(configure_dac_clock(0x13, 0xA5, 192_000), Some((0x93, 0xA5)));
+    fn dac_clock_uses_datasheet_mclk2_for_playback_port() {
+        assert_eq!(configure_dac_clock(0x13, 0xA5, 44_100), Some((0x13, 0xA0)));
+        assert_eq!(configure_dac_clock(0x13, 0xA5, 96_000), Some((0x53, 0xA0)));
+        assert_eq!(configure_dac_clock(0x13, 0xA5, 192_000), Some((0x93, 0xA2)));
         assert_eq!(configure_dac_clock(0x13, 0xA5, 0), None);
     }
 
     #[test]
-    fn adc_clock_matches_linux_mode_and_mclk_selection() {
-        assert_eq!(configure_adc_clock(0x11, 0xA5, 44_100), Some((0x11, 0xA0)));
-        assert_eq!(configure_adc_clock(0x11, 0xA5, 96_000), Some((0x51, 0xA0)));
-        assert_eq!(configure_adc_clock(0x11, 0xA5, 192_000), Some((0x91, 0xA2)));
+    fn adc_clock_uses_datasheet_mclk1_for_capture_port() {
+        assert_eq!(configure_adc_clock(0x11, 0xA5, 44_100), Some((0x11, 0x85)));
+        assert_eq!(configure_adc_clock(0x11, 0xA5, 96_000), Some((0x51, 0x85)));
+        assert_eq!(configure_adc_clock(0x11, 0xA5, 192_000), Some((0x91, 0xA5)));
         assert_eq!(configure_adc_clock(0x11, 0xA5, 0), None);
     }
 
