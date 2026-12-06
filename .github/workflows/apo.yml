@@ -144,6 +144,7 @@ jobs:
           path: artifacts/integrated/
           if-no-files-found: error
       - name: Sign isolated laboratory package and verify all catalog members
+        timeout-minutes: 5
         shell: pwsh
         run: |
           $roots = @("${env:ProgramFiles(x86)}\Windows Kits\10", (Join-Path $env:USERPROFILE '.nuget\packages\microsoft.windows.wdk.x64'))
