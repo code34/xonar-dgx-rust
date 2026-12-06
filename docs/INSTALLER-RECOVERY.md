@@ -16,11 +16,14 @@ Run from an elevated Command Prompt or right-click the executable and select **R
 ```powershell
 XonarDgxInstaller.exe status
 XonarDgxInstaller.exe backup
+XonarDgxInstaller.exe preflight C:\path\to\integrated
+# Future signed release only; current builds refuse these commands:
 XonarDgxInstaller.exe install C:\path\to\xonar_dgx.inf
+XonarDgxInstaller.exe install-integrated C:\path\to\integrated
 XonarDgxInstaller.exe uninstall
 ```
 
-`restore` is retained as an alias for `uninstall`. With no arguments, the executable prints its command usage; it does not open an interactive menu.
+`restore` is retained as an alias for `uninstall`. With no arguments (or `gui`), the executable opens the embedded Windows Forms interface. This is a graphical frontend to the same Rust CLI; it does not elevate privileges automatically.
 
 Before installation, it requires the exact DGX device, a currently active signed ASUS driver, a matching INF and a present catalog with a valid signature. It exports the ASUS package with `pnputil /export-driver` to:
 
@@ -45,3 +48,35 @@ The script fails closed if the experimental package identifier or backup is miss
 ## Release gate still outstanding
 
 The CI-built driver image is not yet a signed installable release. The INF catalog must be generated and signed through an accepted Windows kernel-driver signing route (for example Microsoft attestation/WHQL signing) before the utility will permit installation under normal Windows security policy. The driver also needs physical testing for PnP start/stop, playback, capture, interrupts, suspend/resume and removal. Until then, do not install it on the daily-use system.
+
+
+## Current release lock (2026-12-06)
+
+Installation is deliberately disabled in both CLI install entry points and
+the graphical interface. The integrated package is not approved for hardware
+testing. The GUI offers status, signature preflight, ASUS export and explicit
+rollback of a recorded installation; its visual behavior has not been tested
+on Windows 10 hardware.
+
+The dual-package design stores the exact published INF identities and copies
+the INF bytes before binding the parent. Recovery checks the identities
+before removing packages; WinRE stages ASUS first, then removes only matching
+recorded experimental packages. These safeguards are source-level and CI
+checks, not a proven physical rollback. Old manifests without the new saved
+INF copies will fail closed and need manual investigation.
+
+The current WDK's InfVerif /h validation with Windows build 19045 rules
+rejects the APO's SoftwareComponent registry entries with error 2661.
+Microsoft's deployment guidance requires SoftwareComponent for Windows 10
+and AudioProcessingObject for Windows 11; device-relative HKR APO registration
+is supported starting in Windows 10 1809.
+References:
+- https://learn.microsoft.com/windows-hardware/drivers/dashboard/deploying-audio-processing-objects
+- https://learn.microsoft.com/windows-hardware/drivers/audio/implementing-audio-processing-objects
+
+The historical WDK workflow is an independent compatibility diagnostic, not
+an override for the strict integrated-package gate. Run 47631204936 produced
+catalogs but its InfVerif invocation printed "Invalid build string"; that
+artifact must not be used. The modern gate now requires an explicit positive
+result and the expected OS build. No signatures or physical installations
+have been performed.
