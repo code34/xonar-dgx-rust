@@ -969,7 +969,7 @@ NTSTATUS DgxInstallWaveFilter(
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
-    status = port->Init(DeviceObject, Irp, miniport, adapterUnknown, ResourceList);
+    status = port->Init(DeviceObject, Irp, static_cast<IMiniportWaveRT*>(miniport), adapterUnknown, ResourceList);
     if (NT_SUCCESS(status)) {
         status = PcRegisterAdapterPowerManagement(adapterUnknown, DeviceObject);
         if (NT_SUCCESS(status)) {
