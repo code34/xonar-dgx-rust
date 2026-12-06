@@ -59,6 +59,29 @@ jobs:
           if ($optionalMagic -ne 0x20B) { throw ("Expected PE32+, got 0x{0:X4}" -f $optionalMagic) }
           if ($subsystem -ne 1) { throw ("Expected native subsystem, got {0}" -f $subsystem) }
           Write-Host ("Verified x64 native kernel image: {0} bytes" -f $bytes.Length)
+      - name: Assemble unsigned driver package and catalog
+        shell: pwsh
+        run: |
+          $package = "artifacts/package"
+          New-Item -ItemType Directory -Force -Path $package | Out-Null
+          Copy-Item "windows/package/xonar_dgx.inf" $package
+          Copy-Item "artifacts/wdk/Release/xonar_dgx_probe.sys" $package
+          $roots = @(
+            "$env:ProgramFiles(x86)\\Windows Kits\\10\\bin",
+            "$env:USERPROFILE\\.nuget\\packages\\microsoft.windows.wdk.x64"
+          )
+          $inf2cat = Get-ChildItem -Path $roots -Filter Inf2Cat.exe -Recurse -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $inf2cat) { throw "Inf2Cat.exe not found in installed Windows Kits or WDK NuGet package." }
+          & $inf2cat.FullName /driver:$package /os:10_X64 /verbose
+          if ($LASTEXITCODE -ne 0) { throw "Inf2Cat failed with exit code $LASTEXITCODE" }
+          if (-not (Test-Path "$package/xonar_dgx_probe.cat")) { throw "Catalog was not generated." }
+      - name: Publish unsigned install package for signing
+        uses: actions/upload-artifact@v4
+        with:
+          name: xonar-dgx-package-unsigned
+          path: artifacts/package/*
+          if-no-files-found: error
       - name: Publish probe driver artifact
         uses: actions/upload-artifact@v4
         with:
