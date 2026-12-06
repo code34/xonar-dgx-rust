@@ -16,12 +16,10 @@ if ($cert.Thumbprint -ne $thumb -or $cert.HasPrivateKey -or $cert.Subject -notma
 $files = @('XonarDgxInstaller.exe','driver\xonar_dgx_probe.sys','driver\xonar_dgx_apo_probe.cat','component\DgxApo.dll','component\dgx_apo.cat')
 foreach ($file in $files) {
     $sig = Get-AuthenticodeSignature -LiteralPath (Join-Path $root $file)
-    if (-not $sig.SignerCertificate -or $sig.SignerCertificate.Thumbprint -ne $thumb) { throw "Unexpected signer: $file" }
+    if ($sig.Status -eq 'HashMismatch' -or -not $sig.SignerCertificate -or $sig.SignerCertificate.Thumbprint -ne $thumb) { throw "Unexpected signer: $file" }
 }
-& $exe lab-check
-if ($LASTEXITCODE -ne 0) { throw 'Lab check failed; no certificate imported' }
-& $exe backup
-if ($LASTEXITCODE -ne 0) { throw 'ASUS backup failed; no certificate imported' }
+$os = Get-CimInstance Win32_OperatingSystem
+if ($os.BuildNumber -ne '19045' -or -not [Environment]::Is64BitOperatingSystem) { throw 'Only Windows 10 22H2 x64 is targeted' }
 $added = @()
 try {
     foreach ($store in @('Root','TrustedPublisher')) {
@@ -36,6 +34,10 @@ try {
         $sig = Get-AuthenticodeSignature -LiteralPath (Join-Path $root $file)
         if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Thumbprint -ne $thumb) { throw "Signature verification failed: $file ($($sig.Status))" }
     }
+    & $exe lab-check
+    if ($LASTEXITCODE -ne 0) { throw 'Lab check failed' }
+    & $exe backup
+    if ($LASTEXITCODE -ne 0) { throw 'ASUS backup failed' }
     & $exe preflight $root
     if ($LASTEXITCODE -ne 0) { throw 'Preflight failed' }
 } catch {
