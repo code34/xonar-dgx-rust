@@ -125,6 +125,7 @@ fn backup() -> Result<PathBuf, String> {
     let body = fs::read_to_string(&inf).map_err(err)?;
     if !body.to_ascii_uppercase().contains(&ID.to_ascii_uppercase()) { return Err("Exported INF does not match DGX.".into()); }
     fs::write(dir.join("manifest.txt"), format!("original_inf={}\nbackup_inf={}\n", d.0, inf.display())).map_err(err)?;
+    fs::write(dir.join("restore-from-winre.cmd"), WINRE_SCRIPT).map_err(err)?;
     Ok(dir)
 }
 
