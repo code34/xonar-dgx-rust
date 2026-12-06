@@ -2,8 +2,8 @@
 
 Ce package est signé pour le développement, avec un certificat éphémère,
 pas par Microsoft. Ne pas l'utiliser sur le Windows quotidien. Le pilote
-n'a jamais été chargé sur une DGX physique. Aucun mécanisme ne garantit
-l'absence de BSOD.
+a été chargé sur une DGX physique pour des essais partiels (voir
+PHYSICAL-TEST-PLAN.md). Aucun mécanisme ne garantit l'absence de BSOD.
 
 ## Préconditions
 - Installation Windows de test indépendante sur un disque dédié, avec accès
@@ -74,3 +74,29 @@ selon la procédure Microsoft, uniquement sur l'OS de test.
 Limites : le WHQL moderne rejette toujours la classe SoftwareComponent de
 l'APO (erreur 2661) ; le WDK historique Windows 10 valide les INF. Il ne
 s'agit ni d'une certification WHQL ni d'une garantie de compatibilité.
+
+## Signature Microsoft et retour au Windows quotidien
+
+Le mode test a été désactivé après restauration ASUS et les jeux de
+l'opérateur fonctionnent de nouveau. Ne pas réactiver le mode test pour
+un usage quotidien, ni tenter de contourner les anti-cheats.
+
+La documentation Microsoft (mise à jour le 14 avril 2026) indique que
+l'attestation pour Windows 10 Desktop peut traiter PETrust et les DLL,
+sans campagne HLK complète. Elle nécessite cependant un compte développeur
+matériel et un certificat EV pour signer le CAB. Une signature d'attestation
+ne constitue pas une certification WHQL ni une garantie de compatibilité
+avec un anti-cheat. Elle ne permet pas la publication grand public sur
+Windows Update. Les conditions exactes du portail restent à vérifier.
+
+- https://learn.microsoft.com/windows-hardware/drivers/dashboard/driver-signing-offerings
+- https://learn.microsoft.com/windows-hardware/drivers/dashboard/code-signing-attestation
+
+Le workflow Windows native APO construit désormais un candidat CAB non signé
+avec deux dossiers (pilote et composant APO), INF, binaires, catalogues et
+symboles PDB correspondants. Il vérifie l'extraction et les SHA-256 des
+membres. Ce candidat est uniquement destiné à préparer une éventuelle
+soumission, pas à l'installation. Le contrôle WHQL moderne reste obligatoire
+pour une version publiée. Aucun compte, certificat EV ni paiement n'est
+fourni par ce processus CI; aucune soumission externe n'est effectuée.
+La version 0.1.5 n'a pas encore fait l'objet d'un essai physique des modes KS.
