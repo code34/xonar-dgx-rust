@@ -1,6 +1,7 @@
 //! Safe, hardware-independent DSP primitives.
 #![forbid(unsafe_code)]
 
+pub mod binaural;
 pub mod eq;
 
 /// Apply linear gain. Clipping policy is intentionally left to the caller.
