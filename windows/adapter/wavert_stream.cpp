@@ -1071,7 +1071,7 @@ NTSTATUS DgxAdapterPowerChangeState(
     // touched. Reinitialize the controller/CS4245 before restoring stream
     // formats and DMA descriptors.
     Context->PowerState = PowerDeviceD0;
-    Context->InterruptState.HardwareAccessible = TRUE;
+    Context->InterruptState.HardwareAccessible = FALSE;
     if (!Context->ResourcesValidated || Context->InterruptSync == nullptr) {
         Context->HardwareReady = FALSE;
         Context->InterruptState.HardwareAccessible = FALSE;
@@ -1105,6 +1105,7 @@ NTSTATUS DgxAdapterPowerChangeState(
         return STATUS_DEVICE_CONFIGURATION_ERROR;
     }
 
+    Context->InterruptState.HardwareAccessible = TRUE;
     NTSTATUS status = DgxUpdateInterruptState(
         Context->InterruptSync, &Context->InterruptState, 0, 0);
     if (!NT_SUCCESS(status)) {
