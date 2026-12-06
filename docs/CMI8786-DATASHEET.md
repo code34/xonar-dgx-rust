@@ -1,0 +1,76 @@
+# CMI8786 technical datasheet notes
+
+## Sources and scope
+
+The Xonar DGX reports PCI ID `13F6:8788`, but the upstream Linux Oxygen driver identifies the DG/DGX board model's audio processor as **C-Media CMI8786**. A PCI device ID must not be treated as the silicon part number.
+
+Primary silicon source: C-Media, Oxygen HD CMI8786, datasheet revision 0.1:
+https://www.silicondevice.com/file.upload/images/Gid1496Pdf_CMI8786_Datasheet_v0_1.pdf
+
+Board-level source: ASUS, Xonar DGX User Manual:
+https://dlcdnets.asus.com/pub/ASUS/Audio_Card/Xonar_DGX/E11106_Xonar_DGX_UM_V5_web.pdf
+
+Register-level implementation reference: upstream Linux Oxygen driver:
+- https://github.com/torvalds/linux/blob/master/sound/pci/oxygen/oxygen.c
+- https://github.com/torvalds/linux/blob/master/sound/pci/oxygen/xonar_dg.c
+- https://github.com/torvalds/linux/blob/master/sound/pci/oxygen/xonar_dg_mixer.c
+- https://github.com/torvalds/linux/blob/master/sound/pci/oxygen/oxygen_regs.h
+- https://github.com/torvalds/linux/blob/master/sound/pci/oxygen/oxygen_io.c
+
+The CMI8786 datasheet is a silicon architecture, pin and electrical/timing document. It is not a complete host-register or DMA programming guide. Register-level behavior is therefore cross-checked against the Linux Oxygen driver.
+
+## CMI8786 silicon capabilities
+
+The CMI8786 datasheet describes:
+- PCI 2.2 bus mastering and burst transfers;
+- one multichannel playback DMA supporting up to 8 PCM channels, 24-bit, 96 kHz;
+- four synchronous I2S stereo output pairs with programmable routing;
+- a dedicated S/PDIF output DMA for 2 channels, up to 192 kHz;
+- two recording DMA paths, I2S capture A and S/PDIF capture B, with up to 4 input channels in total;
+- I2S transfer up to 24 bits and 96 kHz;
+- SPI / 2-wire codec control, GPIO/jack detect, EEPROM and MPU-401 UART;
+- a nominal 24.576 MHz oscillator.
+
+**The silicon's eight-channel playback capacity does not mean the Xonar DGX exposes 7.1 analog playback.**
+
+## Xonar DGX board endpoint limits
+
+ASUS describes the DGX as a 5.1-channel card. Its manual publishes analog playback and recording at 44.1, 48 and 96 kHz, 16/24-bit. The board uses:
+- CS4361, a six-channel DAC, for the multichannel speaker output;
+- CS4245, a stereo codec/DAC/ADC, for the headphone path and analog capture.
+
+The upstream Linux DG/DGX model sets `dac_channels_pcm = 6`. Its board-specific routing selects the headphone DAC path or the multichannel DAC path and mutes the unused DAC groups. The headphone stereo path is therefore a separate output mode, not channels 7 and 8 of a simultaneous 7.1 analog endpoint.
+
+For the Windows driver, advertise at most:
+- stereo headphone output;
+- six-channel (5.1) speaker output;
+- stereo analog capture.
+
+Do not advertise eight-channel/7.1 analog playback unless the board wiring, simultaneous DAC operation and physical outputs are independently demonstrated. The PCI device ID `13F6:8788` is not evidence of a CMI8788 chip or of 7.1 board support.
+
+## DGX signal topology
+
+The DGX-specific Linux driver identifies:
+- SPI codec-select 0 controls the CS4245;
+- I2S playback pair 1 feeds the CS4245 headphone path;
+- I2S pairs 2, 3 and 4 feed the CS4361 multichannel DAC (center/LFE, surround and front routing as configured by the board driver);
+- I2S ADC input 1 receives capture from the CS4245;
+- GPIO 4 is headphone detect; GPIO 5/6 enable the ADC analog circuit; GPIO 7 controls the rear green-jack relay; GPIO 8 enables speaker output.
+
+This is board-specific evidence from the DG/DGX driver. GPIO and codec routing must not be generalized to other Oxygen cards.
+
+## Consequences for this driver
+
+1. Use the CMI8786 datasheet for silicon architecture and timing; do not use the CMI8788 datasheet as a proxy.
+2. Keep the PCI identity (`13F6:8788`) separate from the silicon model name (CMI8786).
+3. Keep the board endpoint contract narrower than the silicon architecture: stereo headphone, six-channel 5.1 speaker output, stereo capture.
+4. Use the DG/DGX Linux source for board-specific codec routing, GPIO and host-register behavior.
+5. The mock register tests establish deterministic register sequencing only. They do not prove physical DMA, interrupt behavior, audio quality or latency.
+
+## Open verification items
+
+- Confirm the translated BAR and interrupt descriptors on Windows before hardware access.
+- Validate DMA bus addresses, cache/coherency requirements, interrupt behavior and ring pointer semantics on the physical DGX.
+- Validate CS4245/CS4361 clock configuration and output routing at each supported rate.
+- Verify all six speaker channels and the separate headphone mode physically; verify whether the headphone and 5.1 modes are mutually exclusive as in the Linux driver.
+
