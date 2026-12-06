@@ -58,9 +58,15 @@ jobs:
       - name: Validate INF with InfVerif
         shell: pwsh
         run: |
-          $infverifPath = Join-Path ${env:ProgramFiles(x86)} "Windows Kits\\10\\Tools\\x64\\InfVerif.exe"
-          if (-not (Test-Path $infverifPath)) { throw "InfVerif.exe not found at expected Windows Kits x64 tools path: $infverifPath" }
-          & $infverifPath /w /v "windows/package/xonar_dgx.inf"
+          $roots = @(
+            "${env:ProgramFiles(x86)}\\Windows Kits\\10\\Tools",
+            "$env:USERPROFILE\\.nuget\\packages\\microsoft.windows.wdk.x64"
+          )
+          $infverif = Get-ChildItem -Path $roots -Filter InfVerif.exe -Recurse -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $infverif) { throw "InfVerif.exe not found under installed Windows Kits tools or WDK NuGet package." }
+          Write-Host "Using InfVerif: $($infverif.FullName)"
+          & $infverif.FullName /w /v "windows/package/xonar_dgx.inf"
           if ($LASTEXITCODE -ne 0) { throw "InfVerif failed with exit code $LASTEXITCODE" }
       - name: Verify x64 kernel image
         shell: pwsh
