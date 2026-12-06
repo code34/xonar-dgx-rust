@@ -702,16 +702,25 @@ fn restore(directory: &Path) -> Result<(), String> {
         .output()
         .map_err(err)?;
     show(&add);
-    if !add.status.success() {
+    // PnP may already have rebound the original package automatically when
+    // the experimental package was removed. An add-driver exit code alone
+    // cannot establish whether the original driver is active.
+    let add_exit = add.status.code();
+    println!("PnPUtil ASUS installation exit code: {add_exit:?}");
+    let _ = Command::new("pnputil.exe").args(["/scan-devices"]).output();
+    if let Err(error) = wait_binding(&original_inf, "cmudaxp")
+        .and_then(|()| verify_active_original(&original_inf, &saved_inf_path))
+    {
         return Err(format!(
-            "ASUS backup remains at {}. Windows did not restore it.",
+            "ASUS binding not verified ({error}); PnPUtil exit {add_exit:?}. Backup: {}",
             directory.display()
         ));
     }
-
-    let _ = Command::new("pnputil.exe").args(["/scan-devices"]).output();
-    wait_binding(&original_inf, "cmudaxp")?;
-    verify_active_original(&original_inf, &saved_inf_path)?;
+    if add_exit == Some(3010) || add_exit == Some(1641) {
+        println!(
+            "Warning: PnPUtil reported a reboot requirement. Verify audio after a controlled reboot."
+        );
+    }
     if let Some(name) = &component_inf {
         remove_recorded_package(name, &directory.join("component-staged.inf"), true)?;
     }
