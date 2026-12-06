@@ -370,7 +370,10 @@ fn install(inf: &Path, component: Option<&Path>, lab: bool) -> Result<(), String
     let recovery = backup()?;
     let original = find_inf(&recovery.join("asus")).ok_or("Missing original INF")?;
     verify_active_original(&current.0, &original)?;
-    println!("Verified original DGX catalog and INF: {}", recovery.display());
+    println!(
+        "Verified original DGX catalog and INF: {}",
+        recovery.display()
+    );
     let inf_path = inf.to_str().ok_or("Bad INF path")?;
 
     // Stage both packages and durably record exact identities before binding
@@ -496,12 +499,12 @@ fn original_catalog_declared(body: &str) -> bool {
             return false;
         };
         let key = key.trim();
-        (key.eq_ignore_ascii_case("CatalogFile")
-            || key.eq_ignore_ascii_case("CatalogFile.NTamd64"))
-            && value
-                .split(';')
-                .next()
-                .is_some_and(|v| v.trim().trim_matches('"').eq_ignore_ascii_case("cmudaxp64.cat"))
+        (key.eq_ignore_ascii_case("CatalogFile") || key.eq_ignore_ascii_case("CatalogFile.NTamd64"))
+            && value.split(';').next().is_some_and(|v| {
+                v.trim()
+                    .trim_matches('"')
+                    .eq_ignore_ascii_case("cmudaxp64.cat")
+            })
     })
 }
 
@@ -833,8 +836,12 @@ mod tests {
 
     #[test]
     fn legacy_x64_catalog_is_identified() {
-        assert!(original_catalog_declared("CatalogFile.NTamd64 = cmudaxp64.cat"));
-        assert!(original_catalog_declared("CatalogFile = \"cmudaxp64.cat\" ; comment"));
+        assert!(original_catalog_declared(
+            "CatalogFile.NTamd64 = cmudaxp64.cat"
+        ));
+        assert!(original_catalog_declared(
+            "CatalogFile = \"cmudaxp64.cat\" ; comment"
+        ));
         assert!(!original_catalog_declared("CatalogFile = cmudaxp.cat"));
         assert!(!original_catalog_declared("CatalogFile = ../cmudaxp64.cat"));
         assert!(!original_catalog_declared("; CatalogFile=cmudaxp64.cat"));
