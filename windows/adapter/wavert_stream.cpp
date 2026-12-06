@@ -204,7 +204,8 @@ BOOLEAN DgxWaveRtStream::ValidateFormat(
     if ((m_Capture && channels != 2) ||
         (!m_Capture && channels != 2 && channels != 6) ||
         (channels == 6 && waveFormat->wFormatTag != WAVE_FORMAT_EXTENSIBLE) ||
-        waveFormat->nAvgBytesPerSec != waveFormat->nSamplesPerSec * waveFormat->nBlockAlign ||
+        static_cast<ULONGLONG>(waveFormat->nAvgBytesPerSec) !=
+            static_cast<ULONGLONG>(waveFormat->nSamplesPerSec) * waveFormat->nBlockAlign ||
         (waveFormat->wFormatTag != WAVE_FORMAT_PCM &&
          waveFormat->wFormatTag != WAVE_FORMAT_EXTENSIBLE)) {
         return FALSE;
@@ -221,7 +222,8 @@ BOOLEAN DgxWaveRtStream::ValidateFormat(
         constexpr ULONG extensibleSize =
             sizeof(KSDATAFORMAT_WAVEFORMATEX) +
             sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
-        if (DataFormat->FormatSize < extensibleSize) {
+        if (DataFormat->FormatSize < extensibleSize ||
+            waveFormat->cbSize < sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX)) {
             return FALSE;
         }
         auto* extensible = reinterpret_cast<PWAVEFORMATEXTENSIBLE>(waveFormat);
@@ -600,7 +602,8 @@ VOID DgxWaveRtStream::OnDmaInterrupt(ULONG ElapsedChannels)
 
 NTSTATUS DgxWaveRtStream::StopDma()
 {
-    if (m_Context == nullptr || m_Context->PortBase == nullptr) {
+    if (m_Context == nullptr || m_Context->PortBase == nullptr ||
+        m_Context->InterruptSync == nullptr) {
         return STATUS_DEVICE_NOT_READY;
     }
 
