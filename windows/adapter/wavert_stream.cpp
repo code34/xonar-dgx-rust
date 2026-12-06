@@ -227,7 +227,7 @@ BOOLEAN DgxWaveRtStream::ValidateFormat(
         } else if (waveFormat->wBitsPerSample == 32 &&
                    waveFormat->nBlockAlign == channels * sizeof(ULONG) &&
                    extensible->Samples.wValidBitsPerSample == 24) {
-            // The CMI8788 transports 24 significant bits in 32-bit slots.
+            // The CMI8786 transports 24 significant bits in 32-bit slots.
             playFormat = 0x01;
             i2sBits = 0x0080;
         } else {
