@@ -286,6 +286,11 @@ STDMETHODIMP_(NTSTATUS) DgxWaveRtStream::SetFormat(PKSDATAFORMAT DataFormat)
 
     (void)KeWaitForSingleObject(
         &m_Context->StreamStateMutex, Executive, KernelMode, FALSE, nullptr);
+    if (m_Context->PowerState != PowerDeviceD0 || !m_Context->HardwareReady ||
+        !m_Context->InterruptState.HardwareAccessible) {
+        KeReleaseMutex(&m_Context->StreamStateMutex, FALSE);
+        return STATUS_DEVICE_NOT_READY;
+    }
     if (m_State != KSSTATE_STOP || m_DmaBuffer.Mdl != nullptr) {
         KeReleaseMutex(&m_Context->StreamStateMutex, FALSE);
         return STATUS_DEVICE_BUSY;
@@ -432,6 +437,12 @@ NTSTATUS DgxWaveRtStream::AllocateDmaBuffer(
     // transaction with stream start/stop and the other engine's allocation.
     (void)KeWaitForSingleObject(
         &m_Context->StreamStateMutex, Executive, KernelMode, FALSE, nullptr);
+    if (m_Context->PowerState != PowerDeviceD0 || !m_Context->HardwareReady ||
+        !m_Context->InterruptState.HardwareAccessible) {
+        KeReleaseMutex(&m_Context->StreamStateMutex, FALSE);
+        DgxFreeContiguousDmaBuffer(m_PortStream, &m_DmaBuffer);
+        return STATUS_DEVICE_NOT_READY;
+    }
 
     BOOLEAN programmed = FALSE;
     if (m_Capture) {
@@ -758,6 +769,12 @@ NTSTATUS DgxWaveRtStream::StopDma()
 
     (void)KeWaitForSingleObject(
         &m_Context->StreamStateMutex, Executive, KernelMode, FALSE, nullptr);
+    if (m_Context->PowerState != PowerDeviceD0 || !m_Context->HardwareReady ||
+        !m_Context->InterruptState.HardwareAccessible ||
+        m_Context->InterruptSync == nullptr) {
+        KeReleaseMutex(&m_Context->StreamStateMutex, FALSE);
+        return STATUS_DEVICE_NOT_READY;
+    }
 
     const UCHAR dmaMask = m_Capture ? kDmaCaptureAMask : kDmaMultichannelMask;
     const ULONG nextRunning = m_Context->RunningChannels & ~dmaMask;
@@ -843,6 +860,11 @@ STDMETHODIMP_(NTSTATUS) DgxWaveRtStream::SetState(KSSTATE State)
 
         (void)KeWaitForSingleObject(
             &m_Context->StreamStateMutex, Executive, KernelMode, FALSE, nullptr);
+        if (m_Context->PowerState != PowerDeviceD0 || !m_Context->HardwareReady ||
+            !m_Context->InterruptState.HardwareAccessible) {
+            KeReleaseMutex(&m_Context->StreamStateMutex, FALSE);
+            return STATUS_DEVICE_NOT_READY;
+        }
 
         const ULONG nextRunning = m_Context->RunningChannels | dmaMask;
         const USHORT nextInterruptMask = static_cast<USHORT>(
@@ -888,6 +910,11 @@ STDMETHODIMP_(NTSTATUS) DgxWaveRtStream::SetState(KSSTATE State)
     if (State == KSSTATE_PAUSE && m_State == KSSTATE_RUN) {
         (void)KeWaitForSingleObject(
             &m_Context->StreamStateMutex, Executive, KernelMode, FALSE, nullptr);
+        if (m_Context->PowerState != PowerDeviceD0 || !m_Context->HardwareReady ||
+            !m_Context->InterruptState.HardwareAccessible) {
+            KeReleaseMutex(&m_Context->StreamStateMutex, FALSE);
+            return STATUS_DEVICE_NOT_READY;
+        }
 
         UCHAR paused = 0;
         if (!DgxPortRead8(m_Context->PortBase, m_Context->PortLength,
