@@ -30,7 +30,7 @@ The capture path is initially fixed to the CS4245's default microphone input. Th
 
 ### DMA and position
 
-- Playback uses the CMI8788 multichannel DMA engine, channel bit 0x10, with 24-bit dword counters and a 64 MiB theoretical engine limit.
+- Playback uses the CMI8786/Oxygen multichannel DMA engine, channel bit 0x10, with 24-bit dword counters and a 64 MiB theoretical engine limit.
 - Capture uses recording DMA A, channel bit 0x01, with 16-bit dword counters and a 256 KiB engine limit.
 - Both allocate contiguous, nonpaged physical pages below 4 GiB through `IPortWaveRTStream::AllocateContiguousPagesForMdl`.
 - Buffer alignment accounts for page size, frame size and notification-period count.
