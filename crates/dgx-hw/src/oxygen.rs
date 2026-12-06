@@ -127,6 +127,7 @@ pub trait RegisterIo {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpiError {
     Timeout,
+    UnexpectedDeviceId,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -360,7 +361,14 @@ impl Cs4245Shadow {
         controller: &mut OxygenController<I>,
     ) -> Result<Self, SpiError> {
         let mut values = [0; 17];
-        for register in CS4245_REGISTERS {
+        // DS656F5: Chip ID register 01h has PART[3:0] = 0xC and is
+        // read-only. Validate the part before touching any other codec state.
+        let chip_id = controller.read_cs4245_register(Cs4245Register::ChipId)?;
+        if chip_id & 0xF0 != 0xC0 {
+            return Err(SpiError::UnexpectedDeviceId);
+        }
+        values[Cs4245Register::ChipId as usize] = chip_id;
+        for register in CS4245_REGISTERS.iter().copied().skip(1) {
             values[register as usize] = controller.read_cs4245_register(register)?;
         }
         Ok(Self { values })
@@ -869,15 +877,31 @@ mod tests {
     }
 
     #[test]
-    fn dgx_codec_initialization_reads_then_overrides_then_writes_shadow() {
+    fn cs4245_shadow_rejects_wrong_part_id_before_reading_configuration() {
         let mut controller = OxygenController::new(MockIo {
             spi_data1: 0x5A,
+            ..MockIo::default()
+        });
+        assert_eq!(
+            Cs4245Shadow::read_from(&mut controller),
+            Err(SpiError::UnexpectedDeviceId)
+        );
+        let io = controller.into_inner();
+        // Only the two SPI read transactions for register 01h occurred.
+        assert_eq!(io.writes.len(), 6);
+        assert_eq!(io.delays_us.len(), 2);
+    }
+
+    #[test]
+    fn dgx_codec_initialization_reads_then_overrides_then_writes_shadow() {
+        let mut controller = OxygenController::new(MockIo {
+            spi_data1: 0xC1,
             ..MockIo::default()
         });
         let shadow = controller
             .initialize_dgx_cs4245()
             .expect("codec initialization sequence");
-        assert_eq!(shadow.value(Cs4245Register::ChipId), 0x5A);
+        assert_eq!(shadow.value(Cs4245Register::ChipId), 0xC1);
         assert_eq!(shadow.value(Cs4245Register::PowerControl), 0x00);
         assert_eq!(shadow.value(Cs4245Register::SignalSelect), 0x21);
         assert_eq!(shadow.value(Cs4245Register::MclkFrequency), 0x5A);
@@ -903,7 +927,7 @@ mod tests {
     #[test]
     fn dgx_startup_sets_gpio_then_waits_before_enabling_output() {
         let mut controller = OxygenController::new(MockIo {
-            spi_data1: 0x5A,
+            spi_data1: 0xC1,
             ..MockIo::default()
         });
         assert!(controller.initialize_dgx().is_ok());
