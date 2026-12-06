@@ -41,6 +41,12 @@ ASUS describes the DGX as a 5.1-channel card. Its manual publishes analog playba
 
 The upstream Linux DG/DGX model sets `dac_channels_pcm = 6`. Its board-specific routing selects the headphone DAC path or the multichannel DAC path and mutes the unused DAC groups. The headphone stereo path is therefore a separate output mode, not channels 7 and 8 of a simultaneous 7.1 analog endpoint.
 
+## CS4245 clock-register discrepancy
+
+Cirrus DS656F5 Figure 12 (page 29) assigns MCLK2 to digital playback/serial port 2 (DAC input) and MCLK1 to digital capture/serial port 1 (ADC output). Register 05h independently configures MCLK1 in bits 6:4 and MCLK2 in bits 2:0. The DGX Linux helper does the opposite in its rate callbacks: its DAC callback updates MCLK1, while its ADC callback updates MCLK2.
+
+The Windows/Rust implementation now follows the component datasheet rather than copying that Linux mapping: DAC rate changes MCLK2 (mask 07h); ADC rate changes MCLK1 (mask 70h). This discrepancy needs a physical 44.1/48/96 kHz capture/playback test on the DGX before the clock path can be considered confirmed.
+
 ## Oxygen playback routing evidence
 
 The CMI8786 datasheet confirms four synchronous I2S output pairs and programmable routing, but does not publish the host register bit layout for `PLAY_ROUTING`. The current register fields are therefore reconstructed from the Linux Oxygen `oxygen_regs.h` definitions and the DG/DGX `adjust_dg_dac_routing` callback.
