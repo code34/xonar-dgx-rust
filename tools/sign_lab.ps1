@@ -71,10 +71,16 @@ Certificate valid until: $($cert.NotAfter.ToString('yyyy-MM-dd HH:mm:ss zzz'))
 No private key is exported. Do not install on daily-use Windows.
 An independent Windows 10 22H2 x64 test installation with physical DGX,
 recoverable disk image and functioning recovery media is required.
-No automated trust, BCD, Secure Boot or BitLocker changes.
+No automatic trust or boot policy changes on extraction. Optional operator-invoked scripts are documented in LAB-TEST.md.
 Normal install commands stay disabled. Read LAB-TEST.md first.
 "@ | Set-Content -Encoding utf8 (Join-Path $root 'README.txt')
     Copy-Item docs/LAB-TEST.md $root
+    Copy-Item tools/install_lab_cert.ps1,tools/uninstall_lab.ps1 $root
+    foreach ($script in @('install_lab_cert.ps1','uninstall_lab.ps1')) {
+        $tokens = $null; $errors = $null
+        [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $root $script), [ref]$tokens, [ref]$errors) | Out-Null
+        if ($errors.Count -ne 0) { throw "PowerShell parse errors in $script" }
+    }
     Get-ChildItem $root -Recurse -File | Sort-Object FullName | ForEach-Object {
         "$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash)  $($_.FullName.Substring($root.Length+1))"
     } | Set-Content -Encoding ascii (Join-Path $root 'SHA256SUMS.txt')
