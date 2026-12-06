@@ -70,6 +70,12 @@ impl StereoEq {
         }
         Some(Self { filters })
     }
+    pub fn reset(&mut self) {
+        for filter in &mut self.filters {
+            filter.z = [[0.0; 2]; 2];
+        }
+    }
+
     /// In-place stereo frames. No allocation, locks, or lookahead.
     /// Caller is responsible for headroom and parameter transitions.
     pub fn process(&mut self, frames: &mut [[f32; 2]]) {
