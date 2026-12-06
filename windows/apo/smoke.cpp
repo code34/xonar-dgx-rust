@@ -1,5 +1,7 @@
 #include <windows.h>
 #include <mmreg.h>
+#include <ks.h>
+#include <ksmedia.h>
 #include <audioenginebaseapo.h>
 #include <audiomediatype.h>
 #include <cstdio>
@@ -81,6 +83,47 @@ int wmain(int argc, wchar_t** argv) {
     HRESULT hr = get(clsid, __uuidof(IClassFactory), reinterpret_cast<void**>(&factory));
     std::printf("DllGetClassObject HRESULT=0x%08lx\n",static_cast<unsigned long>(hr));
     CHECK(SUCCEEDED(hr) && factory);
+    // Exercise the real Windows initialization structures in addition to
+    // the base structure used by the standalone processing test.
+    for (const GUID& mode : {AUDIO_SIGNALPROCESSINGMODE_DEFAULT,
+                            AUDIO_SIGNALPROCESSINGMODE_MEDIA,
+                            AUDIO_SIGNALPROCESSINGMODE_MOVIE,
+                            AUDIO_SIGNALPROCESSINGMODE_RAW}) {
+        IAudioProcessingObject* apo = nullptr;
+        CHECK(SUCCEEDED(factory->CreateInstance(nullptr, __uuidof(IAudioProcessingObject),
+            reinterpret_cast<void**>(&apo))));
+        IAudioSystemEffects2* fx = nullptr;
+        CHECK(SUCCEEDED(apo->QueryInterface(__uuidof(IAudioSystemEffects2),
+            reinterpret_cast<void**>(&fx))));
+        IAudioSystemEffects* fx1 = nullptr;
+        CHECK(SUCCEEDED(fx->QueryInterface(__uuidof(IAudioSystemEffects),
+            reinterpret_cast<void**>(&fx1))));
+        fx1->Release();
+        GUID* effects = nullptr;
+        UINT count = 0;
+        CHECK(FAILED(fx->GetEffectsList(&effects, &count, nullptr)));
+        APOInitSystemEffects2 init{};
+        init.APOInit.cbSize = sizeof(init);
+        init.APOInit.clsid = clsid;
+        init.AudioProcessingMode = mode;
+        init.InitializeForDiscoveryOnly = TRUE;
+        CHECK(SUCCEEDED(apo->Initialize(sizeof(init), reinterpret_cast<BYTE*>(&init))));
+        CHECK(SUCCEEDED(fx->GetEffectsList(&effects, &count, nullptr)));
+        if (mode == AUDIO_SIGNALPROCESSINGMODE_RAW) {
+            CHECK(count == 0 && !effects);
+        } else {
+            CHECK(count == 1 && effects && effects[0] == AUDIO_EFFECT_TYPE_VIRTUAL_HEADPHONES);
+        }
+        CoTaskMemFree(effects);
+        IAudioProcessingObjectConfiguration* cfg = nullptr;
+        CHECK(SUCCEEDED(apo->QueryInterface(__uuidof(IAudioProcessingObjectConfiguration),
+            reinterpret_cast<void**>(&cfg))));
+        CHECK(FAILED(cfg->LockForProcess(0, nullptr, 0, nullptr)));
+        cfg->Release();
+        fx->Release();
+        apo->Release();
+        std::puts("Windows APOInitSystemEffects2 discovery: OK");
+    }
     for (UINT32 channels : {2u, 6u, 8u}) {
       for (UINT32 outputChannels : {2u, 8u}) {
         IAudioProcessingObject* apo = nullptr;
@@ -92,7 +135,10 @@ int wmain(int argc, wchar_t** argv) {
             reinterpret_cast<void**>(&cfg))));
         CHECK(SUCCEEDED(apo->QueryInterface(__uuidof(IAudioProcessingObjectRT),
             reinterpret_cast<void**>(&rt))));
-        APOInitBaseStruct init{sizeof(APOInitBaseStruct), clsid};
+        APOInitSystemEffects2 init{};
+        init.APOInit.cbSize = sizeof(init);
+        init.APOInit.clsid = clsid;
+        init.AudioProcessingMode = AUDIO_SIGNALPROCESSINGMODE_MEDIA;
         hr = apo->Initialize(sizeof(init), reinterpret_cast<BYTE*>(&init));
         std::printf("Initialize %u -> %u HRESULT=0x%08lx\n",channels,outputChannels,static_cast<unsigned long>(hr));
         CHECK(SUCCEEDED(hr));
