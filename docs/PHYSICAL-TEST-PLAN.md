@@ -1,0 +1,62 @@
+# Xonar DGX physical validation plan
+
+This plan is a gate for any installation on the user's Windows 10 22H2 system. A successful build, INF check or static analysis is not a substitute for these tests.
+
+## Preconditions
+
+- Use a spare/test Windows installation or a restorable system image; do not begin on the user's primary Windows installation.
+- Keep the ASUS package and a verified recovery route available locally.
+- Record the PCI hardware ID, resource list, Windows build, ASUS driver version and firmware/BIOS settings.
+- Install only the explicitly test-signed laboratory package using an approved test-signing environment. Do not disable Secure Boot or signature enforcement on the primary system.
+- Capture kernel dumps and enable Driver Verifier only for a controlled test system with a recovery path.
+
+## Test matrix
+
+| ID | Test | Expected result | Evidence to record |
+|---|---|---|---|
+| P01 | Device start / stop, 20 cycles | No hang, leak, bug check or stale interrupt | Event log, dump, start/stop duration |
+| P02 | Stereo playback, 44.1 kHz, 16-bit | Clean left/right output | Channel sample recording, underruns |
+| P03 | Stereo playback, 48 kHz, 16-bit | Clean left/right output | Channel sample recording, underruns |
+| P04 | Stereo playback, 96 kHz, 24 valid bits in 32-bit slots | Correct rate and bit alignment | Captured digital/analog output |
+| P05 | Six-channel playback, 44.1/48/96 kHz | FL/FR/FC/LFE/BL/BR each reaches only its intended output | Six distinct channel-identification signals |
+| P06 | Stereo capture, 44.1/48/96 kHz | Correct ADC input, channel order and sample alignment | Captured WAV plus input stimulus |
+| P07 | Simultaneous stereo playback and capture | Both engines run without cross-interference | Two recordings, interrupt/DMA traces |
+| P08 | Pause/resume and STOP/RUN, 100 cycles | No stale DMA, lost notification or stuck interrupt | State trace, notification counts |
+| P09 | Allocate/free buffers repeatedly, 1,000 cycles | No leak, stale MDL, DMA-after-free or register corruption | Pool/Verifier logs |
+| P10 | Sustained playback and capture, 60 minutes | No glitches, drift, lockup or bug check | ETW/audio glitch counters, recordings |
+| P11 | System sleep/resume and device idle-power transitions | No register I/O outside D0; speaker-amplifier GPIO disabled before Dx and re-enabled only after the 2.5 s anti-pop delay; Oxygen/CS4245 and active stream configuration restore before PortCls resumes; no pops, lost DMA or bug check | D0/D3 transition trace, GPIO/stream trace, audio before/after |
+| P12 | Surprise removal / PnP stop and restart | No access to unmapped I/O resources; clean teardown/restart | PnP and kernel event logs |
+| P13 | Recovery utility rollback to ASUS package | ASUS driver returns and device starts normally | Driver store inventory, device status, audio test |
+
+## Required diagnostics
+
+- Kernel memory dump and bug-check code for every crash.
+- Driver Verifier results for Special Pool, Pool Tracking, I/O Verification, DMA Verification and Deadlock Detection, enabled incrementally on a disposable test system.
+- ETW traces for PortCls, Kernel Streaming, PnP and power transitions.
+- Record actual sample format, valid bits, channel mask, period size, DMA position and notification cadence.
+- Preserve the exact unsigned package hash and commit SHA used for each test run.
+
+## Pass criteria
+
+A test passes only when the expected audio result and stability result are both demonstrated. "Device started" or "no crash during a short playback" is not sufficient. Any unexplained bug check, DMA corruption, wrong channel routing, lost capture, or failed rollback blocks further deployment.
+
+## Current status
+
+### 2026-12-06 — first physical DGX trials
+
+Operator reports from Windows 10 22H2 x64, PCI VEN_13F6 DEV_8788 SUBSYS_85211043:
+
+- Before installation, a reboot after enabling test signing produced bug check 0xA. The experimental DGX driver had not been installed. The cause was not conclusively established.
+- v0.1.1: parent oem66.inf, service xonar_dgx_probe running, PnP problem code 0; render and capture endpoints and DGX Binaural SFX software component present. The installer reported a false binding failure. No audible playback at the front-panel jack; speaker setup offered mono/stereo only.
+- v0.1.1 rollback: parent and APO removed using corrected recovery utility, original oem22.inf / ASUS 8.1.8.1823 rebound. Initially silent; operator confirmed sound returned after reboot. P13 has one successful manual recovery observation, not a fully automated or offline recovery proof.
+- v0.1.2: signed laboratory artifact 15984569436, run 47643164152, SHA256 b6cfc7d8d4329f3c315c52aaa73c9f950975fbcb9c8f6c46fcc8f1cf157806b7. Installation completed with "Experimental package is bound"; operator confirmed audible, clean sound from front-panel headphones and functional Windows volume control. Mono playback is not supported. Stereo sample rate, bit depth, both-channel fidelity, sustained playback, virtual 7.1 selection and DSP execution remain unverified.
+
+- v0.1.3: Windows offered 7.1, but only front-left/right audible. SFX CLSID was present on Wave interface and absent from render endpoint FxProperties.
+- v0.1.4: signed lab artifact 15987404701, run 47649779847, SHA256 884620e1a33165aae239903196917edf5186d2726fdad2c9b9c6d8251b4cbeb3. Stereo remains audible; SFX CLSID and Default/Media/Movie modes now present on endpoint 00ce399c-5735-41ce-964b-5cdb18fa1d14. Component-local COM registration and DriverStore DLL path present; Authenticode Valid. tasklist did not report DgxApo.dll; protected-process visibility limits prevent treating this as proof of absence.
+- DgxLive diagnostic artifact 15991358442: after finishing speaker setup, GetMixFormat reported 8 channels, float32, 48 kHz, mask 0x63f. Shared 8-channel PCM accepted, exclusive 8-channel 16-bit accepted, 24-valid-in-32-bit exclusive rejected (0x88890008). Non-RAW MEDIA shared-mode test submitted all 768000 frames without error, only channels 1 and 2 audible. Therefore 7.1 transport negotiation works, but the complete binaural path fails. APO loading and format initialization remain unverified. Do not change working codec routing based on these results.
+
+- Installed DLL diagnostic (artifact 15991989897, run 47660871428): operator tested the actual DriverStore binary at dgx_apo.inf_amd64_61f5695765920cd7/DgxApo.dll. LoadLibraryExW, DllGetClassObject, Initialize and LockForProcess succeeded in an ordinary process. All six format pairs (2/6/8 input x 2/8 output) passed; each of the eight multichannel input impulses produced nonzero stereo output. This excludes an ordinary loader failure and a completely broken DSP but not protected-process loading or graph-specific negotiation.
+- Kernel image-load ETW trace across Audiosrv restart observed audiodg.exe unload/load (old PID 12580, new PID 13404), with no DgxApo.dll load observed. Endpoint SFX registration is present. No definitive activation HRESULT has yet been obtained.
+- Signing boundary: component INF requests SignatureAttributes.PETrust. The CI lab signer only creates an ordinary Authenticode test signature and catalog; it cannot grant Microsoft's additional protected-environment signature. Microsoft documents PETrust as requiring applicable certification features and passing tests: https://learn.microsoft.com/windows-hardware/drivers/install/inf-signatureattributes-section . This is a credible blocker, not proof of the particular activation failure. Do not equate Authenticode Valid with PETrust. Do not disable protected audio on the daily-use system. Also investigate missing KS processing-mode enumeration and graph-specific format contracts before declaring signing the sole cause.
+
+These observations are partial evidence, not full passes of P01/P03/P13. Do not mark the device stable or release-ready. The virtual headphone build is currently limited to 48 kHz; baseline physical speaker/capture tests remain separate. P11 and all stress tests remain outstanding. Modern WHQL validation remains blocked. Only use the signed laboratory build on an isolated, recoverable test OS.

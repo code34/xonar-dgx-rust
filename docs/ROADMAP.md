@@ -62,13 +62,15 @@
 - [x] Add stereo CS4245 ADC capture on DMA A, including its own clock configuration and interrupt path.
 - [x] Advertise stereo and six-channel 16-bit PCM plus 24-valid-bit/32-container PCM at 44.1/48/96 kHz.
 - [ ] Verify 5.1 channel identification and the Windows channel-mask-to-DGX-DAC mapping on physical hardware.
-- [ ] Implement input source selection, volume/mute controls, headphone jack detection and power-resume behavior.
+- [x] Implement PortCls IAdapterPowerManagement D0/Dx gating, output-amplifier GPIO shutdown and stream format/DMA descriptor restoration.
+- [ ] Validate D0/D3 resume, CS4361 behavior, output mute and anti-pop sequencing on physical DGX hardware.
+- [ ] Implement input source selection, volume/mute controls and headphone jack detection.
 - [ ] Add software conversion/DSP only if needed; the current stream path transfers native PCM without conversion.
 - [ ] Add repeatable latency, CPU and glitch benchmarks.
 
 ## Phase 4 — hardware validation and features
 
-- [ ] Verify codec initialization and analog output paths before enabling hardware writes.
+- [ ] Verify codec initialization and analog output paths on physical DGX hardware before any installation.
 - [ ] Validate playback, capture, supported rates and bit depths on the physical card.
 - [ ] Test interrupt storms, stop/start, suspend/resume and device removal.
 - [ ] Add S/PDIF and advanced controls where confirmed.

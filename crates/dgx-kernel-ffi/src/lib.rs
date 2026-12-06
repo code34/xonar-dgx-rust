@@ -11,7 +11,7 @@ use core::panic::PanicInfo;
 use dgx_hw::interrupt::OxygenInterruptPlan;
 use dgx_hw::oxygen::{
     configure_adc_clock, configure_dac_clock, Cs4245Register, DmaEngine, DmaTransferConfig,
-    OxygenController, RegisterIo,
+    OxygenController, RegisterIo, SpiError,
 };
 
 pub type DgxRead8 = extern "system" fn(*mut c_void, u8) -> u8;
@@ -73,10 +73,10 @@ impl RegisterIo for CallbackRegisterIo {
 #[unsafe(no_mangle)]
 pub extern "system" fn dgx_oxygen_initialize(callbacks: DgxRegisterIoCallbacks) -> u32 {
     let mut controller = OxygenController::new(CallbackRegisterIo { callbacks });
-    if controller.initialize_dgx().is_ok() {
-        1
-    } else {
-        0
+    match controller.initialize_dgx() {
+        Ok(_) => 1,
+        Err(SpiError::Timeout) => 0,
+        Err(SpiError::UnexpectedDeviceId) => 2,
     }
 }
 
@@ -103,6 +103,34 @@ pub extern "system" fn dgx_oxygen_configure_dac_rate(
         .is_err()
         || controller
             .write_cs4245_register(Cs4245Register::MclkFrequency, next_mclk)
+            .is_err()
+    {
+        return 0;
+    }
+    1
+}
+
+/// Select front-panel AUX DAC output or rear output, preserving unrelated bits.
+/// Caller holds the stream-state mutex and mutes the analog output.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "system" fn dgx_oxygen_select_output(
+    callbacks: DgxRegisterIoCallbacks,
+    front_panel: u32,
+) -> u32 {
+    if front_panel > 1 {
+        return 0;
+    }
+    let mut controller = OxygenController::new(CallbackRegisterIo { callbacks });
+    let Ok(signal) = controller.read_cs4245_register(Cs4245Register::SignalSelect) else {
+        return 0;
+    };
+    // CS4245 A_OUT_SEL: 0x20 routes DAC to AUXOUT (front headphone amp);
+    // 0x00 disables AUXOUT for rear headphone or speaker paths.
+    let next = (signal & !0x60) | if front_panel == 1 { 0x20 } else { 0 };
+    if next != signal
+        && controller
+            .write_cs4245_register(Cs4245Register::SignalSelect, next)
             .is_err()
     {
         return 0;

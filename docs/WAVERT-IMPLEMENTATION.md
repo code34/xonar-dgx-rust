@@ -44,7 +44,8 @@ The stream does not expose a directly mapped hardware position or clock register
 ### Deliberate limits
 
 - No S/PDIF playback/capture, MIDI, GPIO event controls or AC'97 path.
-- No input source selector, volume/mute controls, headphone jack detection or power-management resume path.
+- No input source selector, volume/mute controls or headphone jack detection.
+- PortCls D-state callbacks and software restoration of the current Oxygen/CS4245/stream configuration are implemented, but CS4361/output mute sequencing and all physical sleep/resume behavior remain unverified.
 - No software sample-rate conversion or DSP. Supported PCM formats are transferred in the hardware's native representation.
 - No measured latency, CPU, glitch or sound-quality claims.
 - The adapter and miniports compile in CI, but the driver has not been installed or exercised on the physical Xonar DGX. Do not install the unsigned CI artifact on the daily-use Windows installation.
