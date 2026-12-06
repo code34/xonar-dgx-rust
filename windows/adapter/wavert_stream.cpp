@@ -522,20 +522,31 @@ STDMETHODIMP_(VOID) DgxWaveRtStream::FreeAudioBuffer(PMDL AudioBufferMdl, ULONG 
     if (AudioBufferMdl == nullptr || m_DmaBuffer.Mdl != AudioBufferMdl) {
         return;
     }
-    if (m_Context != nullptr &&
+    const BOOLEAN alreadyPoweredDown =
+        m_Context != nullptr &&
         m_Context->PowerState != PowerDeviceD0 &&
         !m_Context->InterruptState.HardwareAccessible &&
-        m_Context->RunningChannels == 0) {
-        DgxFreeContiguousDmaBuffer(m_PortStream, &m_DmaBuffer);
-        m_NotificationCount = 0;
-        return;
-    }
-    if (!NT_SUCCESS(StopDma())) {
+        m_Context->RunningChannels == 0;
+    if (!alreadyPoweredDown && !NT_SUCCESS(StopDma())) {
         // Keep the MDL alive if the hardware could not be proven stopped.
         return;
     }
-    DgxFreeContiguousDmaBuffer(m_PortStream, &m_DmaBuffer);
+
+    (void)KeWaitForSingleObject(
+        &m_Context->StreamStateMutex, Executive, KernelMode, FALSE, nullptr);
+    if (m_Context->PowerState != PowerDeviceD0 &&
+        (m_Context->InterruptState.HardwareAccessible ||
+         m_Context->RunningChannels != 0)) {
+        KeReleaseMutex(&m_Context->StreamStateMutex, FALSE);
+        return;
+    }
+
+    DGX_WAVE_RT_DMA_BUFFER releasedBuffer = m_DmaBuffer;
+    RtlZeroMemory(&m_DmaBuffer, sizeof(m_DmaBuffer));
     m_NotificationCount = 0;
+    KeReleaseMutex(&m_Context->StreamStateMutex, FALSE);
+
+    DgxFreeContiguousDmaBuffer(m_PortStream, &releasedBuffer);
 }
 
 STDMETHODIMP_(NTSTATUS) DgxWaveRtStream::AllocateBufferWithNotification(
@@ -962,9 +973,17 @@ STDMETHODIMP_(NTSTATUS) DgxWaveRtStream::SetState(KSSTATE State)
 
 STDMETHODIMP_(NTSTATUS) DgxWaveRtStream::GetPosition(PKSAUDIO_POSITION Position)
 {
-    if (Position == nullptr || m_DmaBuffer.Mdl == nullptr ||
-        m_Context == nullptr || m_Context->PowerState != PowerDeviceD0 ||
-        !m_Context->HardwareReady || !m_Context->InterruptState.HardwareAccessible) {
+    if (Position == nullptr || m_Context == nullptr) {
+        return STATUS_DEVICE_NOT_READY;
+    }
+
+    KIRQL oldIrql;
+    KeAcquireSpinLock(&m_Context->RegisterLock, &oldIrql);
+    if (m_DmaBuffer.Mdl == nullptr ||
+        m_Context->PowerState != PowerDeviceD0 ||
+        !m_Context->HardwareReady ||
+        !m_Context->InterruptState.HardwareAccessible) {
+        KeReleaseSpinLock(&m_Context->RegisterLock, oldIrql);
         return STATUS_DEVICE_NOT_READY;
     }
 
@@ -974,6 +993,7 @@ STDMETHODIMP_(NTSTATUS) DgxWaveRtStream::GetPosition(PKSAUDIO_POSITION Position)
         : kDmaMultichannelAddressRegister;
     if (!DgxPortRead32(m_Context->PortBase, m_Context->PortLength,
                        addressRegister, &currentAddress)) {
+        KeReleaseSpinLock(&m_Context->RegisterLock, oldIrql);
         return STATUS_DEVICE_CONFIGURATION_ERROR;
     }
 
@@ -981,12 +1001,14 @@ STDMETHODIMP_(NTSTATUS) DgxWaveRtStream::GetPosition(PKSAUDIO_POSITION Position)
     const ULONGLONG current = currentAddress;
     const ULONGLONG end = base + m_DmaBuffer.BufferBytes;
     if (current < base || current > end) {
+        KeReleaseSpinLock(&m_Context->RegisterLock, oldIrql);
         return STATUS_DEVICE_DATA_ERROR;
     }
 
     const ULONGLONG offset = current == end ? 0 : current - base;
     Position->PlayOffset = offset;
     Position->WriteOffset = offset;
+    KeReleaseSpinLock(&m_Context->RegisterLock, oldIrql);
     return STATUS_SUCCESS;
 }
 
