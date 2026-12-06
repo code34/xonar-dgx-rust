@@ -407,6 +407,18 @@ NTSTATUS DgxWaveRtStream::AllocateDmaBuffer(
         return STATUS_DEVICE_CONFIGURATION_ERROR;
     }
 
+    if (m_Capture &&
+        (m_DmaBuffer.BufferCountDwordsMinusOne > MAXUSHORT ||
+         m_DmaBuffer.PeriodCountDwordsMinusOne > MAXUSHORT)) {
+        DgxFreeContiguousDmaBuffer(m_PortStream, &m_DmaBuffer);
+        return STATUS_INVALID_BUFFER_SIZE;
+    }
+
+    // Serialize all engine register programming and the shared flush-register
+    // transaction with stream start/stop and the other engine's allocation.
+    (void)KeWaitForSingleObject(
+        &m_Context->StreamStateMutex, Executive, KernelMode, FALSE, nullptr);
+
     BOOLEAN programmed = FALSE;
     if (m_Capture) {
         programmed =
@@ -430,14 +442,11 @@ NTSTATUS DgxWaveRtStream::AllocateDmaBuffer(
                            m_DmaBuffer.PeriodCountDwordsMinusOne);
     }
     if (!programmed) {
+        KeReleaseMutex(&m_Context->StreamStateMutex, FALSE);
         DgxFreeContiguousDmaBuffer(m_PortStream, &m_DmaBuffer);
         return STATUS_DEVICE_CONFIGURATION_ERROR;
     }
 
-    // DMA_FLUSH is shared by all engines. Serialize its read-modify-write
-    // sequence with stream start/stop and other buffer allocations.
-    (void)KeWaitForSingleObject(
-        &m_Context->StreamStateMutex, Executive, KernelMode, FALSE, nullptr);
     UCHAR flush = 0;
     BOOLEAN flushOk =
         DgxPortRead8(m_Context->PortBase, m_Context->PortLength,
@@ -454,6 +463,7 @@ NTSTATUS DgxWaveRtStream::AllocateDmaBuffer(
                           kDmaFlushRegister,
                           static_cast<UCHAR>(currentFlush & ~dmaMask));
     }
+
     KeReleaseMutex(&m_Context->StreamStateMutex, FALSE);
     if (!flushOk) {
         DgxFreeContiguousDmaBuffer(m_PortStream, &m_DmaBuffer);
