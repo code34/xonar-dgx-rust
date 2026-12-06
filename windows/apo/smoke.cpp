@@ -1,0 +1,133 @@
+#include <windows.h>
+#include <mmreg.h>
+#include <audioenginebaseapo.h>
+#include <audiomediatype.h>
+#include <cstdio>
+#include <cmath>
+#include <cstring>
+#include <initializer_list>
+#include <ksmedia.h>
+
+static const GUID clsid = {0x87a9fa55,0x136b,0x4e77,{0x93,0x33,0x27,0xd3,0x97,0xaa,0x61,0x06}};
+static const GUID ieeeFloat = {3,0,0x0010,{0x80,0,0,0xaa,0,0x38,0x9b,0x71}};
+#define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "Failed: %s (%d)\n", #x, __LINE__); return 1; } } while (0)
+
+class Media final : public IAudioMediaType {
+    ULONG refs = 1;
+    UNCOMPRESSEDAUDIOFORMAT fmt{};
+    WAVEFORMATEXTENSIBLE wave{};
+public:
+    Media(DWORD ch, DWORD mask, DWORD rate = 48000) {
+        fmt.guidFormatType = ieeeFloat;
+        fmt.dwSamplesPerFrame = ch;
+        fmt.dwBytesPerSampleContainer = 4;
+        fmt.dwValidBitsPerSample = 32;
+        fmt.fFramesPerSecond = static_cast<float>(rate);
+        fmt.dwChannelMask = mask;
+        wave.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+        wave.Format.nChannels = static_cast<WORD>(ch);
+        wave.Format.nSamplesPerSec = rate;
+        wave.Format.wBitsPerSample = 32;
+        wave.Format.nBlockAlign = static_cast<WORD>(ch * 4);
+        wave.Format.nAvgBytesPerSec = rate * ch * 4;
+        wave.Format.cbSize = 22;
+        wave.Samples.wValidBitsPerSample = 32;
+        wave.dwChannelMask = mask;
+        wave.SubFormat = ieeeFloat;
+    }
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
+        if (!out) return E_POINTER;
+        *out = nullptr;
+        if (iid != __uuidof(IUnknown) && iid != __uuidof(IAudioMediaType)) return E_NOINTERFACE;
+        *out = static_cast<IAudioMediaType*>(this);
+        AddRef();
+        return S_OK;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+    ULONG STDMETHODCALLTYPE Release() override { return --refs; }
+    HRESULT STDMETHODCALLTYPE IsCompressedFormat(BOOL* p) override {
+        if (!p) return E_POINTER;
+        *p = FALSE;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE IsEqual(IAudioMediaType*, DWORD*) override { return E_NOTIMPL; }
+    const WAVEFORMATEX* STDMETHODCALLTYPE GetAudioFormat() override { return &wave.Format; }
+    HRESULT STDMETHODCALLTYPE GetUncompressedAudioFormat(UNCOMPRESSEDAUDIOFORMAT* out) override {
+        if (!out) return E_POINTER;
+        *out = fmt;
+        return S_OK;
+    }
+};
+
+int main() {
+    HMODULE dll = LoadLibraryW(L".\\DgxApo.dll");
+    CHECK(dll);
+    using GetFactory = HRESULT (WINAPI*)(REFCLSID, REFIID, void**);
+    using CanUnload = HRESULT (WINAPI*)();
+    auto get = reinterpret_cast<GetFactory>(GetProcAddress(dll, "DllGetClassObject"));
+    auto unload = reinterpret_cast<CanUnload>(GetProcAddress(dll, "DllCanUnloadNow"));
+    CHECK(get && unload && unload() == S_OK);
+    IClassFactory* factory = nullptr;
+    CHECK(SUCCEEDED(get(clsid, __uuidof(IClassFactory), reinterpret_cast<void**>(&factory))));
+    for (UINT32 channels : {2u, 6u, 8u}) {
+        IAudioProcessingObject* apo = nullptr;
+        CHECK(SUCCEEDED(factory->CreateInstance(nullptr, __uuidof(IAudioProcessingObject),
+            reinterpret_cast<void**>(&apo))));
+        IAudioProcessingObjectConfiguration* cfg = nullptr;
+        IAudioProcessingObjectRT* rt = nullptr;
+        CHECK(SUCCEEDED(apo->QueryInterface(__uuidof(IAudioProcessingObjectConfiguration),
+            reinterpret_cast<void**>(&cfg))));
+        CHECK(SUCCEEDED(apo->QueryInterface(__uuidof(IAudioProcessingObjectRT),
+            reinterpret_cast<void**>(&rt))));
+        APOInitBaseStruct init{sizeof(APOInitBaseStruct), clsid};
+        CHECK(SUCCEEDED(apo->Initialize(sizeof(init), reinterpret_cast<BYTE*>(&init))));
+        Media input(channels, channels == 2 ? 3 : channels == 6 ? 0x3f : 0x63f);
+        Media output(2, 3), bad(2, 3, 44100);
+        IAudioMediaType* supported = nullptr;
+        CHECK(apo->IsInputFormatSupported(&output, &input, &supported) == S_OK);
+        CHECK(supported == &input);
+        supported->Release();
+        CHECK(FAILED(apo->IsOutputFormatSupported(&input, &bad, &supported)));
+        CHECK(!supported);
+        APO_CONNECTION_DESCRIPTOR id{}, od{};
+        id.pFormat = &input; id.u32MaxFrameCount = 96;
+        od.pFormat = &output; od.u32MaxFrameCount = 96;
+        APO_CONNECTION_DESCRIPTOR* ip[] = {&id};
+        APO_CONNECTION_DESCRIPTOR* op[] = {&od};
+        CHECK(SUCCEEDED(cfg->LockForProcess(1, ip, 1, op)));
+        CHECK(FAILED(cfg->LockForProcess(1, ip, 1, op)));
+        float samples[96*8]{}, result[96*2]{}, reference[96*2]{};
+        samples[0] = 0.25f;
+        APO_CONNECTION_PROPERTY src{}, dst{};
+        src.pBuffer = reinterpret_cast<UINT_PTR>(samples);
+        src.u32ValidFrameCount = 96; src.u32BufferFlags = BUFFER_VALID;
+        dst.pBuffer = reinterpret_cast<UINT_PTR>(result);
+        APO_CONNECTION_PROPERTY* si[] = {&src};
+        APO_CONNECTION_PROPERTY* so[] = {&dst};
+        rt->APOProcess(1, si, 1, so);
+        CHECK(dst.u32ValidFrameCount == 96 && dst.u32BufferFlags == BUFFER_VALID);
+        bool nonzero = false;
+        for (float v : result) { CHECK(std::isfinite(v) && std::abs(v) <= 1.0f); nonzero |= v != 0; }
+        CHECK(nonzero);
+        if (channels == 2) CHECK(result[0] == 0.25f && result[1] == 0.0f);
+        std::memcpy(reference, result, sizeof(result));
+        CHECK(SUCCEEDED(apo->Reset()));
+        rt->APOProcess(1, si, 1, so);
+        CHECK(std::memcmp(reference, result, sizeof(result)) == 0);
+        src.u32BufferFlags = BUFFER_SILENT;
+        src.pBuffer = 0;
+        rt->APOProcess(1, si, 1, so);
+        CHECK(dst.u32ValidFrameCount == 96);
+        if (channels != 2) CHECK(dst.u32BufferFlags == BUFFER_VALID);
+        src.u32ValidFrameCount = 97;
+        rt->APOProcess(1, si, 1, so);
+        CHECK(dst.u32ValidFrameCount == 0 && dst.u32BufferFlags == BUFFER_INVALID);
+        CHECK(SUCCEEDED(cfg->UnlockForProcess()));
+        rt->Release(); cfg->Release(); apo->Release();
+        std::printf("APO COM smoke %u channels: OK\n", channels);
+    }
+    factory->Release();
+    CHECK(unload() == S_OK);
+    FreeLibrary(dll);
+    return 0;
+}
