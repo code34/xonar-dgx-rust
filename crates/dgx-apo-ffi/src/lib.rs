@@ -97,6 +97,18 @@ pub unsafe extern "C" fn dgx_apo_process(
     ctx.dsp.process(input, output).map_or(-1, |n| n as i32)
 }
 
+/// Clear history without allocation. The processing thread must be stopped.
+/// # Safety
+/// Context must be a live, exclusively owned handle from create.
+#[no_mangle]
+pub unsafe extern "C" fn dgx_apo_reset(context: *mut DgxContext) -> i32 {
+    if !aligned(context) {
+        return -1;
+    }
+    unsafe { &mut *context }.dsp.reset();
+    0
+}
+
 /// Destroy only after the audio engine has stopped calling process.
 /// # Safety
 /// Non-null handle must come from create and must not have been destroyed.
