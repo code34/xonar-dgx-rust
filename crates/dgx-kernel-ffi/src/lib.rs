@@ -110,17 +110,24 @@ pub extern "system" fn dgx_oxygen_configure_dac_rate(
     1
 }
 
-/// Select the rear headphone or speaker path, keeping unrelated codec bits.
+/// Select front-panel AUX DAC output or rear output, preserving unrelated bits.
 /// Caller holds the stream-state mutex and mutes the analog output.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
-pub extern "system" fn dgx_oxygen_select_rear_output(callbacks: DgxRegisterIoCallbacks) -> u32 {
+pub extern "system" fn dgx_oxygen_select_output(
+    callbacks: DgxRegisterIoCallbacks,
+    front_panel: u32,
+) -> u32 {
+    if front_panel > 1 {
+        return 0;
+    }
     let mut controller = OxygenController::new(CallbackRegisterIo { callbacks });
     let Ok(signal) = controller.read_cs4245_register(Cs4245Register::SignalSelect) else {
         return 0;
     };
-    // A_OUT_SEL = Hi-Z for the rear headphone/speaker paths, not front-panel AUX.
-    let next = signal & !0x60;
+    // CS4245 A_OUT_SEL: 0x20 routes DAC to AUXOUT (front headphone amp);
+    // 0x00 disables AUXOUT for rear headphone or speaker paths.
+    let next = (signal & !0x60) | if front_panel == 1 { 0x20 } else { 0 };
     if next != signal
         && controller
             .write_cs4245_register(Cs4245Register::SignalSelect, next)
