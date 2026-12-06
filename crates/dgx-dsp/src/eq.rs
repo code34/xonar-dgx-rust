@@ -133,3 +133,83 @@ mod tests {
         assert!(frames.iter().all(|f| f[0].is_finite() && f[1] == 0.0));
     }
 }
+
+/// Crossfade between two independently stable filter banks.
+/// Prepare the target off the audio thread; transfer ownership at a block boundary.
+#[derive(Debug)]
+pub struct SmoothEq {
+    current: StereoEq,
+    target: Option<StereoEq>,
+    remaining: u32,
+    total: u32,
+}
+
+impl SmoothEq {
+    pub fn new(current: StereoEq) -> Self {
+        Self {
+            current,
+            target: None,
+            remaining: 0,
+            total: 0,
+        }
+    }
+
+    /// Reject overlapping transitions; the caller can retry at the next block.
+    /// Both banks must have been prepared for the same sample rate.
+    pub fn transition(&mut self, target: StereoEq, frames: u32) -> bool {
+        if self.target.is_some() || frames == 0 {
+            return false;
+        }
+        self.target = Some(target);
+        self.remaining = frames;
+        self.total = frames;
+        true
+    }
+
+    /// No allocations or additional buffering period.
+    pub fn process(&mut self, frames: &mut [[f32; 2]]) {
+        for frame in frames {
+            if let Some(target) = self.target.as_mut() {
+                let mut next = [*frame];
+                self.current.process(core::slice::from_mut(frame));
+                target.process(&mut next);
+                let mix = f64::from(self.total - self.remaining + 1) / f64::from(self.total);
+                for (sample, new) in frame.iter_mut().zip(next[0]) {
+                    *sample = (f64::from(*sample) * (1.0 - mix) + f64::from(new) * mix) as f32;
+                }
+                self.remaining -= 1;
+                if self.remaining == 0 {
+                    self.current = *target;
+                    self.target = None;
+                }
+            } else {
+                self.current.process(core::slice::from_mut(frame));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod transition_tests {
+    use super::*;
+
+    #[test]
+    fn transition_finishes_across_blocks() {
+        let band = Band {
+            hz: 1000.0,
+            q: 1.0,
+            db: 0.0,
+        };
+        let flat = StereoEq::new(48000.0, [band; 10]).unwrap();
+        let mut smooth = SmoothEq::new(flat);
+        assert!(smooth.transition(flat, 480));
+        assert!(!smooth.transition(flat, 480));
+        let mut frames = [[0.25, -0.5]; 240];
+        smooth.process(&mut frames);
+        assert_eq!(frames, [[0.25, -0.5]; 240]);
+        assert!(smooth.target.is_some());
+        smooth.process(&mut frames);
+        assert!(smooth.target.is_none());
+        assert_eq!(frames, [[0.25, -0.5]; 240]);
+    }
+}
