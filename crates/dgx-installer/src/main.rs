@@ -247,6 +247,15 @@ fn restore(directory: &Path) -> Result<(), String> {
         return Err("Active provider is not code34; refusing to remove any driver.".into());
     }
 
+    let stage_asus = Command::new("pnputil.exe")
+        .args(["/add-driver", &saved_inf])
+        .output()
+        .map_err(err)?;
+    show(&stage_asus);
+    if !stage_asus.status.success() {
+        return Err("Could not stage the ASUS backup; experimental driver was not removed.".into());
+    }
+
     let remove = Command::new("pnputil.exe")
         .args(["/delete-driver", &current.0, "/uninstall"])
         .output()
