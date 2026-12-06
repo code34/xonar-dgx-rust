@@ -328,11 +328,7 @@ STDMETHODIMP_(VOID) DgxAdapterUnknown::PowerChangeState(POWER_STATE NewState)
 {
     PAGED_CODE();
     if (m_Context != nullptr) {
-        const NTSTATUS status =
-            DgxAdapterPowerChangeState(m_Context, NewState.DeviceState);
-        if (!NT_SUCCESS(status)) {
-            m_Context->HardwareReady = FALSE;
-        }
+        (void)DgxAdapterPowerChangeState(m_Context, NewState.DeviceState);
     }
 }
 
