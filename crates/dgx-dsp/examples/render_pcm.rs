@@ -25,9 +25,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .iter_mut()
         .flatten()
         .flatten()
-        .zip(raw.chunks_exact(8))
+        .zip(raw.as_chunks::<8>().0)
     {
-        *tap = f64::from_le_bytes(bytes.try_into()?);
+        *tap = f64::from_le_bytes(*bytes);
     }
     let mut binaural = Binaural::new(kernels, channels).ok_or("Invalid kernels or channels")?;
     binaural.reserve_headroom(0.95).ok_or("Invalid headroom")?;
@@ -47,8 +47,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for block in pcm.chunks(32 * 96) {
         let mut input = [[0.0; 8]; 96];
         let count = block.len() / 32;
-        for (sample, bytes) in input.iter_mut().flatten().zip(block.chunks_exact(4)) {
-            *sample = f32::from_le_bytes(bytes.try_into()?);
+        for (sample, bytes) in input.iter_mut().flatten().zip(block.as_chunks::<4>().0) {
+            *sample = f32::from_le_bytes(*bytes);
         }
         let mut output = [[0.0; 2]; 96];
         overloads += pipeline
