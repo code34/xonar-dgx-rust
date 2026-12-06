@@ -16,16 +16,21 @@ fn run<const TAPS: usize>(layout: SurroundLayout) {
     let mut output = [[0.0; 2]; FRAMES];
     let mut binaural = Binaural::new(kernels, channels).unwrap();
     binaural.reserve_headroom(0.5).unwrap();
-    let bands = [31.5, 63.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0]
-        .map(|hz| Band {
-            hz,
-            q: 1.4,
-            db: 3.0,
-        });
+    let bands = [
+        31.5, 63.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0,
+    ]
+    .map(|hz| Band {
+        hz,
+        q: 1.4,
+        db: 3.0,
+    });
     let eq = StereoEq::new(48000.0, bands).unwrap();
     let mut dsp = HeadphonePipeline::new(binaural, eq, OutputStage::new(6.0).unwrap());
     for _ in 0..100 {
-        assert_eq!(dsp.process_interleaved(layout, &input, &mut output), Some(0));
+        assert_eq!(
+            dsp.process_interleaved(layout, &input, &mut output),
+            Some(0)
+        );
     }
     let mut durations = Vec::with_capacity(BLOCKS);
     let mut overloads = 0;
