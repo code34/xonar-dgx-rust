@@ -1,16 +1,14 @@
 # Roadmap
 
-## Current verified state
+## Current verified state (2026-12-06)
 
-- Rust formatting, workspace tests and Clippy pass on the latest completed test job (commit `e5df1e0`).
-- The x64 WDK job successfully built and linked the WaveRT render/capture implementation through commit `820609e`; CI verified a PE32+, AMD64, native-subsystem image. A final small 5.1 format-validation guard is being rebuilt in the latest WDK run.
-- The CI builds `XonarDgxInstaller.exe` with backup/restore and WinRE rollback support. It also produces an unsigned INF/CAT/SYS package for signing; the installer refuses unsigned catalogs. The driver is not yet installable under normal Windows security policy.
-- The PortCls adapter registers a WaveRT render/capture filter and a topology filter in source.
-- Render supports stereo headphone PCM and six-channel 5.1 PCM; capture supports stereo from the CS4245 ADC's default microphone route. Supported rates are 44.1/48/96 kHz; 24-bit samples use a 32-bit container.
-- Playback and capture use separate Oxygen DMA engines and can run simultaneously. The ISR/DPC notification path and shared DMA-state serialization are connected in source.
-- The miniport has not been installed or exercised on the physical Xonar DGX. No audio quality, latency or stability claim is validated.
-- The package catalog is generated but unsigned. Do not install the package on the daily-use system.
-- The NuGet-packaged ApiValidator step remains bypassed in CI; Windows driver API validation remains open.
+- Physical Windows 10 22H2: experimental driver loaded, stereo headphone playback and Windows volume reported working; manual ASUS restoration recovered audio after reboot.
+- Virtual headphone endpoint: 8-channel float32 / 48 kHz / mask 0x63f negotiated, 768000 frames submitted in shared MEDIA mode; only front left/right audible.
+- Installed DLL passed standalone COM initialization and per-channel DSP tests; kernel image-load ETW did not observe DgxApo.dll in audiodg.exe. PnP binding and ordinary Authenticode are not evidence of protected APO activation.
+- Current branch contains IMiniportAudioSignalProcessing and Default/Media/Movie support; verify runtime enumeration rather than reimplementing the interface.
+- Development version 0.1.7 adds non-realtime activation/format tracing. CI and physical tests for the new version are outstanding.
+- PETrust and Microsoft signing remain open. No modification of protected audio, BCD or anti-cheat policy; no production release. The working hardware routing and rollback safeguards are retained.
+- See [PHYSICAL-TEST-PLAN.md](PHYSICAL-TEST-PLAN.md) for precise evidence and limitations. No complete physical test matrix or latency improvement is established.
 
 ## Phase 0 — baseline
 
@@ -50,7 +48,7 @@
 - [x] Keep C++ focused on WDK/PortCls COM and register-I/O operations, with protocol, clock policy and DMA validation in Rust.
 - [ ] Complete Windows driver API validation with a working ApiValidator toolchain.
 - [ ] Capture actual translated resources and verify interrupt sharing/flags on Windows 10 22H2.
-- [ ] Define test-signing, recovery and hardware test procedures.
+- [x] Define test-signing, recovery and hardware test procedures (validation remains open).
 
 ## Phase 3 — WaveRT miniport and audio engine
 
@@ -65,7 +63,9 @@
 - [x] Implement PortCls IAdapterPowerManagement D0/Dx gating, output-amplifier GPIO shutdown and stream format/DMA descriptor restoration.
 - [ ] Validate D0/D3 resume, CS4361 behavior, output mute and anti-pop sequencing on physical DGX hardware.
 - [ ] Implement input source selection, volume/mute controls and headphone jack detection.
-- [ ] Add software conversion/DSP only if needed; the current stream path transfers native PCM without conversion.
+- [x] Implement standalone Rust binaural DSP and experimental SFX COM integration.
+- [ ] Confirm SFX discovery, activation and 8-channel processing in audiodg.exe on the isolated target.
+- [ ] Validate configurable equalizer and hardware headphone gain on the physical card.
 - [ ] Add repeatable latency, CPU and glitch benchmarks.
 
 ## Phase 4 — hardware validation and features
