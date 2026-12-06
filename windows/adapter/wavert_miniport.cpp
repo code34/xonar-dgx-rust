@@ -303,38 +303,48 @@ public:
         return static_cast<ULONG>(references);
     }
 
-    STDMETHODIMP_(NTSTATUS) QueryPowerChangeState(POWER_STATE NewStateQuery) override
-    {
-        if (NewStateQuery.DeviceState < PowerDeviceD0 ||
-            NewStateQuery.DeviceState > PowerDeviceD3) {
-            return STATUS_INVALID_PARAMETER;
-        }
-        return STATUS_SUCCESS;
-    }
-
-    STDMETHODIMP_(VOID) PowerChangeState(POWER_STATE NewState) override
-    {
-        if (m_Context != nullptr) {
-            const NTSTATUS status =
-                DgxAdapterPowerChangeState(m_Context, NewState.DeviceState);
-            if (!NT_SUCCESS(status)) {
-                m_Context->HardwareReady = FALSE;
-            }
-        }
-    }
-
+    STDMETHODIMP_(NTSTATUS) QueryPowerChangeState(POWER_STATE NewStateQuery) override;
+    STDMETHODIMP_(VOID) PowerChangeState(POWER_STATE NewState) override;
     STDMETHODIMP_(NTSTATUS) QueryDeviceCapabilities(
-        PDEVICE_CAPABILITIES PowerDeviceCaps) override
-    {
-        return PowerDeviceCaps != nullptr
-            ? STATUS_SUCCESS
-            : STATUS_INVALID_PARAMETER;
-    }
+        PDEVICE_CAPABILITIES PowerDeviceCaps) override;
 
 private:
     volatile LONG m_References;
     PDGX_ADAPTER_CONTEXT m_Context;
 };
+
+#pragma code_seg("PAGE")
+STDMETHODIMP_(NTSTATUS) DgxAdapterUnknown::QueryPowerChangeState(POWER_STATE NewStateQuery)
+{
+    PAGED_CODE();
+    if (NewStateQuery.DeviceState < PowerDeviceD0 ||
+        NewStateQuery.DeviceState > PowerDeviceD3) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    return STATUS_SUCCESS;
+}
+
+STDMETHODIMP_(VOID) DgxAdapterUnknown::PowerChangeState(POWER_STATE NewState)
+{
+    PAGED_CODE();
+    if (m_Context != nullptr) {
+        const NTSTATUS status =
+            DgxAdapterPowerChangeState(m_Context, NewState.DeviceState);
+        if (!NT_SUCCESS(status)) {
+            m_Context->HardwareReady = FALSE;
+        }
+    }
+}
+
+STDMETHODIMP_(NTSTATUS) DgxAdapterUnknown::QueryDeviceCapabilities(
+    PDEVICE_CAPABILITIES PowerDeviceCaps)
+{
+    PAGED_CODE();
+    return PowerDeviceCaps != nullptr
+        ? STATUS_SUCCESS
+        : STATUS_INVALID_PARAMETER;
+}
+#pragma code_seg()
 
 class DgxTopologyMiniport final : public IMiniportTopology {
 public:
