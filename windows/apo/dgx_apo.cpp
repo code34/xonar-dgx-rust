@@ -53,7 +53,21 @@ class DgxApo final : public IAudioProcessingObject,
                      public IAudioProcessingObjectRT,
                      public IAudioProcessingObjectConfiguration,
                      public IAudioSystemEffects2 {
+    // COM aggregation: the inner unknown owns this object's lifetime;
+    // all exposed APO interfaces delegate identity/refcount to the controller.
+    class InnerUnknown final : public IUnknown {
+        DgxApo* owner_;
+    public:
+        explicit InnerUnknown(DgxApo* owner) noexcept : owner_(owner) {}
+        HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
+            return owner_->inner_query(iid, out);
+        }
+        ULONG STDMETHODCALLTYPE AddRef() override { return owner_->inner_add_ref(); }
+        ULONG STDMETHODCALLTYPE Release() override { return owner_->inner_release(); }
+    };
     volatile LONG refs_ = 1;
+    InnerUnknown inner_{this};
+    IUnknown* controller_; // borrowed; the outer owns the inner, not vice versa
     DgxContext* context_ = nullptr;
     std::unique_ptr<float[]> silence_;
     std::unique_ptr<float[]> stereo_;
@@ -105,13 +119,15 @@ class DgxApo final : public IAudioProcessingObject,
                           a.dwSamplesPerFrame, b.dwSamplesPerFrame);
     }
 
-public:
-    DgxApo() noexcept { InterlockedIncrement(&g_objects); }
-    ~DgxApo() { clear(); InterlockedDecrement(&g_objects); }
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
+    HRESULT inner_query(REFIID iid, void** out) noexcept {
         if (!out) return E_POINTER;
         *out = nullptr;
-        if (iid == __uuidof(IUnknown) || iid == __uuidof(IAudioProcessingObject))
+        if (iid == __uuidof(IUnknown)) {
+            *out = static_cast<IUnknown*>(&inner_);
+            inner_add_ref();
+            return S_OK;
+        }
+        if (iid == __uuidof(IAudioProcessingObject))
             *out = static_cast<IAudioProcessingObject*>(this);
         else if (iid == __uuidof(IAudioProcessingObjectRT))
             *out = static_cast<IAudioProcessingObjectRT*>(this);
@@ -122,15 +138,28 @@ public:
         else if (iid == __uuidof(IAudioSystemEffects))
             *out = static_cast<IAudioSystemEffects*>(this);
         else return E_NOINTERFACE;
-        AddRef();
+        controller_->AddRef();
         return S_OK;
     }
-    ULONG STDMETHODCALLTYPE AddRef() override { return InterlockedIncrement(&refs_); }
-    ULONG STDMETHODCALLTYPE Release() override {
+    ULONG inner_add_ref() noexcept { return InterlockedIncrement(&refs_); }
+    ULONG inner_release() noexcept {
         ULONG n = InterlockedDecrement(&refs_);
         if (!n) delete this;
         return n;
     }
+
+public:
+    explicit DgxApo(IUnknown* outer) noexcept
+        : controller_(outer ? outer : static_cast<IUnknown*>(&inner_)) {
+        InterlockedIncrement(&g_objects);
+    }
+    ~DgxApo() { clear(); InterlockedDecrement(&g_objects); }
+    IUnknown* inner_unknown() noexcept { return &inner_; }
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
+        return controller_->QueryInterface(iid, out);
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return controller_->AddRef(); }
+    ULONG STDMETHODCALLTYPE Release() override { return controller_->Release(); }
     HRESULT STDMETHODCALLTYPE Initialize(UINT32 size, BYTE* data) override {
         if (initialized_) return diagnostic(L"Initialize duplicate", E_UNEXPECTED, size);
         if (size < sizeof(APOInitBaseStruct) || !data) return diagnostic(L"Initialize size", E_INVALIDARG, size);
@@ -326,14 +355,19 @@ public:
         return n;
     }
     HRESULT STDMETHODCALLTYPE CreateInstance(IUnknown* outer, REFIID iid, void** out) override {
-        if (!out) return E_POINTER;
+        if (!out) return diagnostic(L"CreateInstance null output", E_POINTER);
         *out = nullptr;
-        if (outer) return CLASS_E_NOAGGREGATION;
-        auto obj = new (std::nothrow) DgxApo();
-        if (!obj) return E_OUTOFMEMORY;
-        HRESULT hr = obj->QueryInterface(iid, out);
-        obj->Release();
-        return diagnostic(L"CreateInstance", hr);
+        const UINT32 aggregated = outer ? 1u : 0u;
+        // An aggregating caller must initially request the nondelegating
+        // IUnknown. Do not ignore pUnkOuter or create a reference cycle.
+        if (outer && iid != __uuidof(IUnknown))
+            return diagnostic(L"CreateInstance aggregation IID", CLASS_E_NOAGGREGATION, aggregated);
+        auto obj = new (std::nothrow) DgxApo(outer);
+        if (!obj) return diagnostic(L"CreateInstance allocation", E_OUTOFMEMORY, aggregated);
+        IUnknown* inner = obj->inner_unknown();
+        HRESULT hr = inner->QueryInterface(iid, out);
+        inner->Release();
+        return diagnostic(L"CreateInstance", hr, aggregated);
     }
     HRESULT STDMETHODCALLTYPE LockServer(BOOL lock) override {
         if (lock) InterlockedIncrement(&g_locks);
