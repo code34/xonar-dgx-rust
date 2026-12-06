@@ -82,6 +82,10 @@ static KSDATARANGE_AUDIO g_DgxPcmRanges[] = {
     DGX_PCM_RANGE(6, 32, 44100),
     DGX_PCM_RANGE(6, 32, 48000),
     DGX_PCM_RANGE(6, 32, 96000)
+#ifdef DGX_VIRTUAL_HEADPHONE
+    , DGX_PCM_RANGE(8, 16, 48000)
+    , DGX_PCM_RANGE(8, 32, 48000)
+#endif
 };
 
 #undef DGX_PCM_RANGE
@@ -99,6 +103,10 @@ static PKSDATARANGE g_DgxPcmRangePointers[] = {
     reinterpret_cast<PKSDATARANGE>(&g_DgxPcmRanges[9]),
     reinterpret_cast<PKSDATARANGE>(&g_DgxPcmRanges[10]),
     reinterpret_cast<PKSDATARANGE>(&g_DgxPcmRanges[11])
+#ifdef DGX_VIRTUAL_HEADPHONE
+    , reinterpret_cast<PKSDATARANGE>(&g_DgxPcmRanges[12])
+    , reinterpret_cast<PKSDATARANGE>(&g_DgxPcmRanges[13])
+#endif
 };
 
 static PKSDATARANGE g_DgxCapturePcmRangePointers[] = {
@@ -652,8 +660,19 @@ STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::DataRangeIntersection(
     // MinimumChannels member. Our hardware range is discrete at six channels.
     // The client must permit at least six channels for this intersection.
     // Stereo is intentionally delegated to PortCls' default PCM handler.
-    if (client->MaximumChannels < 6 || supported->MaximumChannels != 6) {
+    const ULONG channels = supported->MaximumChannels;
+    if (channels == 2) {
         return STATUS_NOT_IMPLEMENTED;
+    }
+    if (channels != 6
+#ifdef DGX_VIRTUAL_HEADPHONE
+        && channels != 8
+#endif
+    ) {
+        return STATUS_NO_MATCH;
+    }
+    if (client->MaximumChannels < channels) {
+        return STATUS_NO_MATCH;
     }
 
     const ULONG minimumRate = max(
@@ -708,18 +727,18 @@ STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::DataRangeIntersection(
     result->DataFormat.Specifier = KSDATAFORMAT_SPECIFIER_WAVEFORMATEX;
 
     result->WaveFormatExt.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
-    result->WaveFormatExt.Format.nChannels = 6;
+    result->WaveFormatExt.Format.nChannels = static_cast<WORD>(channels);
     result->WaveFormatExt.Format.nSamplesPerSec = rate;
     result->WaveFormatExt.Format.wBitsPerSample = static_cast<WORD>(bits);
     result->WaveFormatExt.Format.nBlockAlign =
-        static_cast<WORD>(6 * (bits / 8));
+        static_cast<WORD>(channels * (bits / 8));
     result->WaveFormatExt.Format.nAvgBytesPerSec =
         rate * result->WaveFormatExt.Format.nBlockAlign;
     result->WaveFormatExt.Format.cbSize =
         sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
     result->WaveFormatExt.Samples.wValidBitsPerSample =
         static_cast<WORD>(bits == 32 ? 24 : 16);
-    result->WaveFormatExt.dwChannelMask = KSAUDIO_SPEAKER_5POINT1;
+    result->WaveFormatExt.dwChannelMask = channels == 8 ? KSAUDIO_SPEAKER_7POINT1_SURROUND : KSAUDIO_SPEAKER_5POINT1;
     result->WaveFormatExt.SubFormat = KSDATAFORMAT_SUBTYPE_PCM;
 
     *ResultantFormatLength = requiredSize;
