@@ -88,13 +88,9 @@ DgxWaveRtStream::~DgxWaveRtStream()
             ? STATUS_SUCCESS
             : StopDma();
 
-    // Never release pages that the controller might still be reading or
-    // writing. A failed hardware stop is a deliberate leak rather than DMA
-    // into freed physical memory during teardown.
-    if (NT_SUCCESS(stopStatus) && m_DmaBuffer.Mdl != nullptr && m_PortStream != nullptr) {
-        DgxFreeContiguousDmaBuffer(m_PortStream, &m_DmaBuffer);
-    }
-
+    // Remove the stream from the DPC-visible list and detach its MDL under
+    // the same lock used by GetPosition and the interrupt callback.
+    DGX_WAVE_RT_DMA_BUFFER releasedBuffer = {};
     if (m_Context != nullptr) {
         KIRQL oldIrql;
         KeAcquireSpinLock(&m_Context->RegisterLock, &oldIrql);
@@ -105,10 +101,24 @@ DgxWaveRtStream::~DgxWaveRtStream()
         } else if (m_Context->ActiveRenderStream == this) {
             m_Context->ActiveRenderStream = nullptr;
         }
+        if (NT_SUCCESS(stopStatus)) {
+            releasedBuffer = m_DmaBuffer;
+            RtlZeroMemory(&m_DmaBuffer, sizeof(m_DmaBuffer));
+        }
         KeReleaseSpinLock(&m_Context->RegisterLock, oldIrql);
         InterlockedExchange(
             m_Capture ? &m_Context->CaptureStreamActive : &m_Context->RenderStreamActive,
             0);
+    } else if (NT_SUCCESS(stopStatus)) {
+        releasedBuffer = m_DmaBuffer;
+        RtlZeroMemory(&m_DmaBuffer, sizeof(m_DmaBuffer));
+    }
+
+    // Never release pages that the controller might still be reading or
+    // writing. A failed hardware stop is a deliberate leak rather than DMA
+    // into freed physical memory during teardown.
+    if (releasedBuffer.Mdl != nullptr && m_PortStream != nullptr) {
+        DgxFreeContiguousDmaBuffer(m_PortStream, &releasedBuffer);
     }
 
     while (!IsListEmpty(&m_NotificationEvents)) {
@@ -542,9 +552,13 @@ STDMETHODIMP_(VOID) DgxWaveRtStream::FreeAudioBuffer(PMDL AudioBufferMdl, ULONG 
         return;
     }
 
-    DGX_WAVE_RT_DMA_BUFFER releasedBuffer = m_DmaBuffer;
+    DGX_WAVE_RT_DMA_BUFFER releasedBuffer = {};
+    KIRQL oldIrql;
+    KeAcquireSpinLock(&m_Context->RegisterLock, &oldIrql);
+    releasedBuffer = m_DmaBuffer;
     RtlZeroMemory(&m_DmaBuffer, sizeof(m_DmaBuffer));
     m_NotificationCount = 0;
+    KeReleaseSpinLock(&m_Context->RegisterLock, oldIrql);
     KeReleaseMutex(&m_Context->StreamStateMutex, FALSE);
 
     DgxFreeContiguousDmaBuffer(m_PortStream, &releasedBuffer);
