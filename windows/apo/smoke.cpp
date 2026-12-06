@@ -62,6 +62,26 @@ public:
     }
 };
 
+// The audio engine may supply a controlling unknown. Reproduce the COM
+// identity and lifetime contract without any system registry changes.
+class AggregateHost final : public IUnknown {
+public:
+    ULONG refs = 1;
+    IUnknown* inner = nullptr;
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
+        if (!out) return E_POINTER;
+        *out = nullptr;
+        if (iid == __uuidof(IUnknown)) {
+            *out = static_cast<IUnknown*>(this);
+            AddRef();
+            return S_OK;
+        }
+        return inner ? inner->QueryInterface(iid, out) : E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+    ULONG STDMETHODCALLTYPE Release() override { return --refs; }
+};
+
 int wmain(int argc, wchar_t** argv) {
     // Diagnostic only: load the exact installed DLL in this ordinary process,
     // without COM registration, injection or changes to protected audio.
@@ -83,6 +103,46 @@ int wmain(int argc, wchar_t** argv) {
     HRESULT hr = get(clsid, __uuidof(IClassFactory), reinterpret_cast<void**>(&factory));
     std::printf("DllGetClassObject HRESULT=0x%08lx\n",static_cast<unsigned long>(hr));
     CHECK(SUCCEEDED(hr) && factory);
+    {
+        AggregateHost host;
+        void* rejected = nullptr;
+        CHECK(factory->CreateInstance(&host, __uuidof(IAudioProcessingObject),
+            &rejected) == CLASS_E_NOAGGREGATION && !rejected);
+        CHECK(host.refs == 1);
+        CHECK(factory->CreateInstance(&host, __uuidof(IUnknown),
+            reinterpret_cast<void**>(&host.inner)) == S_OK && host.inner);
+        CHECK(host.refs == 1);
+        CHECK(host.inner != static_cast<IUnknown*>(&host));
+        IUnknown* innerIdentity = nullptr;
+        CHECK(host.inner->QueryInterface(__uuidof(IUnknown),
+            reinterpret_cast<void**>(&innerIdentity)) == S_OK);
+        CHECK(innerIdentity == host.inner && host.refs == 1);
+        innerIdentity->Release();
+        IAudioProcessingObject* apo = nullptr;
+        CHECK(host.QueryInterface(__uuidof(IAudioProcessingObject),
+            reinterpret_cast<void**>(&apo)) == S_OK && apo && host.refs == 2);
+        IUnknown* identity = nullptr;
+        CHECK(apo->QueryInterface(__uuidof(IUnknown),
+            reinterpret_cast<void**>(&identity)) == S_OK);
+        CHECK(identity == static_cast<IUnknown*>(&host) && host.refs == 3);
+        identity->Release();
+        IAudioProcessingObjectRT* rt = nullptr;
+        CHECK(apo->QueryInterface(__uuidof(IAudioProcessingObjectRT),
+            reinterpret_cast<void**>(&rt)) == S_OK && host.refs == 3);
+        APOInitSystemEffects2 init{};
+        init.APOInit.cbSize = sizeof(init);
+        init.APOInit.clsid = clsid;
+        init.AudioProcessingMode = AUDIO_SIGNALPROCESSINGMODE_MEDIA;
+        CHECK(apo->Initialize(sizeof(init), reinterpret_cast<BYTE*>(&init)) == S_OK);
+        rt->Release();
+        apo->Release();
+        CHECK(host.refs == 1);
+        IUnknown* inner = host.inner;
+        host.inner = nullptr;
+        CHECK(inner->Release() == 0);
+        CHECK(host.refs == 1);
+        std::puts("COM aggregation identity and lifetime: OK");
+    }
     // Exercise the real Windows initialization structures in addition to
     // the base structure used by the standalone processing test.
     for (const GUID& mode : {AUDIO_SIGNALPROCESSINGMODE_DEFAULT,
