@@ -4,7 +4,7 @@
 #[cfg(test)]
 extern crate std;
 
-pub mod cmi8788;
+pub mod cmi8786;
 
 /// PCI identity captured from the owner's Windows Device Manager.
 pub const PCI_VENDOR_ID: u16 = 0x13F6;
@@ -21,7 +21,7 @@ pub enum SampleFormat {
 }
 
 /// Sample rates published by ASUS for DGX analog and S/PDIF endpoints.
-/// This is deliberately narrower than the CMI8788 silicon's 192 kHz ceiling.
+/// This is deliberately narrower than the CMI8786 silicon's 96 kHz ceiling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SampleRate {
     Hz44100,
