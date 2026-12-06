@@ -429,7 +429,9 @@ impl<I: RegisterIo> OxygenController<I> {
         self.io.write16(reg::I2S_A_FORMAT, I2S_DEFAULT_48K_16BIT);
         // Four DAC source pairs are wired in order; the DGX headphone path
         // later mutes unused DAC pairs while retaining this routing map.
-        self.io.write16(reg::PLAY_ROUTING, 0x00E4);
+        // Generic Oxygen DAC source order: DAC0=0, DAC1=1, DAC2=2, DAC3=3.
+        // Board-specific DGX permutation is applied when a stream format is set.
+        self.io.write16(reg::PLAY_ROUTING, 0xE400);
         self.io.write8(reg::REC_ROUTING, 0x00); // DMA A <- I2S ADC 1
         self.io.write8(reg::ADC_MONITOR, 0x00);
         self.io.write8(reg::A_MONITOR_ROUTING, 0xE4);
