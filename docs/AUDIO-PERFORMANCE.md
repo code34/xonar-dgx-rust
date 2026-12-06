@@ -14,15 +14,14 @@ The headphone impedance/gain setting (including a 64-ohm use case) is an analog 
 
 The proprietary Dolby Headphone implementation must not be copied or represented as reproduced without a lawful implementation or license. An independent headphone spatializer can be designed and evaluated, but it must be described as a distinct implementation.
 
-## Verified current state
+## Verified current state (2026-12-06)
 
-- WaveRT render/capture source exists, with cyclic DMA and notification plumbing.
-- Render supports stereo headphone PCM and six-channel 5.1 PCM; capture supports stereo PCM.
-- The current stream path transfers native PCM without software sample-rate conversion or DSP.
-- `crates/dgx-dsp/src/lib.rs` currently contains only a linear gain operation and dB-to-linear-gain conversion.
-- No parametric equalizer, biquad filter bank, multichannel mixer, headphone spatializer, limiter, or complete processing graph is implemented.
-- No end-to-end latency, CPU-load, or glitch measurements have been taken on the physical card.
-- The driver has not been installed or tested on the physical DGX.
+- WaveRT render/capture source and cyclic DMA notification path exist; physical headphone stereo playback and Windows volume were reported working in lab tests.
+- Native baseline supports stereo and 5.1 PCM; the separate virtual headphone package exposes a logical 7.1 48 kHz endpoint. Only front L/R were audible in the physical 7.1 test.
+- The Rust DSP crate has binaural, EQ, pipeline and prepared modules, fixed headroom and clipping/invalid-sample guards. The native APO calls the Rust engine once per block with preallocated state.
+- Standalone installed-DLL tests confirmed nonzero stereo output for all eight independent input channels. Actual APO execution inside audiodg.exe has not been established.
+- Synthetic full-chain DSP benchmarks were reported on the Core i5-4690K; see [DSP-BENCHMARK-DGX.md](DSP-BENCHMARK-DGX.md). These do not measure end-to-end latency or prove real-time deadlines under game load.
+- No objective physical loopback latency or validated integrated gain/EQ comparison with ASUS exists yet.
 
 ## Language and hot-path policy
 
@@ -78,4 +77,4 @@ At 48 kHz, 48 frames equal 1 ms and 96 frames equal 2 ms. These are unit convers
 
 ## Current conclusion
 
-The immediate performance bottleneck is not C++ versus Rust. The project does not yet have a functioning DSP processing path or physical latency measurements. The next engineering task is to define and implement a bounded, allocation-free Rust DSP block while preserving the native-PCM baseline, then integrate it into a WaveRT-safe processing design whose scheduling and buffer ownership are proven not to add an avoidable period of latency.
+The immediate blocker is APO activation in the Windows audio engine, not the standalone DSP arithmetic. Keep the native PCM and rollback paths intact. Version 0.1.7 instruments activation and layout-preserving format negotiation, with block counters emitted only outside the realtime callback. Establish per-channel physical binaural playback before optimizing FIR throughput further. A separate optimization PR is not part of this integration change. Measure latency and CPU/glitches against ASUS under equivalent game load before claiming an improvement.
