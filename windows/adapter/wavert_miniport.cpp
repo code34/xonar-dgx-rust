@@ -869,15 +869,13 @@ NTSTATUS DgxInstallWaveFilter(
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
-    status = PcRegisterAdapterPowerManagement(adapterUnknown, DeviceObject);
-    if (!NT_SUCCESS(status)) {
-        miniport->Release();
-        adapterUnknown->Release();
-        port->Release();
-        return status;
-    }
-    Context->PowerManagementRegistered = TRUE;
     status = port->Init(DeviceObject, Irp, miniport, adapterUnknown, ResourceList);
+    if (NT_SUCCESS(status)) {
+        status = PcRegisterAdapterPowerManagement(adapterUnknown, DeviceObject);
+        if (NT_SUCCESS(status)) {
+            Context->PowerManagementRegistered = TRUE;
+        }
+    }
     if (NT_SUCCESS(status)) {
         status = PcRegisterSubdevice(DeviceObject, const_cast<PWSTR>(L"Wave"), port);
     }
