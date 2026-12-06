@@ -71,6 +71,11 @@ impl<const TAPS: usize> Binaural<TAPS> {
         true
     }
 
+    pub fn reset(&mut self) {
+        self.history.fill([0.0; TAPS]);
+        self.cursor = 0;
+    }
+
     pub fn channels(&self) -> usize {
         self.channels
     }
