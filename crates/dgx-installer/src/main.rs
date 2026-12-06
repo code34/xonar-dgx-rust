@@ -108,10 +108,7 @@ fn install(inf: &Path) -> Result<(), String> {
             }
         })
         .ok_or("INF CatalogFile entry missing")?;
-    let catalog = inf
-        .parent()
-        .ok_or("Invalid INF path")?
-        .join(catalog);
+    let catalog = inf.parent().ok_or("Invalid INF path")?.join(catalog);
     if !catalog.is_file() {
         return Err("Catalog file missing; package is not installable.".into());
     }
@@ -144,9 +141,7 @@ fn install(inf: &Path) -> Result<(), String> {
     let after = driver()?;
     if !after.1.to_ascii_lowercase().contains("code34") || after.0 == current.0 {
         restore(&recovery)?;
-        return Err(
-            "Experimental driver binding not verified; ASUS restoration attempted.".into(),
-        );
+        return Err("Experimental driver binding not verified; ASUS restoration attempted.".into());
     }
 
     let manifest_path = recovery.join("manifest.txt");
@@ -194,11 +189,7 @@ fn backup() -> Result<PathBuf, String> {
 
     fs::write(
         directory.join("manifest.txt"),
-        format!(
-            "original_inf={}\nbackup_inf={}\n",
-            current.0,
-            inf.display()
-        ),
+        format!("original_inf={}\nbackup_inf={}\n", current.0, inf.display()),
     )
     .map_err(err)?;
     fs::write(directory.join("restore-from-winre.cmd"), WINRE_SCRIPT).map_err(err)?;
@@ -279,11 +270,7 @@ fn driver() -> Result<(String, String, String), String> {
     if fields.len() != 3 {
         return Err(format!("Could not parse driver information: {output}"));
     }
-    Ok((
-        fields[0].into(),
-        fields[1].into(),
-        fields[2].into(),
-    ))
+    Ok((fields[0].into(), fields[1].into(), fields[2].into()))
 }
 
 fn admin() -> Result<(), String> {
