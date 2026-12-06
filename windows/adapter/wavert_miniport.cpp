@@ -705,11 +705,15 @@ STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::Init(
         return status;
     }
 
-    if (dgx_oxygen_initialize(DgxBuildRegisterIo(m_Context)) == 0) {
+    const ULONG initializeResult =
+        dgx_oxygen_initialize(DgxBuildRegisterIo(m_Context));
+    if (initializeResult != 1) {
         DgxDisconnectInterruptSync(&m_Context->InterruptSync, &m_Context->InterruptState);
         m_UnknownAdapter->Release();
         m_UnknownAdapter = nullptr;
-        return STATUS_IO_TIMEOUT;
+        return initializeResult == 2
+            ? STATUS_DEVICE_NOT_CONNECTED
+            : STATUS_IO_TIMEOUT;
     }
 
     return STATUS_SUCCESS;
