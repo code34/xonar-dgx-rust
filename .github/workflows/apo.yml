@@ -50,7 +50,10 @@ jobs:
             $lines += '};'
           }
           $lines | Set-Content -Encoding ascii artifacts/apo/generated/dgx_profiles.h
-      - run: cargo test -p dgx-apo-ffi
+      - name: Test DSP core and APO Rust ABI
+        run: cargo test -p dgx-dsp -p dgx-apo-ffi
+      - name: Measure synthetic full-chain DSP processing budget
+        run: cargo run --release -p dgx-dsp --example binaural_bench
       - run: cargo build --release -p dgx-apo-ffi
       - name: Build native DLL and COM test
         shell: cmd

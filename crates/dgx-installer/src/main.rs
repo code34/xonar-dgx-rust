@@ -378,10 +378,10 @@ fn install(inf: &Path, component: Option<&Path>, lab: bool) -> Result<(), String
 
     // Stage both packages and durably record exact identities before binding
     // the parent, which creates the software-component child.
-    let component_inf = if let Some((component, _)) = component {
+    let component_inf = if let Some((component, _)) = component.as_ref() {
         Some(record_stage(
             &recovery,
-            &component,
+            component,
             "component_inf",
             "component-staged.inf",
         )?)
@@ -413,7 +413,44 @@ fn install(inf: &Path, component: Option<&Path>, lab: bool) -> Result<(), String
     }
     verify_published_inf(&staged_inf, &recovery.join("driver-staged.inf"))?;
     if let Some(name) = component_inf {
-        if let Err(error) = verify_component(&name) {
+        let component_result = verify_component(&name).or_else(|first| {
+            eprintln!("Initial APO verification failed: {first}");
+            // PnP may not have installed an already staged child automatically.
+            // Capture the state before any retry; do not force a driver binding.
+            record_component_diagnostics(&recovery, "before-retry");
+            let parent = ps(&format!(
+                "$p=@(Get-PnpDevice -PresentOnly | Where-Object {{$_.InstanceId -like '{}*'}}); if ($p.Count -ne 1) {{ throw 'Expected one DGX parent' }}; $p[0].InstanceId",
+                ID
+            ))?;
+            let scan = Command::new("pnputil.exe")
+                .args(["/scan-devices", "/instanceid", parent.trim()])
+                .output()
+                .map_err(err)?;
+            show(&scan);
+            if !scan.status.success() {
+                return Err(format!("DGX subtree scan failed: {:?}", scan.status.code()));
+            }
+            let (staged_component, _) = component.as_ref().ok_or("Missing component source")?;
+            verify_published_inf(&name, &recovery.join("component-staged.inf"))?;
+            let (staged_component, _) = verified_inf(staged_component, "dgx_apo.inf", COMPONENT_ID)?;
+            if lab {
+                verify_lab_signature(&staged_component)?;
+            }
+            let output = Command::new("pnputil.exe")
+                .arg("/add-driver")
+                .arg(&staged_component)
+                .arg("/install")
+                .output()
+                .map_err(err)?;
+            show(&output);
+            if !output.status.success() {
+                return Err(format!("APO installation retry failed: {:?}", output.status.code()));
+            }
+            wait_binding(&staged_inf, "xonar_dgx_probe")?;
+            verify_component(&name)
+        });
+        if let Err(error) = component_result {
+            record_component_diagnostics(&recovery, "before-rollback");
             return match restore(&recovery) {
                 Ok(()) => Err(format!(
                     "APO component verification failed ({error}); ASUS restored."
@@ -427,6 +464,32 @@ fn install(inf: &Path, component: Option<&Path>, lab: bool) -> Result<(), String
     }
     println!("Experimental package is bound. Keep the recovery backup.");
     Ok(())
+}
+
+// Read-only evidence captured while the experimental parent is still bound.
+// Failure to write diagnostics must not prevent rollback.
+fn record_component_diagnostics(recovery: &Path, label: &str) {
+    let command = format!(
+        r#"$ErrorActionPreference='Continue'
+$p=@(Get-PnpDevice -PresentOnly | Where-Object {{$_.InstanceId -like '{}*'}})
+$p | Format-List Status,Class,FriendlyName,InstanceId,Problem
+foreach($parent in $p) {{
+  Get-PnpDeviceProperty -InstanceId $parent.InstanceId -KeyName DEVPKEY_Device_Children,DEVPKEY_Device_DriverInfPath,DEVPKEY_Device_ProblemCode | Format-List KeyName,Data
+}}
+Get-PnpDevice -Class SoftwareComponent | Where-Object {{$_.InstanceId -like '*DGX*'}} | ForEach-Object {{
+  $_ | Format-List Status,Class,FriendlyName,InstanceId,Problem,Present
+  Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName DEVPKEY_Device_HardwareIds,DEVPKEY_Device_Parent,DEVPKEY_Device_DriverInfPath,DEVPKEY_Device_ProblemCode,DEVPKEY_Device_ProblemStatus | Format-List KeyName,Data
+}}
+Get-Content "$env:windir\INF\setupapi.dev.log" -Tail 350
+"#,
+        ID
+    );
+    let evidence = ps(&command).unwrap_or_else(|error| format!("Diagnostic query failed: {error}"));
+    let path = recovery.join(format!("apo-{label}.txt"));
+    match fs::write(&path, evidence) {
+        Ok(()) => eprintln!("APO diagnostics: {}", path.display()),
+        Err(error) => eprintln!("Could not save APO diagnostics: {error}"),
+    }
 }
 
 fn verify_component(name: &str) -> Result<(), String> {
