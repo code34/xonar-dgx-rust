@@ -10,45 +10,66 @@ const ROOT: &str = "XonarDgxRust\\Recovery";
 const COMPONENT_ID: &str = "SWC\\VEN_CODE34&CID_DGXAPO";
 
 const WINRE_SCRIPT: &str = r#"@echo off
-setlocal
+setlocal EnableExtensions DisableDelayedExpansion
 if "%~1"=="" (
   echo Usage: restore-from-winre.cmd E:\ProgramData\XonarDgxRust\Recovery\backup-...
-  pause
   exit /b 2
 )
 set "BACKUPDIR=%~1"
-if not exist "%BACKUPDIR%\manifest.txt" (
-  echo Recovery manifest not found.
-  pause
-  exit /b 3
-)
+if not exist "%BACKUPDIR%\manifest.txt" goto fail
 set "EXPINF="
-for /f "tokens=2 delims==" %%A in ('findstr /b "experimental_inf=" "%BACKUPDIR%\manifest.txt"') do set "EXPINF=%%A"
-if not defined EXPINF (
-  echo Experimental INF identifier missing. Do not guess; use DISM /Get-Drivers.
-  pause
-  exit /b 4
-)
+set "APOINF="
+set "ORIGINF="
+for /f "tokens=2 delims==" %%A in ('findstr /i /r /x "experimental_inf=oem[0-9][0-9]*\.inf" "%BACKUPDIR%\manifest.txt"') do set "EXPINF=%%A"
+for /f "tokens=2 delims==" %%A in ('findstr /i /r /x "component_inf=oem[0-9][0-9]*\.inf" "%BACKUPDIR%\manifest.txt"') do set "APOINF=%%A"
+for /f "tokens=2 delims==" %%A in ('findstr /i /r /x "original_inf=oem[0-9][0-9]*\.inf" "%BACKUPDIR%\manifest.txt"') do set "ORIGINF=%%A"
+if not defined EXPINF goto fail
+if not defined ORIGINF goto fail
+if /i "%EXPINF%"=="%ORIGINF%" goto fail
+if /i "%APOINF%"=="%ORIGINF%" goto fail
+if /i "%APOINF%"=="%EXPINF%" goto fail
+set "OSVOL="
 set /p OSVOL=Windows volume root (example D:\):
-dism /Image:"%OSVOL%" /Get-Drivers /Format:Table
-echo.
-echo Removing only the recorded experimental package %EXPINF% ...
-dism /Image:"%OSVOL%" /Remove-Driver /Driver:%EXPINF%
-if errorlevel 1 (
-  echo Removal failed. ASUS backup has not been changed.
-  pause
-  exit /b 5
+setlocal EnableDelayedExpansion
+if not "!OSVOL:~1!"==":\" goto fail
+if not exist "!OSVOL!Windows\System32\Config\SYSTEM" goto fail
+if not exist "%BACKUPDIR%\asus" goto fail
+if not exist "%BACKUPDIR%\original-staged.inf" goto fail
+if not exist "%BACKUPDIR%\driver-staged.inf" goto fail
+if exist "!OSVOL!Windows\INF\%EXPINF%" (
+  fc /b "!OSVOL!Windows\INF\%EXPINF%" "%BACKUPDIR%\driver-staged.inf" >nul
+  if errorlevel 1 goto fail
 )
-echo Restoring the exported ASUS package ...
-dism /Image:"%OSVOL%" /Add-Driver /Driver:"%BACKUPDIR%\asus" /Recurse
-if errorlevel 1 (
-  echo ASUS package is still preserved at %BACKUPDIR%\asus
-  pause
-  exit /b 6
+if defined APOINF (
+  if not exist "%BACKUPDIR%\component-staged.inf" goto fail
+  if exist "!OSVOL!Windows\INF\%APOINF%" (
+    fc /b "!OSVOL!Windows\INF\%APOINF%" "%BACKUPDIR%\component-staged.inf" >nul
+    if errorlevel 1 goto fail
+  )
 )
-echo Offline driver rollback completed. Restart Windows.
-pause
-endlocal
+if exist "!OSVOL!Windows\INF\%ORIGINF%" (
+  fc /b "!OSVOL!Windows\INF\%ORIGINF%" "%BACKUPDIR%\original-staged.inf" >nul
+  if errorlevel 1 goto fail
+)
+echo Staging preserved ASUS package before removing experimental driver ...
+dism /Image:"!OSVOL!" /Add-Driver /Driver:"%BACKUPDIR%\asus" /Recurse
+if errorlevel 1 goto fail
+if exist "!OSVOL!Windows\INF\%EXPINF%" (
+  dism /Image:"!OSVOL!" /Remove-Driver /Driver:%EXPINF%
+  if errorlevel 1 goto fail
+)
+if defined APOINF (
+  if exist "!OSVOL!Windows\INF\%APOINF%" (
+    dism /Image:"!OSVOL!" /Remove-Driver /Driver:%APOINF%
+    if errorlevel 1 goto fail
+  )
+)
+echo Offline rollback commands succeeded. Restart Windows and verify ASUS is active.
+exit /b 0
+:fail
+echo Recovery stopped: missing backup, mismatched package identity, or DISM failure.
+echo No unverified package may be removed. Keep the ASUS backup.
+exit /b 1
 "#;
 
 fn main() {
@@ -230,15 +251,20 @@ fn install(inf: &Path, component: Option<&Path>) -> Result<(), String> {
 
     // Stage both packages and durably record exact identities before binding
     // the parent, which creates the software-component child.
-    if let Some((component, _)) = component {
-        record_stage(
+    let component_inf = if let Some((component, _)) = component {
+        Some(record_stage(
             &recovery,
             &component,
             "component_inf",
             "component-staged.inf",
-        )?;
-    }
+        )?)
+    } else {
+        None
+    };
     let staged_inf = record_stage(&recovery, &inf, "experimental_inf", "driver-staged.inf")?;
+    if driver()? != current {
+        return Err("Active driver changed during preparation; no binding attempted.".into());
+    }
     let output = Command::new("pnputil.exe")
         .args(["/add-driver", inf_path, "/install"])
         .output()
@@ -265,6 +291,7 @@ fn install(inf: &Path, component: Option<&Path>) -> Result<(), String> {
     };
     if !after.1.to_ascii_lowercase().contains("code34")
         || !after.0.eq_ignore_ascii_case(&staged_inf)
+        || after.2 != "True"
     {
         return match restore(&recovery) {
             Ok(()) => Err(
@@ -277,8 +304,35 @@ fn install(inf: &Path, component: Option<&Path>) -> Result<(), String> {
             )),
         };
     }
+    if let Some(name) = component_inf {
+        if let Err(error) = verify_component(&name) {
+            return match restore(&recovery) {
+                Ok(()) => Err(format!("APO component verification failed ({error}); ASUS restored.")),
+                Err(rollback) => Err(format!("APO verification failed ({error}); rollback failed ({rollback}). Backup: {}", recovery.display())),
+            };
+        }
+    }
     println!("Experimental package is bound. Keep the recovery backup.");
     Ok(())
+}
+
+fn verify_component(name: &str) -> Result<(), String> {
+    if !valid_published_inf(name) {
+        return Err("Invalid component INF.".into());
+    }
+    // A component hardware ID differs from its SWD instance ID. Check both the
+    // hardware ID and parent, then the active signed INF and device status.
+    let command = format!(
+        "$ErrorActionPreference='Stop'; $p=@(Get-PnpDevice -PresentOnly | Where-Object {{$_.InstanceId -like '{}*'}}); if ($p.Count -ne 1) {{ exit 7 }}; $d=@(Get-CimInstance Win32_PnPSignedDriver | Where-Object {{$_.InfName -eq '{}' -and $_.IsSigned -eq $true -and $_.DriverProviderName -eq 'code34'}}); $found=@(foreach($i in $d) {{ $node=Get-PnpDevice -InstanceId $i.DeviceID -ErrorAction SilentlyContinue; if($node -and $node.Status -eq 'OK') {{ $ids=(Get-PnpDeviceProperty -InstanceId $i.DeviceID -KeyName DEVPKEY_Device_HardwareIds).Data; $parent=(Get-PnpDeviceProperty -InstanceId $i.DeviceID -KeyName DEVPKEY_Device_Parent).Data; if($ids -contains '{}' -and $parent -eq $p[0].InstanceId) {{ $i }} }} }}); if($found.Count -ne 1) {{ exit 8 }}; 'OK'",
+        ID, name, COMPONENT_ID
+    );
+    for _ in 0..10 {
+        if ps(&command).is_ok_and(|value| value.trim() == "OK") {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    Err("Signed APO component is not active on the DGX parent.".into())
 }
 
 fn backup() -> Result<PathBuf, String> {
@@ -313,6 +367,8 @@ fn backup() -> Result<PathBuf, String> {
     }
 
     let inf = find_inf(&export).ok_or("Export contains no INF")?;
+    verify_published_inf(&current.0, &inf)?;
+    fs::copy(&inf, directory.join("original-staged.inf")).map_err(err)?;
     let body = fs::read_to_string(&inf).map_err(err)?;
     if !body.to_ascii_uppercase().contains(&ID.to_ascii_uppercase()) {
         return Err("Exported INF does not match DGX.".into());
@@ -381,10 +437,16 @@ fn restore(directory: &Path) -> Result<(), String> {
     if !saved_inf_path.starts_with(&export) {
         return Err("ASUS backup path escapes recovery directory.".into());
     }
+    if fs::read(&saved_inf_path).map_err(err)?
+        != fs::read(directory.join("original-staged.inf")).map_err(err)?
+    {
+        return Err("ASUS backup identity changed.".into());
+    }
     let current = driver()?;
 
     if current.0.eq_ignore_ascii_case(&original_inf)
         && current.1.to_ascii_lowercase().contains("asus")
+        && current.2 == "True"
     {
         if let Some(name) = &staged_inf {
             remove_recorded_package(name, &directory.join("driver-staged.inf"), false)?;
@@ -440,6 +502,7 @@ fn restore(directory: &Path) -> Result<(), String> {
     let verify = driver()?;
     if !verify.1.to_ascii_lowercase().contains("asus")
         || !verify.0.eq_ignore_ascii_case(&original_inf)
+        || verify.2 != "True"
     {
         return Err("The exact original ASUS package could not be verified; retain backup for offline recovery.".into());
     }
