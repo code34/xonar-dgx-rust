@@ -17,7 +17,7 @@ Register-level implementation reference: upstream Linux Oxygen driver:
 - https://github.com/torvalds/linux/blob/master/sound/pci/oxygen/oxygen_regs.h
 - https://github.com/torvalds/linux/blob/master/sound/pci/oxygen/oxygen_io.c
 
-The CMI8786 datasheet is a silicon architecture, pin and electrical/timing document. It is not a complete host-register or DMA programming guide. Register-level behavior is therefore cross-checked against the Linux Oxygen driver.
+The CMI8786 datasheet is a silicon architecture, pin and electrical/timing document. It is not a complete host-register or DMA programming guide. It also contains an internal naming discrepancy for the recording paths (overview A/B versus block diagram C for S/PDIF). Register-level behavior is therefore cross-checked against Linux Oxygen source, but Linux remains an implementation reference rather than a silicon specification. Any undocumented register semantics remain provisional until confirmed against additional vendor documentation or controlled hardware tests.
 
 ## CMI8786 silicon capabilities
 
@@ -26,7 +26,7 @@ The CMI8786 datasheet describes:
 - one multichannel playback DMA supporting up to 8 PCM channels, 24-bit, 96 kHz;
 - four synchronous I2S stereo output pairs with programmable routing;
 - a dedicated S/PDIF output DMA for 2 channels, up to 192 kHz;
-- two recording DMA paths, I2S capture A and S/PDIF capture B, with up to 4 input channels in total;
+- up to four input channels and multiple recording paths. The datasheet overview names recording DMA A/B, while its block diagram labels the S/PDIF receiver path as recording channel C. This A/B-versus-C discrepancy is unresolved; do not infer the physical DMA assignment from the overview text alone;
 - I2S transfer up to 24 bits and 96 kHz;
 - SPI / 2-wire codec control, GPIO/jack detect, EEPROM and MPU-401 UART;
 - a nominal 24.576 MHz oscillator.
