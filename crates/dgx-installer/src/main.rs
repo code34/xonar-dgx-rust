@@ -118,13 +118,21 @@ fn gui() -> Result<(), String> {
 }
 
 fn preflight(root: &Path) -> Result<(), String> {
-    let (parent, _) = verified_inf(&root.join("driver").join("xonar_dgx.inf"), "xonar_dgx.inf", ID)?;
+    let (parent, _) = verified_inf(
+        &root.join("driver").join("xonar_dgx.inf"),
+        "xonar_dgx.inf",
+        ID,
+    )?;
     let (component, _) = verified_inf(
         &root.join("component").join("dgx_apo.inf"),
         "dgx_apo.inf",
         COMPONENT_ID,
     )?;
-    println!("Catalog signatures valid: {} and {}", parent.display(), component.display());
+    println!(
+        "Catalog signatures valid: {} and {}",
+        parent.display(),
+        component.display()
+    );
     println!("Release gate: installation disabled; no changes made.");
     status()
 }
@@ -373,7 +381,7 @@ fn verify_component(name: &str) -> Result<(), String> {
 fn read_inf_text(path: &Path) -> Result<String, String> {
     let data = fs::read(path).map_err(err)?;
     if let Some(bytes) = data.strip_prefix(&[0xff, 0xfe]) {
-        if bytes.len() % 2 != 0 {
+        if !bytes.len().is_multiple_of(2) {
             return Err("Malformed UTF-16LE INF.".into());
         }
         let units: Vec<u16> = bytes
@@ -608,12 +616,7 @@ fn admin() -> Result<(), String> {
 
 fn ps(command: &str) -> Result<String, String> {
     let output = Command::new("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            command,
-        ])
+        .args(["-NoProfile", "-NonInteractive", "-Command", command])
         .output()
         .map_err(err)?;
     if !output.status.success() {
