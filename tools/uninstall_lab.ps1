@@ -10,7 +10,7 @@ $thumb = $ExpectedThumbprint.ToUpperInvariant()
 $cert = [Security.Cryptography.X509Certificates.X509Certificate2]::new((Join-Path $PSScriptRoot 'DGX-LAB.cer'))
 $exe = Join-Path $PSScriptRoot 'XonarDgxInstaller.exe'
 $sig = Get-AuthenticodeSignature -LiteralPath $exe
-if ($cert.Thumbprint -ne $thumb -or $cert.Subject -notmatch '^CN=DGX isolated laboratory [0-9]+$' -or -not $sig.SignerCertificate -or $sig.SignerCertificate.Thumbprint -ne $thumb) { throw 'Unexpected lab package identity' }
+if ($cert.Thumbprint -ne $thumb -or $cert.Subject -notmatch '^CN=DGX isolated laboratory [0-9]+$' -or $sig.Status -ne 'Valid' -or -not $sig.SignerCertificate -or $sig.SignerCertificate.Thumbprint -ne $thumb) { throw 'Unexpected lab package identity' }
 & $exe uninstall
 if ($LASTEXITCODE -ne 0) { throw 'ASUS restoration failed; certificate and boot policy unchanged' }
 $devices = @(Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -like 'PCI\VEN_13F6&DEV_8788&SUBSYS_85211043*' })
