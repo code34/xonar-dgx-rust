@@ -35,7 +35,7 @@ Sources:
 - CS4245 register definitions and bit fields: https://github.com/torvalds/linux/blob/master/sound/pci/oxygen/cs4245.h
 - Oxygen register map and SPI transport: https://github.com/torvalds/linux/blob/master/sound/pci/oxygen/oxygen_regs.h and https://github.com/torvalds/linux/blob/master/sound/pci/oxygen/oxygen_io.c
 
-The DGX model metadata has historically used the CMI8786 label, while the PCI device ID is 8788 and the driver belongs to the Oxygen family. For hardware matching, retain the exact PCI and subsystem IDs rather than relying on marketing chip names.
+The upstream DG/DGX model explicitly identifies the audio processor as CMI8786. The PCI device ID remains 8788; these are different identifiers. For hardware matching, retain the exact PCI and subsystem IDs, and use the board-specific Linux model plus C-Media's CMI8786 datasheet to identify the silicon.
 
 ## Implemented Rust model
 
@@ -67,17 +67,18 @@ The SPI and DMA transaction engines can execute against a test/mock `RegisterIo`
 
 For each claim, record source, exact DGX applicability, and confidence (confirmed, strongly supported, tentative, unknown). Do not transfer assumptions from Xonar DG, D2, DX or other Oxygen boards without checking subsystem IDs and board differences.
 
-## CMI8788 silicon datasheet versus DGX board limits
+## CMI8786 silicon versus DGX board limits
 
-The C-Media CMI8788 datasheet (revision 1.2) is now documented separately in [CMI8788-DATASHEET.md](CMI8788-DATASHEET.md). It establishes the chip-level architecture: PCI 2.2 bus mastering, flexible 8-channel I2S playback, three recording DMA paths, four I2S input pairs, 32-bit I2S transfer up to 192 kHz, SPI / 2-wire control, S/PDIF, GPIO and EEPROM.
+The PCI ID is `13F6:8788`, but the upstream Linux DG/DGX board model identifies the audio processor as **CMI8786**. The C-Media CMI8786 datasheet is documented in [CMI8786-DATASHEET.md](CMI8786-DATASHEET.md); the earlier CMI8788 datasheet was not the correct silicon reference and has been removed.
 
-Important distinction: these are silicon capabilities, not the DGX's guaranteed endpoint formats. ASUS's DGX manual publishes analog playback, analog recording and S/PDIF output at 44.1/48/96 kHz and 16/24-bit. The board's CS4245 and CS4361 components have 192 kHz/24-bit maximum ratings, but that does not prove that the DGX board or its Windows endpoints support 192 kHz. The protocol crate therefore exposes only the three sample rates ASUS publishes. 88.2 kHz was removed because it is not in the cited DGX specification.
+The CMI8786 silicon can carry up to eight channels in its multichannel playback DMA at 24-bit/96 kHz. This is not the DGX analog endpoint contract. ASUS specifies a 5.1 card, and the Linux DGX model advertises six-channel PCM. The board uses the six-channel CS4361 for multichannel speaker output and the CS4245 stereo DAC for a separate headphone path. The headphone stereo pair is not an extra simultaneous pair that turns the 5.1 endpoint into 7.1.
 
-The CMI8788 datasheet does not contain the full host register map or a complete DMA programming guide. Register offsets and transaction sequences in the implementation remain cross-checked against the upstream Linux Oxygen driver, while the datasheet is used for chip architecture, pins and electrical/timing constraints.
+The DGX's published endpoint rates remain 44.1/48/96 kHz and 16/24-bit. The driver therefore advertises stereo headphone, six-channel 5.1 speaker output and stereo analog capture; it must not expose 7.1 analog output merely because the silicon DMA can transport eight channels.
 
 Sources:
-- C-Media CMI8788 datasheet v1.2: https://www.silicondevice.com/file.upload/images/Gid1506Pdf_CMI8788_Datasheet_v1.2.pdf
+- C-Media CMI8786 datasheet revision 0.1: https://www.silicondevice.com/file.upload/images/Gid1496Pdf_CMI8786_Datasheet_v0_1.pdf
 - ASUS Xonar DGX User Manual: https://dlcdnets.asus.com/pub/ASUS/Audio_Card/Xonar_DGX/E11106_Xonar_DGX_UM_V5_web.pdf
+- Linux DG/DGX board model and routing: https://github.com/torvalds/linux/blob/master/sound/pci/oxygen/xonar_dg.c and https://github.com/torvalds/linux/blob/master/sound/pci/oxygen/xonar_dg_mixer.c
 
 ## PCI register resource: Linux-confirmed, Windows-pending
 
