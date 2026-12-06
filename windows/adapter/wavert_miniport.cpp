@@ -102,11 +102,36 @@ static KSDATARANGE_AUDIO g_DgxPcmRanges[] = {
 // Capture is independent, and the baseline build keeps physical 5.1.
 // Prefer the eight-channel ranges for broad intersection requests. Stereo
 // remains available through the existing PortCls PCM path.
+static KSDATARANGE_AUDIO g_DgxModeRanges[] = {
+    {{sizeof(KSDATARANGE_AUDIO), KSDATARANGE_ATTRIBUTES, 0, 0,
+        STATICGUIDOF(KSDATAFORMAT_TYPE_AUDIO), STATICGUIDOF(KSDATAFORMAT_SUBTYPE_PCM),
+        STATICGUIDOF(KSDATAFORMAT_SPECIFIER_WAVEFORMATEX)}, 8, 32, 32, 48000, 48000},
+    {{sizeof(KSDATARANGE_AUDIO), KSDATARANGE_ATTRIBUTES, 0, 0,
+        STATICGUIDOF(KSDATAFORMAT_TYPE_AUDIO), STATICGUIDOF(KSDATAFORMAT_SUBTYPE_PCM),
+        STATICGUIDOF(KSDATAFORMAT_SPECIFIER_WAVEFORMATEX)}, 8, 16, 16, 48000, 48000},
+    {{sizeof(KSDATARANGE_AUDIO), KSDATARANGE_ATTRIBUTES, 0, 0,
+        STATICGUIDOF(KSDATAFORMAT_TYPE_AUDIO), STATICGUIDOF(KSDATAFORMAT_SUBTYPE_PCM),
+        STATICGUIDOF(KSDATAFORMAT_SPECIFIER_WAVEFORMATEX)}, 2, 32, 32, 48000, 48000},
+    {{sizeof(KSDATARANGE_AUDIO), KSDATARANGE_ATTRIBUTES, 0, 0,
+        STATICGUIDOF(KSDATAFORMAT_TYPE_AUDIO), STATICGUIDOF(KSDATAFORMAT_SUBTYPE_PCM),
+        STATICGUIDOF(KSDATAFORMAT_SPECIFIER_WAVEFORMATEX)}, 2, 16, 16, 48000, 48000}
+};
+static KSATTRIBUTE g_DgxModeAttribute = {
+    sizeof(KSATTRIBUTE), 0, STATICGUIDOF(KSATTRIBUTEID_AUDIOSIGNALPROCESSING_MODE)
+};
+static PKSATTRIBUTE g_DgxModeAttributes[] = { &g_DgxModeAttribute };
+static KSATTRIBUTE_LIST g_DgxModeAttributeList = {
+    RTL_NUMBER_OF(g_DgxModeAttributes), g_DgxModeAttributes
+};
 static PKSDATARANGE g_DgxPcmRangePointers[] = {
-    reinterpret_cast<PKSDATARANGE>(&g_DgxPcmRanges[13]),
-    reinterpret_cast<PKSDATARANGE>(&g_DgxPcmRanges[12]),
-    reinterpret_cast<PKSDATARANGE>(&g_DgxPcmRanges[4]),
-    reinterpret_cast<PKSDATARANGE>(&g_DgxPcmRanges[1])
+    reinterpret_cast<PKSDATARANGE>(&g_DgxModeRanges[0]),
+    reinterpret_cast<PKSDATARANGE>(&g_DgxModeAttributeList),
+    reinterpret_cast<PKSDATARANGE>(&g_DgxModeRanges[1]),
+    reinterpret_cast<PKSDATARANGE>(&g_DgxModeAttributeList),
+    reinterpret_cast<PKSDATARANGE>(&g_DgxModeRanges[2]),
+    reinterpret_cast<PKSDATARANGE>(&g_DgxModeAttributeList),
+    reinterpret_cast<PKSDATARANGE>(&g_DgxModeRanges[3]),
+    reinterpret_cast<PKSDATARANGE>(&g_DgxModeAttributeList)
 };
 #else
 static PKSDATARANGE g_DgxPcmRangePointers[] = {
@@ -606,8 +631,49 @@ STDMETHODIMP DgxWaveMiniport::QueryInterface(REFIID InterfaceId, PVOID* Object)
         return STATUS_SUCCESS;
     }
 
+#ifdef DGX_VIRTUAL_HEADPHONE
+    if (IsEqualGUIDAligned(InterfaceId, IID_IMiniportAudioSignalProcessing)) {
+        *Object = static_cast<IMiniportAudioSignalProcessing*>(this);
+        AddRef();
+        return STATUS_SUCCESS;
+    }
+#endif
+
     return STATUS_NOINTERFACE;
 }
+
+#ifdef DGX_VIRTUAL_HEADPHONE
+// PortCls calls this interface for KSPROPERTY_AUDIOSIGNALPROCESSING_MODES.
+// These software processing categories share the same PCM hardware path.
+// Capture and bridge pins remain non-mode-aware; no hardware effects claimed.
+STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::GetModes(
+    ULONG Pin, GUID* SignalProcessingModes, ULONG* NumSignalProcessingModes)
+{
+    PAGED_CODE();
+    if (NumSignalProcessingModes == nullptr || Pin >= RTL_NUMBER_OF(g_DgxWavePins)) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    if (Pin != 0) {
+        *NumSignalProcessingModes = 0;
+        return STATUS_NOT_SUPPORTED;
+    }
+    const GUID modes[] = {
+        AUDIO_SIGNALPROCESSINGMODE_DEFAULT,
+        AUDIO_SIGNALPROCESSINGMODE_MEDIA,
+        AUDIO_SIGNALPROCESSINGMODE_MOVIE
+    };
+    constexpr ULONG count = RTL_NUMBER_OF(modes);
+    if (SignalProcessingModes != nullptr && *NumSignalProcessingModes < count) {
+        *NumSignalProcessingModes = count;
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+    if (SignalProcessingModes != nullptr) {
+        RtlCopyMemory(SignalProcessingModes, modes, sizeof(modes));
+    }
+    *NumSignalProcessingModes = count;
+    return STATUS_SUCCESS;
+}
+#endif
 
 STDMETHODIMP_(ULONG) DgxWaveMiniport::AddRef()
 {
