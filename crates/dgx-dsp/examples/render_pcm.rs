@@ -11,7 +11,9 @@ use std::{env, fs, io};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args().collect();
     if args.len() != 5 {
-        return Err("Usage: render_pcm <6|8> <hrtf-f64.raw> <input-f32.raw> <output-f32.raw>".into());
+        return Err(
+            "Usage: render_pcm <6|8> <hrtf-f64.raw> <input-f32.raw> <output-f32.raw>".into(),
+        );
     }
     let channels: usize = args[1].parse()?;
     let raw = fs::read(&args[2])?;
