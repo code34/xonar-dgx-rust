@@ -99,7 +99,17 @@ jobs:
           name: dgx-apo-com-smoke-windows-x64
           path: artifacts/apo-validated
       - run: cargo build -p dgx-kernel-ffi --target x86_64-pc-windows-msvc --release
-      - run: msbuild windows/adapter/adapter.vcxproj -restore -p:Configuration=Release -p:Platform=x64 -p:SignMode=Off -p:ApiValidator_Enable=false -verbosity:minimal
+      - run: msbuild windows/adapter/adapter.vcxproj -restore -p:Configuration=Release -p:Platform=x64 -p:SignMode=Off -p:ApiValidator_Enable=false -p:DgxVirtualHeadphone=true -verbosity:minimal
+      - name: Validate virtual-headphone kernel API surface
+        shell: pwsh
+        run: |
+          $wdk = Join-Path $env:USERPROFILE '.nuget\packages\microsoft.windows.wdk.x64\10.0.28000.2526\c'
+          $toolDir = Join-Path $wdk 'bin\10.0.28000.0\x64'
+          $ddis = Join-Path $wdk 'build\10.0.28000.0\universalDDIs\x64'
+          $tool = Join-Path $toolDir 'ApiValidator.exe'
+          if (-not (Test-Path $tool)) { throw 'ApiValidator missing' }
+          & $tool '-DriverPackagePath:artifacts/wdk/Release/xonar_dgx_probe.sys' "-SupportedApiXmlFiles:$(Join-Path $ddis 'UniversalDDIs.xml')" "-ModuleWhiteListXmlFiles:$(Join-Path $ddis 'ModuleWhiteList.xml')" "-ApiExtractorExePath:$toolDir"
+          if ($LASTEXITCODE -ne 0) { throw 'Virtual headphone kernel API validation failed' }
       - name: Validate component and parent driver INF and create unsigned catalogs
         shell: pwsh
         run: |
