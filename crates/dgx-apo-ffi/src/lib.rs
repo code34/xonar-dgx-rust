@@ -64,7 +64,8 @@ pub unsafe extern "C" fn dgx_apo_create(
 /// One call per buffer. Returns overload count, or -1 on invalid arguments.
 /// # Safety
 /// Context must be a live handle from create, exclusively owned by caller.
-/// Buffers must be valid, initialized, non-overlapping with context and each
+/// Input must be initialized and readable; output may be uninitialized but
+/// must be writable. Both buffers must be disjoint from context and each
 /// other. No concurrent processing, destruction or mutation of the context.
 #[no_mangle]
 pub unsafe extern "C" fn dgx_apo_process(
@@ -73,7 +74,13 @@ pub unsafe extern "C" fn dgx_apo_process(
     output: *mut f32,
     frames: u32,
 ) -> i32 {
-    if !aligned(context) || !aligned(input) || !aligned(output) {
+    if !aligned(context) {
+        return -1;
+    }
+    if frames == 0 {
+        return 0;
+    }
+    if !aligned(input) || !aligned(output) {
         return -1;
     }
     let ctx = unsafe { &mut *context };
@@ -92,6 +99,9 @@ pub unsafe extern "C" fn dgx_apo_process(
     if (input as usize) < out_end && (output as usize) < in_end {
         return -1;
     }
+    // The host may supply uninitialized output storage. Initialize it before
+    // forming a Rust reference to f32 values; no allocation or lock is used.
+    unsafe { ptr::write_bytes(output, 0, out_len) };
     let input = unsafe { slice::from_raw_parts(input, in_len) };
     let output = unsafe { slice::from_raw_parts_mut(output.cast::<[f32; 2]>(), frames) };
     ctx.dsp.process(input, output).map_or(-1, |n| n as i32)
@@ -142,17 +152,21 @@ mod tests {
         };
         assert!(!context.is_null());
         let input = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-        let mut output = [0.0; 2];
+        let mut output = [mem::MaybeUninit::<f32>::uninit(); 2];
         unsafe {
             assert_eq!(
-                dgx_apo_process(context, input.as_ptr(), output.as_mut_ptr(), 97),
+                dgx_apo_process(context, input.as_ptr(), output.as_mut_ptr().cast(), 97),
                 -1
             );
             assert_eq!(
-                dgx_apo_process(context, input.as_ptr(), output.as_mut_ptr(), 1),
+                dgx_apo_process(context, input.as_ptr(), output.as_mut_ptr().cast(), 1),
                 0
             );
-            assert_eq!(output, [0.5, 0.0]);
+            assert_eq!(output.map(|sample| sample.assume_init()), [0.5, 0.0]);
+            assert_eq!(dgx_apo_process(context, ptr::null(), ptr::null_mut(), 0), 0);
+            let mut overlap = [0.0_f32; 6];
+            let buffer = overlap.as_mut_ptr();
+            assert_eq!(dgx_apo_process(context, buffer, buffer, 1), -1);
             dgx_apo_destroy(context);
         }
     }
