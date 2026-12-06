@@ -1,7 +1,11 @@
 //! User-mode ABI for the Windows APO. No kernel dependencies.
 #![allow(unsafe_code)]
 
-use dgx_dsp::{eq::Band, pipeline::SurroundLayout, prepared::{PreparedHeadphone, PROFILE_BYTES}};
+use dgx_dsp::{
+    eq::Band,
+    pipeline::SurroundLayout,
+    prepared::{PreparedHeadphone, PROFILE_BYTES},
+};
 use std::{mem, ptr, slice};
 
 pub struct DgxContext {
@@ -40,12 +44,21 @@ pub unsafe extern "C" fn dgx_apo_create(
     };
     let profile = unsafe { slice::from_raw_parts(profile, profile_len) };
     let gains = unsafe { slice::from_raw_parts(gains, 10) };
-    let frequencies = [31.5, 63.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0];
-    let bands = core::array::from_fn(|i| Band { hz: frequencies[i], q: 1.4, db: gains[i] });
+    let frequencies = [
+        31.5, 63.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0,
+    ];
+    let bands = core::array::from_fn(|i| Band {
+        hz: frequencies[i],
+        q: 1.4,
+        db: gains[i],
+    });
     let Some(dsp) = PreparedHeadphone::new(rate, layout, profile, bands, headroom_db) else {
         return ptr::null_mut();
     };
-    Box::into_raw(Box::new(DgxContext { dsp, max_frames: max_frames as usize }))
+    Box::into_raw(Box::new(DgxContext {
+        dsp,
+        max_frames: max_frames as usize,
+    }))
 }
 
 /// One call per buffer. Returns overload count, or -1 on invalid arguments.
@@ -104,14 +117,29 @@ mod tests {
         profile[..8].copy_from_slice(&0.5_f64.to_le_bytes());
         let gains = [0.0; 10];
         let context = unsafe {
-            dgx_apo_create(48000, 6, 0x3f, 96, profile.as_ptr(), profile.len(), gains.as_ptr(), 0.0)
+            dgx_apo_create(
+                48000,
+                6,
+                0x3f,
+                96,
+                profile.as_ptr(),
+                profile.len(),
+                gains.as_ptr(),
+                0.0,
+            )
         };
         assert!(!context.is_null());
         let input = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
         let mut output = [0.0; 2];
         unsafe {
-            assert_eq!(dgx_apo_process(context, input.as_ptr(), output.as_mut_ptr(), 97), -1);
-            assert_eq!(dgx_apo_process(context, input.as_ptr(), output.as_mut_ptr(), 1), 0);
+            assert_eq!(
+                dgx_apo_process(context, input.as_ptr(), output.as_mut_ptr(), 97),
+                -1
+            );
+            assert_eq!(
+                dgx_apo_process(context, input.as_ptr(), output.as_mut_ptr(), 1),
+                0
+            );
             assert_eq!(output, [0.5, 0.0]);
             dgx_apo_destroy(context);
         }
