@@ -1,5 +1,5 @@
 //! Offline audition: little-endian interleaved f32 PCM, canonical 8-channel input.
-//! HRTF file contains 8 x 2 x 128 little-endian f64 coefficients.
+//! HRTF file contains 8 x 2 x 512 little-endian f64 coefficients.
 use dgx_dsp::{
     binaural::Binaural,
     eq::{Band, StereoEq},
@@ -17,10 +17,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let channels: usize = args[1].parse()?;
     let raw = fs::read(&args[2])?;
-    if raw.len() != 8 * 2 * 128 * 8 {
-        return Err("Expected exactly 2048 f64 coefficients".into());
+    if raw.len() != 8 * 2 * 512 * 8 {
+        return Err("Expected exactly 8192 f64 coefficients".into());
     }
-    let mut kernels = [[[0.0; 128]; 2]; 8];
+    let mut kernels = [[[0.0; 512]; 2]; 8];
     for (tap, bytes) in kernels
         .iter_mut()
         .flatten()
