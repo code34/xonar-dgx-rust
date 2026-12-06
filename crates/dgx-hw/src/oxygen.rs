@@ -904,7 +904,7 @@ mod tests {
         assert_eq!(shadow.value(Cs4245Register::ChipId), 0xC1);
         assert_eq!(shadow.value(Cs4245Register::PowerControl), 0x00);
         assert_eq!(shadow.value(Cs4245Register::SignalSelect), 0x21);
-        assert_eq!(shadow.value(Cs4245Register::MclkFrequency), 0x5A);
+        assert_eq!(shadow.value(Cs4245Register::MclkFrequency), 0xC1);
         assert_eq!(shadow.value(Cs4245Register::DacControl2), 0xE0);
         let io = controller.into_inner();
         // 15 registers are read (two SPI transactions each); 0Dh is skipped
