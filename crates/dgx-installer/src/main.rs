@@ -389,9 +389,7 @@ fn install(inf: &Path, component: Option<&Path>, lab: bool) -> Result<(), String
         None
     };
     let staged_inf = record_stage(&recovery, &inf, "experimental_inf", "driver-staged.inf")?;
-    if driver()? != current {
-        return Err("Active driver changed during preparation; no binding attempted.".into());
-    }
+    verify_active_original(&current.0, &original)?;
     let output = Command::new("pnputil.exe")
         .args(["/add-driver", inf_path, "/install"])
         .output()
@@ -402,35 +400,16 @@ fn install(inf: &Path, component: Option<&Path>, lab: bool) -> Result<(), String
         return Err("Windows rejected package; ASUS driver restored.".into());
     }
 
-    let after = match driver() {
-        Ok(info) => info,
-        Err(error) => {
-            return match restore(&recovery) {
-                Ok(()) => Err(format!(
-                    "Could not verify the active driver ({error}); the ASUS package was restored."
-                )),
-                Err(rollback_error) => Err(format!(
-                    "Could not verify the active driver ({error}); automatic ASUS restoration failed ({rollback_error}). Backup retained at {}.",
-                    recovery.display()
-                )),
-            };
-        }
-    };
-    if !after.1.to_ascii_lowercase().contains("code34")
-        || !after.0.eq_ignore_ascii_case(&staged_inf)
-        || after.2 != "True"
-    {
+    if let Err(error) = wait_binding(&staged_inf, "xonar_dgx_probe") {
         return match restore(&recovery) {
-            Ok(()) => Err(
-                "The exact staged experimental INF was not verified; the ASUS package was restored."
-                    .into(),
-            ),
-            Err(rollback_error) => Err(format!(
-                "Experimental driver binding was not verified and automatic ASUS restoration failed ({rollback_error}). Backup retained at {}.",
+            Ok(()) => Err(format!("Experimental binding failed ({error}); ASUS restored.")),
+            Err(rollback) => Err(format!(
+                "Experimental binding failed ({error}); rollback failed ({rollback}). Backup: {}",
                 recovery.display()
             )),
         };
     }
+    verify_published_inf(&staged_inf, &recovery.join("driver-staged.inf"))?;
     if let Some(name) = component_inf {
         if let Err(error) = verify_component(&name) {
             return match restore(&recovery) {
@@ -452,19 +431,19 @@ fn verify_component(name: &str) -> Result<(), String> {
     if !valid_published_inf(name) {
         return Err("Invalid component INF.".into());
     }
-    // A component hardware ID differs from its SWD instance ID. Check both the
-    // hardware ID and parent, then the active signed INF and device status.
+    // Query live PnP properties. WMI Win32_PnPSignedDriver can lag a binding
+    // change and incorrectly report IsSigned=false for catalog-signed packages.
     let command = format!(
-        "$ErrorActionPreference='Stop'; $p=@(Get-PnpDevice -PresentOnly | Where-Object {{$_.InstanceId -like '{}*'}}); if ($p.Count -ne 1) {{ exit 7 }}; $d=@(Get-CimInstance Win32_PnPSignedDriver | Where-Object {{$_.InfName -eq '{}' -and $_.IsSigned -eq $true -and $_.DriverProviderName -eq 'code34'}}); $found=@(foreach($i in $d) {{ $node=Get-PnpDevice -InstanceId $i.DeviceID -ErrorAction SilentlyContinue; if($node -and $node.Status -eq 'OK') {{ $ids=(Get-PnpDeviceProperty -InstanceId $i.DeviceID -KeyName DEVPKEY_Device_HardwareIds).Data; $parent=(Get-PnpDeviceProperty -InstanceId $i.DeviceID -KeyName DEVPKEY_Device_Parent).Data; if($ids -contains '{}' -and $parent -eq $p[0].InstanceId) {{ $i }} }} }}); if($found.Count -ne 1) {{ exit 8 }}; 'OK'",
-        ID, name, COMPONENT_ID
+        "$ErrorActionPreference='Stop'; $p=@(Get-PnpDevice -PresentOnly | Where-Object {{$_.InstanceId -like '{}*'}}); if ($p.Count -ne 1) {{ exit 7 }}; $found=@(foreach($node in (Get-PnpDevice -PresentOnly -Class SoftwareComponent)) {{ if($node.Status -ne 'OK') {{ continue }}; $ids=(Get-PnpDeviceProperty -InstanceId $node.InstanceId -KeyName DEVPKEY_Device_HardwareIds -ErrorAction SilentlyContinue).Data; $parent=(Get-PnpDeviceProperty -InstanceId $node.InstanceId -KeyName DEVPKEY_Device_Parent -ErrorAction SilentlyContinue).Data; $inf=(Get-PnpDeviceProperty -InstanceId $node.InstanceId -KeyName DEVPKEY_Device_DriverInfPath -ErrorAction SilentlyContinue).Data; if($ids -contains '{}' -and $parent -eq $p[0].InstanceId -and $inf -eq '{}') {{ $node }} }}); if($found.Count -ne 1) {{ exit 8 }}; 'OK'",
+        ID, COMPONENT_ID, name
     );
-    for _ in 0..10 {
+    for _ in 0..15 {
         if ps(&command).is_ok_and(|value| value.trim() == "OK") {
             return Ok(());
         }
         std::thread::sleep(std::time::Duration::from_secs(1));
     }
-    Err("Signed APO component is not active on the DGX parent.".into())
+    Err("Recorded APO component is not active on the DGX parent.".into())
 }
 
 fn read_inf_text(path: &Path) -> Result<String, String> {
@@ -532,8 +511,9 @@ fn verify_original_catalog(inf: &Path) -> Result<(), String> {
 }
 
 fn verify_active_original(published: &str, saved: &Path) -> Result<(), String> {
-    if !legacy_service()?.eq_ignore_ascii_case("cmudaxp") {
-        return Err("Original DGX service is not active.".into());
+    let active = pnp_binding()?;
+    if !binding_matches(&active, published, "cmudaxp") {
+        return Err("Original DGX INF/service is not active and healthy.".into());
     }
     verify_published_inf(published, saved)?;
     verify_original_catalog(saved)
@@ -672,7 +652,7 @@ fn restore(directory: &Path) -> Result<(), String> {
     {
         return Err("ASUS backup identity changed.".into());
     }
-    let current = driver()?;
+    let current = pnp_binding()?;
 
     verify_original_catalog(&saved_inf_path)?;
     if current.0.eq_ignore_ascii_case(&original_inf) {
@@ -686,8 +666,8 @@ fn restore(directory: &Path) -> Result<(), String> {
         println!("ASUS driver already active.");
         return Ok(());
     }
-    if !current.1.to_ascii_lowercase().contains("code34") {
-        return Err("Active provider is not code34; refusing to remove any driver.".into());
+    if !current.1.eq_ignore_ascii_case("xonar_dgx_probe") {
+        return Err("Active service is not xonar_dgx_probe; refusing to remove any driver.".into());
     }
     let staged_inf = staged_inf.ok_or("Recovery manifest has no staged experimental INF.")?;
     if !current.0.eq_ignore_ascii_case(&staged_inf) {
@@ -728,15 +708,12 @@ fn restore(directory: &Path) -> Result<(), String> {
     }
 
     let _ = Command::new("pnputil.exe").args(["/scan-devices"]).output();
-    let verify = driver()?;
-    if !verify.0.eq_ignore_ascii_case(&original_inf) {
-        return Err("The exact original ASUS package could not be verified; retain backup for offline recovery.".into());
-    }
+    wait_binding(&original_inf, "cmudaxp")?;
     verify_active_original(&original_inf, &saved_inf_path)?;
     if let Some(name) = &component_inf {
         remove_recorded_package(name, &directory.join("component-staged.inf"), true)?;
     }
-    println!("ASUS driver restored and verified: {}", verify.0);
+    println!("ASUS driver restored and verified: {original_inf}");
     Ok(())
 }
 
@@ -758,6 +735,46 @@ fn remove_recorded_package(name: &str, saved: &Path, uninstall: bool) -> Result<
         ));
     }
     Ok(())
+}
+
+// Live device-node state is authoritative for the bound INF/service.
+// WMI driver signature metadata is only informational.
+fn pnp_binding() -> Result<(String, String, u32), String> {
+    let command = format!(
+        "$ErrorActionPreference='Stop'; $p=@(Get-PnpDevice -PresentOnly | Where-Object {{$_.InstanceId -like '{}*'}}); if ($p.Count -ne 1) {{ exit 7 }}; $inf=(Get-PnpDeviceProperty -InstanceId $p[0].InstanceId -KeyName DEVPKEY_Device_DriverInfPath).Data; $svc=(Get-PnpDeviceProperty -InstanceId $p[0].InstanceId -KeyName DEVPKEY_Device_Service).Data; $code=(Get-PnpDeviceProperty -InstanceId $p[0].InstanceId -KeyName DEVPKEY_Device_ProblemCode).Data; Write-Output \"$inf|$svc|$code\"",
+        ID
+    );
+    let output = ps(&command)?;
+    let fields: Vec<&str> = output.trim().split('|').collect();
+    if fields.len() != 3 || !valid_published_inf(fields[0]) || fields[1].is_empty() {
+        return Err(format!("Invalid live PnP binding: {output}"));
+    }
+    Ok((
+        fields[0].into(),
+        fields[1].into(),
+        fields[2].parse::<u32>().map_err(err)?,
+    ))
+}
+
+fn binding_matches(binding: &(String, String, u32), inf: &str, service: &str) -> bool {
+    binding.0.eq_ignore_ascii_case(inf)
+        && binding.1.eq_ignore_ascii_case(service)
+        && binding.2 == 0
+}
+
+fn wait_binding(inf: &str, service: &str) -> Result<(), String> {
+    let mut last = String::new();
+    for _ in 0..15 {
+        match pnp_binding() {
+            Ok(binding) if binding_matches(&binding, inf, service) => return Ok(()),
+            Ok(binding) => last = format!("{binding:?}"),
+            Err(error) => last = error,
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    Err(format!(
+        "Expected live binding {inf}/{service}, last state: {last}"
+    ))
 }
 
 fn driver() -> Result<(String, String, String), String> {
@@ -832,7 +849,17 @@ fn err(error: impl std::fmt::Display) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{original_catalog_declared, valid_published_inf};
+    use super::{binding_matches, original_catalog_declared, valid_published_inf};
+
+    #[test]
+    fn live_binding_requires_inf_service_and_no_problem() {
+        let good = ("oem66.inf".into(), "xonar_dgx_probe".into(), 0);
+        assert!(binding_matches(&good, "OEM66.INF", "xonar_dgx_probe"));
+        assert!(!binding_matches(&good, "oem22.inf", "xonar_dgx_probe"));
+        assert!(!binding_matches(&good, "oem66.inf", "cmudaxp"));
+        let failed = (good.0, good.1, 10);
+        assert!(!binding_matches(&failed, "oem66.inf", "xonar_dgx_probe"));
+    }
 
     #[test]
     fn legacy_x64_catalog_is_identified() {
