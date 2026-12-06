@@ -106,6 +106,6 @@ Microsoft references:
 
 ## Validation status and remaining gates
 
-The WDK compile and x64 ApiValidator passed on commit `c96e74f3819ec23230a98ac378ee175f259413d2`. InfVerif did not run: the CI step used an incorrect hard-coded tool path and failed before invoking the validator. The workflow now searches the installed Windows Kits tools and the WDK NuGet package for `InfVerif.exe`; that corrected discovery and the INF's actual /w validation still require a successful CI run. The earlier InfVerif pass on commit `6d9c1a43` predates the latest driver changes and is not sufficient validation of the current package.
+The complete WDK pipeline passed on commit `15b206a711a450a2fcecf2f638868b70c2de9527` (workflow [47622627479](https://github.com/code34/xonar-dgx-rust/actions/runs/47622627479)): WDK compile, x64 ApiValidator, InfVerif `/w`, x64 PE verification and unsigned INF/CAT/SYS package generation. Rust tests, Clippy and the recovery utility build also passed. That commit predates the later DMA-stop and D0/Dx power-management changes. The current source therefore still requires a fresh full CI pass; workflow [47623340994](https://github.com/code34/xonar-dgx-rust/actions/runs/47623340994) is running against commit `12ffdf87083a6fca0fdd67a56cb832f4cb40f0dd`.
 
 No physical-card test has been performed. The package is unsigned and has not been installed. Do not treat compilation or static validation as proof of stability or as a guarantee against bug checks.
