@@ -143,8 +143,14 @@ mod tests {
             } else {
                 SurroundLayout::FiveOne
             };
-            assert_eq!(native.process_interleaved(wrong, &packed, &mut actual), None);
-            assert_eq!(native.process_interleaved(layout, &packed[..1], &mut actual), None);
+            assert_eq!(
+                native.process_interleaved(wrong, &packed, &mut actual),
+                None
+            );
+            assert_eq!(
+                native.process_interleaved(layout, &packed[..1], &mut actual),
+                None
+            );
             assert_eq!(reference.process(&input, &mut expected), Some(0));
             assert_eq!(
                 native.process_interleaved(layout, &packed[..channels], &mut actual[..1]),
