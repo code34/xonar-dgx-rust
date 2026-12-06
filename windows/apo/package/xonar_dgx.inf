@@ -3,7 +3,7 @@ Signature="$WINDOWS NT$"
 Class=MEDIA
 ClassGuid={4D36E96C-E325-11CE-BFC1-08002BE10318}
 Provider=%Provider%
-DriverVer=12/06/2026,0.1.2.0
+DriverVer=12/06/2026,0.1.3.0
 CatalogFile=xonar_dgx_apo_probe.cat
 PnpLockdown=1
 
@@ -40,6 +40,8 @@ AddReg=DgxWaveRender_AddReg
 [DgxWaveRender_AddReg]
 HKR,,CLSID,,%KSProxy_CLSID%
 HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_SPEAKER%
+; Logical 7.1 speaker configuration exposed to games; physical output remains stereo.
+HKR,EP\0,%PKEY_AudioEndpoint_PhysicalSpeakers%,0x00010001,0x0000063F
 ; Serialized VT_BLOB: WAVEFORMATEXTENSIBLE PCM, 8 channels, 48 kHz,
 ; 24 valid bits in 32-bit containers, 7.1 surround mask 0x63f.
 HKR,EP\0,%PKEY_AudioEngine_OEMFormat%,0x00000001,41,00,00,00,28,00,00,00,fe,ff,08,00,80,bb,00,00,00,70,17,00,20,00,20,00,16,00,18,00,3f,06,00,00,01,00,00,00,00,00,10,00,80,00,00,aa,00,38,9b,71
@@ -106,6 +108,7 @@ PKEY_FX_StreamEffectClsid="{D04E05A6-594B-4FB6-A80D-01AF5EED7D1D},5"
 PKEY_SFX_Modes="{D3993A3F-99C2-4402-B5EC-A92A0367664B},5"
 AudioModeDefault="{C18E2F7E-933D-4965-B7D1-1EEF228D2AF3}"
 PKEY_AudioEndpoint_Association="{1DA5D803-D492-4EDD-8C23-E0C0FFEE7F0E},2"
+PKEY_AudioEndpoint_PhysicalSpeakers="{1DA5D803-D492-4EDD-8C23-E0C0FFEE7F0E},3"
 PKEY_AudioEngine_OEMFormat="{E4870E26-3CC5-4CD2-BA46-CA0A9A70ED04},3"
 AudioModeMedia="{4780004E-7133-41D8-8C74-660DADD2C0EE}"
 AudioModeMovie="{B26FEB0D-EC94-477C-9494-D1AB8E753F6E}"
