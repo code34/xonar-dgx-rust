@@ -13,6 +13,7 @@ def main():
     p.add_argument("output", type=Path)
     p.add_argument("--layout", choices=["5.1", "7.1"], required=True)
     p.add_argument("--rate", type=int, default=48000)
+    p.add_argument("--raw", action="store_true", help="Export 128-tap little-endian f64 for render_pcm")
     args = p.parse_args()
     angles = [30, -30, 0, None, 110, -110] if args.layout == "5.1" else [30, -30, 0, None, 150, -150, 90, -90]
     with h5py.File(args.sofa, "r") as f:
@@ -50,6 +51,14 @@ def main():
                 raise ValueError(f"No measurement within five degrees of {az}")
             kernels[ch] = ir[i]
             selected.append((ch, xyz[i].tolist()))
+    if args.raw:
+        if args.rate != 48000 or taps > 128:
+            raise ValueError("Offline renderer requires 48 kHz and at most 128 taps; no truncation")
+        padded = np.zeros((8, 2, 128), dtype="<f8")
+        padded[:, :, :taps] = kernels
+        with args.output.open("xb") as out:
+            out.write(padded.tobytes())
+        return
     def rust_array(a):
         if a.ndim == 1:
             return "[" + ", ".join(format(float(x), ".17e") for x in a) + "]"
