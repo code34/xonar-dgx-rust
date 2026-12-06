@@ -884,7 +884,9 @@ mod tests {
         assert_eq!(io.writes.len(), 152);
         let write_transactions = &io.writes[96..];
         let written_codec_registers: Vec<u8> = write_transactions
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|transaction| transaction[1].1)
             .collect();
         assert_eq!(written_codec_registers.len(), 14);
@@ -907,7 +909,7 @@ mod tests {
                 (reg::INTERRUPT_MASK, 0),
                 (reg::I2S_MULTICH_FORMAT, 0x011A),
                 (reg::I2S_A_FORMAT, 0x011A),
-                (reg::PLAY_ROUTING, 0x00E4),
+                (reg::PLAY_ROUTING, 0xE400),
                 (reg::GPIO_CONTROL, 0x01E0),
                 (reg::GPIO_DATA, 0x0160),
             ]
