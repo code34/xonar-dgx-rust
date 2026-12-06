@@ -390,10 +390,7 @@ impl Cs4245Shadow {
         // DS656F5 §4.1: program the codec while global PDN is set, then
         // clear PDN only after every configuration register is ready.
         let power_control = self.values[Cs4245Register::PowerControl as usize];
-        controller.write_cs4245_register(
-            Cs4245Register::PowerControl,
-            power_control | 0x01,
-        )?;
+        controller.write_cs4245_register(Cs4245Register::PowerControl, power_control | 0x01)?;
 
         for register in CS4245_REGISTERS {
             // Chip ID (01h) is read-only; Power Control (02h) is sequenced
@@ -411,10 +408,7 @@ impl Cs4245Shadow {
         }
 
         // Power-up is deliberately the final codec register write.
-        controller.write_cs4245_register(
-            Cs4245Register::PowerControl,
-            power_control & !0x01,
-        )?;
+        controller.write_cs4245_register(Cs4245Register::PowerControl, power_control & !0x01)?;
         Ok(())
     }
 
