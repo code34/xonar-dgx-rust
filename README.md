@@ -2,7 +2,7 @@
 
 Rust-first research project for an independent ASUS Xonar DGX audio driver and audio stack targeting Windows 10 22H2 x64.
 
-**Status: WaveRT render/capture source implementation in progress. The driver is unsigned, not packaged for installation, and has not been validated on the physical Xonar DGX. Do not install the CI artifact.**
+**Status: WaveRT render/capture source implementation in progress. CI builds a recovery-aware installer and an unsigned INF/CAT/SYS package for signing. The driver is not yet installable under normal Windows security policy and has not been validated on the physical Xonar DGX. Do not install the unsigned package.**
 
 ## Confirmed target identity
 
