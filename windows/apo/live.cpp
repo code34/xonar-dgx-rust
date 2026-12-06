@@ -13,6 +13,7 @@
 #include <stdexcept>
 #include <cwchar>
 #include <iterator>
+#include <cmath>
 using Microsoft::WRL::ComPtr;
 
 namespace {
@@ -185,6 +186,95 @@ UINT number(const wchar_t* s, UINT maximum) {
     if (*end || n > maximum) throw std::runtime_error("Invalid numeric argument");
     return static_cast<UINT>(n);
 }
+// Play eight separate, quiet identification tones through the actual shared
+// audio graph. No raw/exclusive flags, no endpoint changes, no direct APO load.
+// Hearing all channels proves they reach the headset, not HRTF fidelity.
+int test71(IMMDevice* d) {
+    const auto friendly = name(d);
+    if (friendly.find(L"Xonar DGX Rust") == std::wstring::npos)
+        throw std::runtime_error("Select the experimental Xonar DGX Rust endpoint.");
+    auto c = client(d);
+    auto f = mix(c.Get());
+    std::wprintf(L"Endpoint: %ls | mix %u channels %lu Hz mask 0x%lx\n",
+        friendly.c_str(), f->nChannels, f->nSamplesPerSec, mask(*f));
+    if (!float48(*f) || f->nChannels != 8 || mask(*f) != 0x63f)
+        throw std::runtime_error("Configure Windows for 7.1, 48 kHz first; the mix format must be float32 7.1.");
+    ComPtr<IAudioClient2> c2;
+    require(c.As(&c2), "IAudioClient2");
+    AudioClientProperties props{};
+    props.cbSize = sizeof(props);
+    props.bIsOffload = FALSE;
+    props.eCategory = AudioCategory_Media;
+    props.Options = AUDCLNT_STREAMOPTIONS_NONE;
+    require(c2->SetClientProperties(&props), "SetClientProperties (Media, non-RAW)");
+    WAVEFORMATEX* alternative = nullptr;
+    HRESULT supported = c->IsFormatSupported(AUDCLNT_SHAREMODE_SHARED, f.get(), &alternative);
+    CoTaskMemFree(alternative);
+    std::wprintf(L"Shared 7.1 support HRESULT=0x%08lx\n", static_cast<unsigned long>(supported));
+    if (supported != S_OK) throw std::runtime_error("Exact shared 7.1 float format not supported.");
+    Event event;
+    require(c->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+        1000000, 0, f.get(), nullptr), "Initialize shared 7.1");
+    require(c->SetEventHandle(event.value), "SetEventHandle");
+    UINT32 size = 0;
+    require(c->GetBufferSize(&size), "GetBufferSize");
+    if (!size) throw std::runtime_error("Zero buffer size.");
+    ComPtr<IAudioRenderClient> render;
+    require(c->GetService(IID_PPV_ARGS(&render)), "GetService render");
+    BYTE* initial = nullptr;
+    require(render->GetBuffer(size, &initial), "Initial buffer");
+    require(render->ReleaseBuffer(size, AUDCLNT_BUFFERFLAGS_SILENT), "Initial silence");
+    constexpr UINT32 slot = Rate * 2;
+    constexpr UINT32 tone = Rate;
+    constexpr UINT32 ramp = Rate / 100;
+    constexpr UINT32 total = 8 * slot;
+    const wchar_t* labels[] = {L"Front left",L"Front right",L"Center",L"LFE",
+        L"Back left",L"Back right",L"Side left",L"Side right"};
+    std::wprintf(L"Shared MEDIA stream, non-RAW. 16 seconds, one channel at a time, -36 dBFS peak.\n");
+    std::fflush(stdout);
+    require(c->Start(), "Start shared 7.1");
+    AudioStop stop{c.Get()};
+    UINT32 written = 0, last = 8;
+    while (written < total && !InterlockedCompareExchange(&stopped,0,0)) {
+        const DWORD wait = WaitForSingleObject(event.value, 2000);
+        if (wait != WAIT_OBJECT_0) throw std::runtime_error("Audio render event timeout/failure");
+        UINT32 padding = 0;
+        require(c->GetCurrentPadding(&padding), "GetCurrentPadding");
+        if (padding > size) throw std::runtime_error("Invalid render padding");
+        const UINT32 frames = (std::min)(size - padding, total - written);
+        if (!frames) continue;
+        BYTE* data = nullptr;
+        require(render->GetBuffer(frames, &data), "GetBuffer");
+        auto* samples = reinterpret_cast<float*>(data);
+        for (UINT32 i=0; i<frames; ++i) {
+            const UINT32 ch = (written+i)/slot, p = (written+i)%slot;
+            if (ch != last) {
+                std::wprintf(L"%u/8: %ls\n", ch+1, labels[ch]);
+                std::fflush(stdout);
+                last = ch;
+            }
+            float sample = 0.0f;
+            if (p < tone) {
+                const double envelope = (std::min)(1.0, static_cast<double>((std::min)(p,tone-1-p))/ramp);
+                const double hz = ch == 3 ? 80.0 : 440.0;
+                sample = static_cast<float>(0.015 * envelope * std::sin(6.283185307179586 * hz * p / Rate));
+            }
+            for (UINT32 j=0; j<8; ++j) samples[8*i+j] = j == ch ? sample : 0.0f;
+        }
+        require(render->ReleaseBuffer(frames,0), "ReleaseBuffer");
+        written += frames;
+    }
+    // Drain queued samples without an unbounded wait.
+    for (unsigned i=0; i<100 && !InterlockedCompareExchange(&stopped,0,0); ++i) {
+        UINT32 padding = 0;
+        require(c->GetCurrentPadding(&padding), "Drain padding");
+        if (!padding) break;
+        Sleep(20);
+    }
+    std::wprintf(L"Submitted %u frames. Report which of the eight tones were audible.\n",written);
+    return written == total ? 0 : 3;
+}
+
 int run(IMMDevice* source, IMMDevice* sink, UINT seconds) {
     auto cap = client(source), play = client(sink);
     auto in = mix(cap.Get()), out = mix(play.Get());
@@ -326,7 +416,12 @@ int wmain(int argc, wchar_t** argv) {
         require(enumerator->EnumAudioEndpoints(eRender,DEVICE_STATE_ACTIVE,&devices),"Enumerate outputs");
         UINT count=0; require(devices->GetCount(&count),"Endpoint count");
         if (argc==1 || (argc==2&&!std::wcscmp(argv[1],L"--list"))) { list(devices.Get(),count); return 0; }
-        if (argc!=4 || count<2) { std::puts("Usage: DgxLive.exe SOURCE_INDEX OUTPUT_INDEX SECONDS (1..120). Use --list first."); return 2; }
+        if (argc==3 && !std::wcscmp(argv[1],L"--test-71")) {
+            if (!count) throw std::runtime_error("No active endpoints");
+            SetConsoleCtrlHandler(stop_handler,TRUE);
+            return test71(device(devices.Get(),number(argv[2],count-1)).Get());
+        }
+        if (argc!=4 || count<2) { std::puts("Usage: DgxLive.exe SOURCE_INDEX OUTPUT_INDEX SECONDS (1..120). Use --list first; --test-71 INDEX plays quiet 7.1 tones via Windows."); return 2; }
         UINT a=number(argv[1],count-1),b=number(argv[2],count-1),seconds=number(argv[3],120);
         if (a==b||!seconds) throw std::runtime_error("Distinct source and output required.");
         SetConsoleCtrlHandler(stop_handler,TRUE);
