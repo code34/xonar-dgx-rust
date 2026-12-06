@@ -304,7 +304,9 @@ impl<I: RegisterIo> OxygenController<I> {
     }
 }
 
-pub const CS4245_REGISTERS: [Cs4245Register; 16] = [
+// Readable shadow registers, excluding 0Dh: reading Interrupt Status clears
+// its latched event flags, so initialization must not consume diagnostics.
+pub const CS4245_REGISTERS: [Cs4245Register; 15] = [
     Cs4245Register::ChipId,
     Cs4245Register::PowerControl,
     Cs4245Register::DacControl1,
@@ -317,7 +319,6 @@ pub const CS4245_REGISTERS: [Cs4245Register; 16] = [
     Cs4245Register::DacAControl,
     Cs4245Register::DacBControl,
     Cs4245Register::DacControl2,
-    Cs4245Register::InterruptStatus,
     Cs4245Register::InterruptMask,
     Cs4245Register::InterruptModeMsb,
     Cs4245Register::InterruptModeLsb,
@@ -879,10 +880,11 @@ mod tests {
         assert_eq!(shadow.value(Cs4245Register::MclkFrequency), 0x5A);
         assert_eq!(shadow.value(Cs4245Register::DacControl2), 0xE0);
         let io = controller.into_inner();
-        // 16 registers are read (two SPI transactions each), but only the
-        // 14 writable configuration registers are written back.
-        assert_eq!(io.writes.len(), 152);
-        let write_transactions = &io.writes[96..];
+        // 15 registers are read (two SPI transactions each); 0Dh is skipped
+        // because the datasheet defines its status bits as read-to-clear.
+        // Only the 14 writable configuration registers are written back.
+        assert_eq!(io.writes.len(), 146);
+        let write_transactions = &io.writes[90..];
         let written_codec_registers: Vec<u8> = write_transactions
             .as_chunks::<4>()
             .0
@@ -892,7 +894,7 @@ mod tests {
         assert_eq!(written_codec_registers.len(), 14);
         assert!(!written_codec_registers.contains(&0x01)); // Chip ID
         assert!(!written_codec_registers.contains(&0x0D)); // Interrupt Status
-        assert_eq!(io.delays_us.len(), 46);
+        assert_eq!(io.delays_us.len(), 44);
     }
 
     #[test]
