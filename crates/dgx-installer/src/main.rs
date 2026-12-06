@@ -346,10 +346,8 @@ fn install(inf: &Path, component: Option<&Path>, lab: bool) -> Result<(), String
     }
     admin()?;
     let current = driver()?;
-    if !current.1.to_ascii_lowercase().contains("asus") || current.2 != "True" {
-        return Err(
-            "A signed ASUS driver must be active before installation. No changes made.".into(),
-        );
+    if !valid_published_inf(&current.0) || !legacy_service()?.eq_ignore_ascii_case("cmudaxp") {
+        return Err("Original DGX driver must be active before installation.".into());
     }
     let (inf, data) = verified_inf(inf, "xonar_dgx.inf", ID)?;
     let uses_component = data.lines().any(|line| {
@@ -370,7 +368,9 @@ fn install(inf: &Path, component: Option<&Path>, lab: bool) -> Result<(), String
         verify_lab_signature(component_path)?;
     }
     let recovery = backup()?;
-    println!("Verified ASUS backup: {}", recovery.display());
+    let original = find_inf(&recovery.join("asus")).ok_or("Missing original INF")?;
+    verify_active_original(&current.0, &original)?;
+    println!("Verified original DGX catalog and INF: {}", recovery.display());
     let inf_path = inf.to_str().ok_or("Bad INF path")?;
 
     // Stage both packages and durably record exact identities before binding
@@ -483,16 +483,66 @@ fn read_inf_text(path: &Path) -> Result<String, String> {
     String::from_utf8(bytes.to_vec()).map_err(err)
 }
 
+fn legacy_service() -> Result<String, String> {
+    ps(&format!(
+        "$p=@(Get-CimInstance Win32_PnPEntity | Where-Object {{$_.DeviceID -like '{}*'}}); if ($p.Count -ne 1) {{ exit 7 }}; $p[0].Service",
+        ID
+    ))
+}
+
+fn original_catalog_declared(body: &str) -> bool {
+    body.lines().any(|line| {
+        let Some((key, value)) = line.split_once('=') else {
+            return false;
+        };
+        let key = key.trim();
+        (key.eq_ignore_ascii_case("CatalogFile")
+            || key.eq_ignore_ascii_case("CatalogFile.NTamd64"))
+            && value
+                .split(';')
+                .next()
+                .is_some_and(|v| v.trim().trim_matches('"').eq_ignore_ascii_case("cmudaxp64.cat"))
+    })
+}
+
+// WMI IsSigned may be false for this legacy catalog-signed package.
+// The original catalog, exact INF bytes and service are independently checked.
+// PnP validates package membership when staging; this is not a WHQL claim.
+fn verify_original_catalog(inf: &Path) -> Result<(), String> {
+    let body = read_inf_text(inf)?;
+    if !original_catalog_declared(&body) {
+        return Err("Original DGX x64 catalog declaration not found.".into());
+    }
+    let dir = inf.parent().ok_or("Invalid original INF path")?;
+    let catalog = dir.join("cmudaxp64.cat");
+    if !catalog.is_file() || !dir.join("cmudaxp64.sys").is_file() {
+        return Err("Original DGX catalog or driver missing from backup.".into());
+    }
+    let signature = ps(&format!(
+        "(Get-AuthenticodeSignature -LiteralPath '{}').Status",
+        catalog.display().to_string().replace("'", "''")
+    ))?;
+    if signature.trim() != "Valid" {
+        return Err(format!("Original DGX catalog signature is {signature}."));
+    }
+    Ok(())
+}
+
+fn verify_active_original(published: &str, saved: &Path) -> Result<(), String> {
+    if !legacy_service()?.eq_ignore_ascii_case("cmudaxp") {
+        return Err("Original DGX service is not active.".into());
+    }
+    verify_published_inf(published, saved)?;
+    verify_original_catalog(saved)
+}
+
 fn backup() -> Result<PathBuf, String> {
     admin()?;
     let current = driver()?;
     // Export is read-only with respect to the driver store and device binding.
     // Identify the original driver by its exact board ID and legacy service,
     // not by a localized vendor string or the WMI signature boolean.
-    let service = ps(&format!(
-        "$p=@(Get-CimInstance Win32_PnPEntity | Where-Object {{$_.DeviceID -like '{}*'}}); if ($p.Count -ne 1) {{ exit 7 }}; $p[0].Service",
-        ID
-    ))?;
+    let service = legacy_service()?;
     println!(
         "Active INF: {}; provider: {}; signed: {}; service: {}",
         current.0, current.1, current.2, service
@@ -503,7 +553,7 @@ fn backup() -> Result<PathBuf, String> {
         );
     }
     if current.2 != "True" {
-        println!("Warning: WMI does not report a signed driver. Export only; installation remains subject to signature checks.");
+        println!("Warning: WMI does not report a signed driver. Original catalog will be checked separately before installation.");
     }
 
     let base = PathBuf::from(env::var("ProgramData").map_err(err)?).join(ROOT);
@@ -621,10 +671,9 @@ fn restore(directory: &Path) -> Result<(), String> {
     }
     let current = driver()?;
 
-    if current.0.eq_ignore_ascii_case(&original_inf)
-        && current.1.to_ascii_lowercase().contains("asus")
-        && current.2 == "True"
-    {
+    verify_original_catalog(&saved_inf_path)?;
+    if current.0.eq_ignore_ascii_case(&original_inf) {
+        verify_active_original(&original_inf, &saved_inf_path)?;
         if let Some(name) = &staged_inf {
             remove_recorded_package(name, &directory.join("driver-staged.inf"), false)?;
         }
@@ -677,12 +726,10 @@ fn restore(directory: &Path) -> Result<(), String> {
 
     let _ = Command::new("pnputil.exe").args(["/scan-devices"]).output();
     let verify = driver()?;
-    if !verify.1.to_ascii_lowercase().contains("asus")
-        || !verify.0.eq_ignore_ascii_case(&original_inf)
-        || verify.2 != "True"
-    {
+    if !verify.0.eq_ignore_ascii_case(&original_inf) {
         return Err("The exact original ASUS package could not be verified; retain backup for offline recovery.".into());
     }
+    verify_active_original(&original_inf, &saved_inf_path)?;
     if let Some(name) = &component_inf {
         remove_recorded_package(name, &directory.join("component-staged.inf"), true)?;
     }
@@ -782,7 +829,16 @@ fn err(error: impl std::fmt::Display) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::valid_published_inf;
+    use super::{original_catalog_declared, valid_published_inf};
+
+    #[test]
+    fn legacy_x64_catalog_is_identified() {
+        assert!(original_catalog_declared("CatalogFile.NTamd64 = cmudaxp64.cat"));
+        assert!(original_catalog_declared("CatalogFile = \"cmudaxp64.cat\" ; comment"));
+        assert!(!original_catalog_declared("CatalogFile = cmudaxp.cat"));
+        assert!(!original_catalog_declared("CatalogFile = ../cmudaxp64.cat"));
+        assert!(!original_catalog_declared("; CatalogFile=cmudaxp64.cat"));
+    }
 
     #[test]
     fn published_inf_identity_is_strict() {
