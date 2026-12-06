@@ -17,18 +17,18 @@ Run from an elevated Command Prompt or right-click the executable and select **R
 XonarDgxInstaller.exe status
 XonarDgxInstaller.exe backup
 XonarDgxInstaller.exe install C:\path\to\xonar_dgx.inf
-XonarDgxInstaller.exe restore
+XonarDgxInstaller.exe uninstall
 ```
 
-With no arguments, the executable opens a small text menu.
+`restore` is retained as an alias for `uninstall`. With no arguments, the executable prints its command usage; it does not open an interactive menu.
 
 Before installation, it requires the exact DGX device, a currently active signed ASUS driver, a matching INF and a present catalog with a valid signature. It exports the ASUS package with `pnputil /export-driver` to:
 
 `%ProgramData%\XonarDgxRust\Recovery\backup-<timestamp>\`
 
-It then stages the experimental package, records its published `oemNN.inf` name in the recovery manifest, and only then asks PnP to bind it. It verifies the active provider after installation. The ASUS package is never deleted.
+It then stages the experimental package, records its published `oemNN.inf` name in the recovery manifest, and only then asks PnP to bind it. It verifies that the exact published experimental INF is active after installation. If that verification query fails or reports a different package, it attempts to restore ASUS automatically. The ASUS package is never deleted.
 
-The restore command removes only a currently active package whose provider is `code34`, reinstalls the exported ASUS INF, rescans devices and verifies that the ASUS provider is active. If ASUS is already active, it removes the staged experimental package without touching ASUS.
+The restore/uninstall command removes only a currently active package whose provider is `code34`, reinstalls the exported ASUS INF, rescans devices and verifies that the ASUS provider is active. If ASUS is already active, it removes the staged experimental package without touching ASUS.
 
 ## Recovery if Windows will not boot
 
