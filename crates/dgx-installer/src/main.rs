@@ -128,6 +128,23 @@ fn install(inf: &Path) -> Result<(), String> {
     let recovery = backup()?;
     println!("Verified ASUS backup: {}", recovery.display());
     let inf_path = inf.to_str().ok_or("Bad INF path")?;
+
+    // Stage first and record the published INF before PnP can start the driver.
+    let stage = Command::new("pnputil.exe")
+        .args(["/add-driver", inf_path])
+        .output()
+        .map_err(err)?;
+    show(&stage);
+    if !stage.status.success() {
+        return Err("Windows refused to stage the package. ASUS driver was not changed.".into());
+    }
+    let staged_inf = find_published_inf(&stage)
+        .ok_or("Could not identify staged INF; ASUS driver was not changed.")?;
+    let manifest_path = recovery.join("manifest.txt");
+    let mut manifest = fs::read_to_string(&manifest_path).map_err(err)?;
+    manifest.push_str(&format!("experimental_inf={}\\n", staged_inf));
+    fs::write(&manifest_path, manifest).map_err(err)?;
+
     let output = Command::new("pnputil.exe")
         .args(["/add-driver", inf_path, "/install"])
         .output()
@@ -143,11 +160,6 @@ fn install(inf: &Path) -> Result<(), String> {
         restore(&recovery)?;
         return Err("Experimental driver binding not verified; ASUS restoration attempted.".into());
     }
-
-    let manifest_path = recovery.join("manifest.txt");
-    let mut manifest = fs::read_to_string(&manifest_path).map_err(err)?;
-    manifest.push_str(&format!("experimental_inf={}\n", after.0));
-    fs::write(&manifest_path, manifest).map_err(err)?;
     println!("Experimental package is bound. Keep the recovery backup.");
     Ok(())
 }
@@ -298,6 +310,25 @@ fn ps(command: &str) -> Result<String, String> {
         return Err(String::from_utf8_lossy(&output.stderr).into_owned());
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().into())
+}
+
+fn find_published_inf(output: &std::process::Output) -> Option<String> {
+    let text = format!(
+        "{} {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    text.split(|character: char| !character.is_ascii_alphanumeric() && character != '.')
+        .find(|token| {
+            let lower = token.to_ascii_lowercase();
+            lower.starts_with("oem")
+                && lower.ends_with(".inf")
+                && lower.len() > 7
+                && lower[3..lower.len() - 4]
+                    .chars()
+                    .all(|character| character.is_ascii_digit())
+        })
+        .map(str::to_string)
 }
 
 fn find_inf(directory: &Path) -> Option<PathBuf> {
