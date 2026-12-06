@@ -2,7 +2,7 @@
 
 Rust-first research project for an independent ASUS Xonar DGX audio driver and audio stack targeting Windows 10 22H2 x64.
 
-**Status (2026-12-06): Experimental test-signed PortCls/WaveRT driver loaded on a physical DGX under Windows 10 22H2. Clean stereo playback and one manual ASUS recovery were reported. The 7.1 format is exposed and all eight channels can be submitted via WASAPI, but only front L/R are audible: the APO is not confirmed active inside audiodg.exe. Standalone DSP/COM tests passed. No Microsoft-signed release, verified latency improvement or stability guarantee. Do not install unsigned packages or use lab builds on daily-use Windows.**
+**Status (2026-12-06): Experimental test-signed PortCls/WaveRT driver loaded on a physical DGX under Windows 10 22H2. Clean stereo playback and one manual ASUS recovery were reported. The 7.1 format was exposed and all eight channels could be submitted via WASAPI, but only front L/R were audible. A temporary global COM registration diagnostic subsequently exposed CLASS_E_NOAGGREGATION after successful class factory lookup; v0.1.8 implements aggregation support, pending CI and physical testing. Standalone DSP/COM tests passed. No Microsoft-signed release, verified latency improvement or stability guarantee. Do not install unsigned packages or use lab builds on daily-use Windows.**
 
 ## Confirmed target identity
 
