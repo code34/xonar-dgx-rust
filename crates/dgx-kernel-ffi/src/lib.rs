@@ -110,6 +110,27 @@ pub extern "system" fn dgx_oxygen_configure_dac_rate(
     1
 }
 
+/// Select the rear headphone or speaker path, keeping unrelated codec bits.
+/// Caller holds the stream-state mutex and mutes the analog output.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "system" fn dgx_oxygen_select_rear_output(callbacks: DgxRegisterIoCallbacks) -> u32 {
+    let mut controller = OxygenController::new(CallbackRegisterIo { callbacks });
+    let Ok(signal) = controller.read_cs4245_register(Cs4245Register::SignalSelect) else {
+        return 0;
+    };
+    // A_OUT_SEL = Hi-Z for the rear headphone/speaker paths, not front-panel AUX.
+    let next = signal & !0x60;
+    if next != signal
+        && controller
+            .write_cs4245_register(Cs4245Register::SignalSelect, next)
+            .is_err()
+    {
+        return 0;
+    }
+    1
+}
+
 /// Apply the CS4245 ADC speed-family and MCLK settings for a supported rate.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
