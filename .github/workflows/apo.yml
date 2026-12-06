@@ -7,6 +7,7 @@ on:
       - 'crates/dgx-dsp/**'
       - 'tools/import_hrtf.py'
       - 'tools/sign_lab.ps1'
+      - 'tools/prepare_attestation.ps1'
       - 'crates/dgx-installer/**'
       - 'docs/LAB-TEST.md'
       - 'windows/adapter/**'
@@ -56,7 +57,7 @@ jobs:
         run: |
           for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
           if errorlevel 1 exit /b 1
-          cl /nologo /std:c++17 /EHsc /O2 /MD /LD /Iartifacts\apo\generated windows\apo\dgx_apo.cpp /link /MANIFEST:NO /OUT:artifacts\apo\DgxApo.dll target\release\dgx_apo_ffi.lib ole32.lib advapi32.lib userenv.lib ws2_32.lib bcrypt.lib ntdll.lib kernel32.lib synchronization.lib
+          cl /nologo /std:c++17 /EHsc /O2 /MD /Zi /Fd:artifacts\apo\DgxApo-compile.pdb /LD /Iartifacts\apo\generated windows\apo\dgx_apo.cpp /link /DEBUG:FULL /OPT:REF /OPT:ICF /PDB:artifacts\apo\DgxApo.pdb /MANIFEST:NO /OUT:artifacts\apo\DgxApo.dll target\release\dgx_apo_ffi.lib ole32.lib advapi32.lib userenv.lib ws2_32.lib bcrypt.lib ntdll.lib kernel32.lib synchronization.lib
           if errorlevel 1 exit /b 1
           cl /nologo /std:c++17 /EHsc /O2 /MD windows\apo\smoke.cpp /link /OUT:artifacts\apo\DgxApoSmoke.exe ole32.lib
           if errorlevel 1 exit /b 1
@@ -74,7 +75,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force apo-package | Out-Null
-          Copy-Item artifacts/apo/DgxApo.dll,artifacts/apo/DgxApoSmoke.exe,artifacts/apo/DgxLive.exe,artifacts/apo/DgxApo-imports.txt apo-package/
+          Copy-Item artifacts/apo/DgxApo.dll,artifacts/apo/DgxApoSmoke.exe,artifacts/apo/DgxLive.exe,artifacts/apo/DgxApo-imports.txt,artifacts/apo/DgxApo.pdb apo-package/
           curl.exe --fail --location https://www.apache.org/licenses/LICENSE-2.0.txt -o apo-package/LICENSE-SADIE.txt
           if ($LASTEXITCODE -ne 0) { throw "License download failed" }
           'SADIE II D1, University of York Audio Lab. Apache 2.0. Derived by selecting directions, adding LFE routing and padding. https://doi.org/10.5281/zenodo.10886409' | Set-Content apo-package/NOTICE.txt
@@ -162,6 +163,15 @@ jobs:
         with:
           name: dgx-virtual-headphone-test-signed-isolated-lab-only
           path: artifacts/lab-signed/
+          if-no-files-found: error
+      - name: Build unsigned Microsoft submission candidate (not a release)
+        shell: pwsh
+        run: |
+          & tools/prepare_attestation.ps1 -Package artifacts/integrated -KernelPdb artifacts/wdk/Release/xonar_dgx_probe.pdb -ApoPdb artifacts/apo-validated/DgxApo.pdb -Destination artifacts/attestation
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dgx-attestation-candidate-unsigned-do-not-install
+          path: artifacts/attestation/
           if-no-files-found: error
       - name: Modern WHQL release gate (must pass before release)
         shell: pwsh
