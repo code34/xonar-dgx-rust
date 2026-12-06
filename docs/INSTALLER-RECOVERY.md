@@ -1,7 +1,7 @@
 # Installer and recovery procedure
 
 Target: Windows 10 22H2 x64, ASUS Xonar DGX hardware ID
-`PCI\\VEN_13F6&DEV_8788&SUBSYS_85211043`.
+`PCI\VEN_13F6&DEV_8788&SUBSYS_85211043`.
 
 ## Important status
 
@@ -16,7 +16,7 @@ Run from an elevated Command Prompt or right-click the executable and select **R
 ```powershell
 XonarDgxInstaller.exe status
 XonarDgxInstaller.exe backup
-XonarDgxInstaller.exe install C:\\path\\to\\xonar_dgx.inf
+XonarDgxInstaller.exe install C:\path\to\xonar_dgx.inf
 XonarDgxInstaller.exe restore
 ```
 
@@ -24,7 +24,7 @@ With no arguments, the executable opens a small text menu.
 
 Before installation, it requires the exact DGX device, a currently active signed ASUS driver, a matching INF and a present catalog with a valid signature. It exports the ASUS package with `pnputil /export-driver` to:
 
-`%ProgramData%\\XonarDgxRust\\Recovery\\backup-<timestamp>\\`
+`%ProgramData%\XonarDgxRust\Recovery\backup-<timestamp>\`
 
 It then stages the experimental package, records its published `oemNN.inf` name in the recovery manifest, and only then asks PnP to bind it. It verifies the active provider after installation. The ASUS package is never deleted.
 
@@ -35,8 +35,8 @@ The restore command removes only a currently active package whose provider is `c
 The backup directory contains `restore-from-winre.cmd`. If Windows repeatedly blue-screens:
 
 1. Enter Windows Recovery Environment (WinRE) and open **Troubleshoot → Advanced options → Command Prompt**.
-2. Identify the Windows volume letter and the backup volume letter; WinRE can assign different letters. Locate the backup under `ProgramData\\XonarDgxRust\\Recovery`.
-3. Run the script from the backup folder, passing the backup directory as its argument. It asks for the offline Windows volume root (for example `D:\\`).
+2. Identify the Windows volume letter and the backup volume letter; WinRE can assign different letters. Locate the backup under `ProgramData\XonarDgxRust\Recovery`.
+3. Run the script from the backup folder, passing the backup directory as its argument. It asks for the offline Windows volume root (for example `D:\`).
 4. The script reads the recorded experimental `oemNN.inf`, removes that package from the offline Windows image with DISM, then adds the preserved ASUS package recursively.
 5. Restart and verify that the ASUS driver loads.
 
