@@ -99,4 +99,13 @@ membres. Ce candidat est uniquement destiné à préparer une éventuelle
 soumission, pas à l'installation. Le contrôle WHQL moderne reste obligatoire
 pour une version publiée. Aucun compte, certificat EV ni paiement n'est
 fourni par ce processus CI; aucune soumission externe n'est effectuée.
-La version 0.1.5 n'a pas encore fait l'objet d'un essai physique des modes KS.
+Les modes KS Default/Media/Movie sont implémentés en source. La version 0.1.7 ajoute une trace ETW de l'activation COM et de la négociation des formats, non encore validée sur la carte physique.
+
+## Diagnostic APO v0.1.7 (après installation sur OS de test uniquement)
+
+Le test précédent a accepté les huit canaux, mais seuls les canaux 1 et 2 étaient audibles. Le test autonome de la DLL installée était positif. Utiliser les exécutables de diagnostic du même build. À faible volume :
+
+    .\diagnostics\DgxLive.exe --list
+    .\diagnostics\trace_apo.ps1 -EndpointIndex INDEX
+
+Remplacer INDEX par le numéro de l'unique sortie DGX de test. Le script collecte WASAPI, événements ETW du fournisseur DGX et Code Integrity dans un dossier distinct; il ne change ni registre, ni services, ni certificats, ni démarrage. Une absence d'événements ne prouve pas un rejet PETrust; corréler avec la trace de chargement des images. Distinguer une activation COM, une initialisation de découverte et un LockForProcess réussi. Aucun événement n'est écrit dans APOProcess. Ne pas relâcher la protection audio pour obtenir un résultat.
