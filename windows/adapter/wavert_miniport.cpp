@@ -90,6 +90,16 @@ static KSDATARANGE_AUDIO g_DgxPcmRanges[] = {
 
 #undef DGX_PCM_RANGE
 
+#ifdef DGX_VIRTUAL_HEADPHONE
+// A dedicated headphone endpoint: 48 kHz stereo or virtual 7.1 only.
+// Capture is independent, and the baseline build keeps physical 5.1.
+static PKSDATARANGE g_DgxPcmRangePointers[] = {
+    reinterpret_cast<PKSDATARANGE>(&g_DgxPcmRanges[1]),
+    reinterpret_cast<PKSDATARANGE>(&g_DgxPcmRanges[4]),
+    reinterpret_cast<PKSDATARANGE>(&g_DgxPcmRanges[12]),
+    reinterpret_cast<PKSDATARANGE>(&g_DgxPcmRanges[13])
+};
+#else
 static PKSDATARANGE g_DgxPcmRangePointers[] = {
     reinterpret_cast<PKSDATARANGE>(&g_DgxPcmRanges[0]),
     reinterpret_cast<PKSDATARANGE>(&g_DgxPcmRanges[1]),
@@ -103,11 +113,8 @@ static PKSDATARANGE g_DgxPcmRangePointers[] = {
     reinterpret_cast<PKSDATARANGE>(&g_DgxPcmRanges[9]),
     reinterpret_cast<PKSDATARANGE>(&g_DgxPcmRanges[10]),
     reinterpret_cast<PKSDATARANGE>(&g_DgxPcmRanges[11])
-#ifdef DGX_VIRTUAL_HEADPHONE
-    , reinterpret_cast<PKSDATARANGE>(&g_DgxPcmRanges[12])
-    , reinterpret_cast<PKSDATARANGE>(&g_DgxPcmRanges[13])
-#endif
 };
+#endif
 
 static PKSDATARANGE g_DgxCapturePcmRangePointers[] = {
     reinterpret_cast<PKSDATARANGE>(&g_DgxPcmRanges[0]),
@@ -656,10 +663,9 @@ STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::DataRangeIntersection(
     const auto* client = reinterpret_cast<const KSDATARANGE_AUDIO*>(DataRange);
     const auto* supported = reinterpret_cast<const KSDATARANGE_AUDIO*>(MatchingDataRange);
 
-    // KSDATARANGE_AUDIO exposes MaximumChannels only; it has no
-    // MinimumChannels member. Our hardware range is discrete at six channels.
-    // The client must permit at least six channels for this intersection.
-    // Stereo is intentionally delegated to PortCls' default PCM handler.
+    // KSDATARANGE_AUDIO exposes MaximumChannels only. For multichannel
+    // ranges negotiate the actual discrete channel count; no eight-channel
+    // hardware speaker mode is advertised in the baseline build.
     const ULONG channels = supported->MaximumChannels;
     if (channels == 2) {
         return STATUS_NOT_IMPLEMENTED;
