@@ -279,8 +279,10 @@ fn restore(directory: &Path) -> Result<(), String> {
 
     let _ = Command::new("pnputil.exe").args(["/scan-devices"]).output();
     let verify = driver()?;
-    if !verify.1.to_ascii_lowercase().contains("asus") {
-        return Err("Restore could not be verified; retain backup for offline recovery.".into());
+    if !verify.1.to_ascii_lowercase().contains("asus")
+        || !verify.0.eq_ignore_ascii_case(&original_inf)
+    {
+        return Err("The exact original ASUS package could not be verified; retain backup for offline recovery.".into());
     }
     println!("ASUS driver restored and verified: {}", verify.0);
     Ok(())
