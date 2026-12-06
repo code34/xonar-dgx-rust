@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'tools/import_hrtf.py'
+      - 'tools/make_audition.py'
+      - 'crates/dgx-dsp/**'
       - '.github/workflows/hrtf-profiles.yml'
   workflow_dispatch:
 permissions:
@@ -33,9 +35,15 @@ jobs:
           done
       - name: Attribution and license
         run: |
-          printf '%s\n' 'Derived from SADIE II Database, Cal Armstrong, Lewis Thresh and Gavin Kearney, University of York Audio Lab.' 'https://doi.org/10.5281/zenodo.10886409' 'Apache License 2.0; modified by selecting directions, adding LFE routing and zero padding.' > profiles/NOTICE.txt
+          printf '%s\n' 'Derived from SADIE II Database, Cal Armstrong, Lewis Thresh and Gavin Kearney, University of York Audio Lab. Copyright 2018, University of York.' 'https://doi.org/10.5281/zenodo.10886409' 'Apache License 2.0; modified by selecting directions, adding LFE routing and zero padding.' > profiles/NOTICE.txt
           curl --fail --location https://www.apache.org/licenses/LICENSE-2.0.txt -o profiles/LICENSE.txt
           (cd profiles && sha256sum *.raw > SHA256SUMS.txt)
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Render and validate measured binaural listening tests
+        run: |
+          cargo build --release -p dgx-dsp --example render_pcm
+          python tools/make_audition.py target/release/examples/render_pcm profiles
+          (cd profiles && sha256sum *.raw *.wav > SHA256SUMS.txt)
       - uses: actions/upload-artifact@v4
         with:
           name: sadie-ii-audition-profiles
