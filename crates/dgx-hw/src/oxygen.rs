@@ -387,18 +387,34 @@ impl Cs4245Shadow {
         &self,
         controller: &mut OxygenController<I>,
     ) -> Result<(), SpiError> {
+        // DS656F5 §4.1: program the codec while global PDN is set, then
+        // clear PDN only after every configuration register is ready.
+        let power_control = self.values[Cs4245Register::PowerControl as usize];
+        controller.write_cs4245_register(
+            Cs4245Register::PowerControl,
+            power_control | 0x01,
+        )?;
+
         for register in CS4245_REGISTERS {
-            // Chip ID (01h) is read-only. Interrupt Status (0Dh) is a
-            // hardware status register, not configuration state; writing the
-            // cached read value back could acknowledge or disturb an event.
+            // Chip ID (01h) is read-only; Power Control (02h) is sequenced
+            // separately; Interrupt Status (0Dh) is read-to-clear and must
+            // not be read into or written back from the configuration shadow.
             if matches!(
                 register,
-                Cs4245Register::ChipId | Cs4245Register::InterruptStatus
+                Cs4245Register::ChipId
+                    | Cs4245Register::PowerControl
+                    | Cs4245Register::InterruptStatus
             ) {
                 continue;
             }
             controller.write_cs4245_register(register, self.values[register as usize])?;
         }
+
+        // Power-up is deliberately the final codec register write.
+        controller.write_cs4245_register(
+            Cs4245Register::PowerControl,
+            power_control & !0x01,
+        )?;
         Ok(())
     }
 
@@ -907,21 +923,24 @@ mod tests {
         assert_eq!(shadow.value(Cs4245Register::MclkFrequency), 0xC1);
         assert_eq!(shadow.value(Cs4245Register::DacControl2), 0xE0);
         let io = controller.into_inner();
-        // 15 registers are read (two SPI transactions each); 0Dh is skipped
-        // because the datasheet defines its status bits as read-to-clear.
-        // Only the 14 writable configuration registers are written back.
-        assert_eq!(io.writes.len(), 146);
+        // 15 readable registers are fetched (30 SPI transactions). The
+        // configuration write sequence contains 13 ordinary registers and
+        // two Power Control writes: PDN set first, PDN cleared last.
+        assert_eq!(io.writes.len(), 150);
         let write_transactions = &io.writes[90..];
-        let written_codec_registers: Vec<u8> = write_transactions
-            .as_chunks::<4>()
-            .0
+        let write_chunks = write_transactions.as_chunks::<4>().0;
+        let written_codec_registers: Vec<u8> = write_chunks
             .iter()
             .map(|transaction| transaction[1].1)
             .collect();
-        assert_eq!(written_codec_registers.len(), 14);
+        assert_eq!(written_codec_registers.len(), 15);
+        assert_eq!(written_codec_registers[0], 0x02); // PDN asserted first
+        assert_eq!(write_chunks[0][0].1, 0x01);
+        assert_eq!(written_codec_registers[14], 0x02); // PDN cleared last
+        assert_eq!(write_chunks[14][0].1, 0x00);
         assert!(!written_codec_registers.contains(&0x01)); // Chip ID
         assert!(!written_codec_registers.contains(&0x0D)); // Interrupt Status
-        assert_eq!(io.delays_us.len(), 44);
+        assert_eq!(io.delays_us.len(), 45);
     }
 
     #[test]
