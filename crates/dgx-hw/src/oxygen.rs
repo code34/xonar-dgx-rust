@@ -413,7 +413,10 @@ impl<I: RegisterIo> OxygenController<I> {
         // Put the Oxygen controller into the same quiescent baseline used by
         // the upstream Linux driver before touching the board codecs.
         let function = self.io.read8(reg::FUNCTION);
-        self.io.write8(reg::FUNCTION, (function & !0xC2) | 0x82);
+        // Match the DGX model's Oxygen setup: select SPI mode, keep the
+        // codec-reset control asserted as in the upstream initialization,
+        // and leave SPI chip-selects 4/5 disabled (EEPROM pins).
+        self.io.write8(reg::FUNCTION, (function & !0xC2) | 0x02);
         self.io.write8(reg::DMA_STATUS, 0);
         self.io.write8(reg::DMA_PAUSE, 0);
         self.io.write8(reg::PLAY_CHANNELS, 0);
@@ -905,6 +908,7 @@ mod tests {
         });
         assert!(controller.initialize_dgx().is_ok());
         let io = controller.into_inner();
+        assert_eq!(io.writes[0], (reg::FUNCTION, 0x02));
         assert_eq!(
             io.writes16,
             vec![
