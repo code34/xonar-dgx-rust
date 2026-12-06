@@ -93,11 +93,13 @@ static KSDATARANGE_AUDIO g_DgxPcmRanges[] = {
 #ifdef DGX_VIRTUAL_HEADPHONE
 // A dedicated headphone endpoint: 48 kHz stereo or virtual 7.1 only.
 // Capture is independent, and the baseline build keeps physical 5.1.
+// Prefer the eight-channel ranges for broad intersection requests. Stereo
+// remains available through the existing PortCls PCM path.
 static PKSDATARANGE g_DgxPcmRangePointers[] = {
-    reinterpret_cast<PKSDATARANGE>(&g_DgxPcmRanges[1]),
-    reinterpret_cast<PKSDATARANGE>(&g_DgxPcmRanges[4]),
+    reinterpret_cast<PKSDATARANGE>(&g_DgxPcmRanges[13]),
     reinterpret_cast<PKSDATARANGE>(&g_DgxPcmRanges[12]),
-    reinterpret_cast<PKSDATARANGE>(&g_DgxPcmRanges[13])
+    reinterpret_cast<PKSDATARANGE>(&g_DgxPcmRanges[4]),
+    reinterpret_cast<PKSDATARANGE>(&g_DgxPcmRanges[1])
 };
 #else
 static PKSDATARANGE g_DgxPcmRangePointers[] = {
