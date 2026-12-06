@@ -2,7 +2,7 @@
 
 Rust-first research project for an independent ASUS Xonar DGX audio driver and audio stack targeting Windows 10 22H2 x64.
 
-**Status: WaveRT render/capture source implementation in progress. CI builds a recovery-aware installer and an unsigned INF/CAT/SYS package for signing. The driver is not yet installable under normal Windows security policy and has not been validated on the physical Xonar DGX. Do not install the unsigned package.**
+**Status (2026-12-06): Experimental test-signed PortCls/WaveRT driver loaded on a physical DGX under Windows 10 22H2. Clean stereo playback and one manual ASUS recovery were reported. The 7.1 format is exposed and all eight channels can be submitted via WASAPI, but only front L/R are audible: the APO is not confirmed active inside audiodg.exe. Standalone DSP/COM tests passed. No Microsoft-signed release, verified latency improvement or stability guarantee. Do not install unsigned packages or use lab builds on daily-use Windows.**
 
 ## Confirmed target identity
 
@@ -35,6 +35,13 @@ Proprietary Dolby Headphone, GX/EAX and other licensed technology must not be co
 - `crates/dgx-hw`: device identity, Oxygen/CS4245 protocol model, tested SPI sequencing, codec shadow initialization, clock configuration, validated DMA rings and DMA stream-control models.
 - `docs`: evidence, hardware research, Windows driver architecture and roadmap.
 
+## Current engineering focus
+
+- Establish APO activation inside the Windows audio engine with image-load ETW and the new COM/format diagnostics, without changing protected audio or boot policy.
+- Keep the 7.1 logical endpoint and physical headphone routing unchanged until activation evidence identifies the fault.
+- Validate PETrust separately from ordinary Authenticode. Microsoft attestation/certification is not yet obtained.
+- Only then validate per-channel binaural playback, EQ, headphone gain, real latency and stress/recovery.
+
 ## Build
 
 ```powershell
@@ -43,7 +50,7 @@ cargo test --workspace
 
 ## Important engineering constraints
 
-The current hardware module only describes register offsets, GPIO masks and codec transactions. It does not touch the card.
+The portable hardware model is separate from the WDK adapter, which performs physical I/O in the experimental kernel driver. The first hardware observations are recorded in [PHYSICAL-TEST-PLAN.md](docs/PHYSICAL-TEST-PLAN.md).
 
 A real Windows PCI audio driver must implement Plug and Play, resource mapping, interrupts, DMA, streaming, power management, packaging and signing. PortCls/WaveRT and the exact supported Windows driver model must be validated. A user-mode WASAPI program cannot replace the kernel driver.
 
