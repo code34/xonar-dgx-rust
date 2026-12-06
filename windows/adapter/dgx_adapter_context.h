@@ -29,7 +29,7 @@ extern "C" {
 #endif
 
 ULONG dgx_oxygen_initialize(DGX_REGISTER_IO_CALLBACKS Callbacks);
-ULONG dgx_oxygen_select_rear_output(DGX_REGISTER_IO_CALLBACKS Callbacks);
+ULONG dgx_oxygen_select_output(DGX_REGISTER_IO_CALLBACKS Callbacks, ULONG FrontPanel);
 ULONG dgx_oxygen_configure_dac_rate(DGX_REGISTER_IO_CALLBACKS Callbacks, ULONG RateHz);
 ULONG dgx_oxygen_configure_adc_rate(DGX_REGISTER_IO_CALLBACKS Callbacks, ULONG RateHz);
 
