@@ -307,8 +307,13 @@ fn install(inf: &Path, component: Option<&Path>) -> Result<(), String> {
     if let Some(name) = component_inf {
         if let Err(error) = verify_component(&name) {
             return match restore(&recovery) {
-                Ok(()) => Err(format!("APO component verification failed ({error}); ASUS restored.")),
-                Err(rollback) => Err(format!("APO verification failed ({error}); rollback failed ({rollback}). Backup: {}", recovery.display())),
+                Ok(()) => Err(format!(
+                    "APO component verification failed ({error}); ASUS restored."
+                )),
+                Err(rollback) => Err(format!(
+                    "APO verification failed ({error}); rollback failed ({rollback}). Backup: {}",
+                    recovery.display()
+                )),
             };
         }
     }
