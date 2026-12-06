@@ -486,8 +486,24 @@ fn read_inf_text(path: &Path) -> Result<String, String> {
 fn backup() -> Result<PathBuf, String> {
     admin()?;
     let current = driver()?;
-    if !current.1.to_ascii_lowercase().contains("asus") || current.2 != "True" {
-        return Err("Refusing backup: active driver is not the signed ASUS package.".into());
+    // Export is read-only with respect to the driver store and device binding.
+    // Identify the original driver by its exact board ID and legacy service,
+    // not by a localized vendor string or the WMI signature boolean.
+    let service = ps(&format!(
+        "$p=@(Get-CimInstance Win32_PnPEntity | Where-Object {{$_.DeviceID -like '{}*'}}); if ($p.Count -ne 1) {{ exit 7 }}; $p[0].Service",
+        ID
+    ))?;
+    println!(
+        "Active INF: {}; provider: {}; signed: {}; service: {}",
+        current.0, current.1, current.2, service
+    );
+    if !valid_published_inf(&current.0) || !service.eq_ignore_ascii_case("cmudaxp") {
+        return Err(
+            "Refusing backup: expected legacy DGX service cmudaxp and published OEM INF.".into(),
+        );
+    }
+    if current.2 != "True" {
+        println!("Warning: WMI does not report a signed driver. Export only; installation remains subject to signature checks.");
     }
 
     let base = PathBuf::from(env::var("ProgramData").map_err(err)?).join(ROOT);
@@ -522,6 +538,17 @@ fn backup() -> Result<PathBuf, String> {
         return Err("Exported INF does not match DGX.".into());
     }
 
+    if !body.lines().any(|line| {
+        let Some((key, value)) = line.split_once('=') else {
+            return false;
+        };
+        key.trim().eq_ignore_ascii_case("AddService")
+            && value.split(',').next().is_some_and(|name| {
+                name.trim().trim_matches('"').eq_ignore_ascii_case("cmudaxp")
+            })
+    }) {
+        return Err("Exported INF does not declare the original cmudaxp service.".into());
+    }
     fs::write(
         directory.join("manifest.txt"),
         format!("original_inf={}\nbackup_inf={}\n", current.0, inf.display()),
