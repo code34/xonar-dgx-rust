@@ -84,20 +84,20 @@ Sources:
 
 The upstream Linux PCI probe requires BAR0 to be an I/O-port resource and at least 0x100 bytes; the shared Oxygen header defines OXYGEN_IO_SIZE as 0x100. This confirms the register access model used by the upstream driver: 256 bytes of port I/O, not MMIO. The exact translated resource assignment on the user's Windows 10 machine is still unknown and must be read from its PnP resource list before any port access is attempted. See [PCI-RESOURCES.md](PCI-RESOURCES.md).
 
-## Windows power-management gap (not implemented)
+## Windows power-management implementation (not yet hardware-validated)
 
-The current adapter object exposes only `IUnknown`; it does not implement or register `IAdapterPowerManagement` with PortCls. The WaveRT miniport also does not expose an `IPowerNotify` path. Consequently, the current code has no explicit, verified save/restore sequence for the Oxygen controller and CS4245/CS4361 codecs when Windows moves the device out of D0 and back.
+The adapter's shared IUnknown object now implements and registers `IAdapterPowerManagement` with PortCls during StartDevice, and unregisters it during miniport teardown. The callback caches D0/D1/D2/D3 state. Stream format changes, DMA allocation/programming, DMA start and position reads are gated on D0 and a successfully initialized controller.
 
-This is a release blocker for reliable sleep/resume and device idle-power transitions. It is not safe to infer that reinitializing the codec alone is sufficient: the controller's DMA base/count/period registers, routing, I2S format, GPIO state, interrupt mask and stream position may also need to be restored. Active streams must remain quiescent until restoration is complete. Microsoft documents that PortCls pauses streams around power transitions, that hardware must not be accessed while in a sleep state, and that device context must be restored on return to D0.
+On a transition out of D0, the adapter masks the Oxygen interrupt sources, stops both implemented DMA engines, sets their pause bits, and then marks controller registers inaccessible. On return to D0, it reinitializes the Oxygen controller and CS4245 through the existing Rust initialization path, restores each extant stream's sample-rate/codec clock, I2S format, routing and DMA base/count/period descriptors, and leaves both engines stopped and paused. Only after successful restoration does it mark the hardware ready; PortCls can then resume the streams. A failed restoration leaves the device not ready and prevents stream start.
 
-Implementation is deliberately deferred until the power-state contract and object lifetime are designed together. In particular, do not add a partial `PowerChangeState` callback that merely reruns codec initialization: that could resume DMA with lost or stale controller state.
+This closes the previous missing-interface and missing-stream-descriptor restoration gaps in source code. It does not establish that the board's complete low-power sequence is correct. The current initialization path has no separately verified CS4361 codec state restore or explicit board-level output-mute/anti-pop shutdown sequence. The callback also has not been exercised on the physical DGX. Treat D1/D2/D3 transitions as unvalidated until P11 passes on a disposable Windows 10 22H2 installation.
 
-Required work before claiming power-management support:
-1. Implement and register the adapter power-management interface during device start; unregister it during orderly teardown.
-2. Cache the device power state and prohibit all register I/O outside D0.
-3. On D0 exit, stop DMA, mask interrupts, mute/disable outputs using the board-safe sequence, and preserve the stream configuration needed for restoration.
-4. On D0 entry, reinitialize Oxygen and codecs, restore GPIO/routing/format/interrupt policy and DMA descriptors in a defined order, then allow PortCls to resume streams.
-5. Exercise repeated D0-D3-D0 cycles with playback, capture, simultaneous stream teardown, and surprise removal on physical DGX hardware.
+Required physical validation:
+1. Repeated D0-D3-D0 cycles with no streams, stereo playback, six-channel playback, capture, and simultaneous playback/capture.
+2. Confirm that no register access occurs while the device is outside D0.
+3. Confirm that stream format, routing, DMA descriptors, interrupt notifications and positions resume correctly.
+4. Exercise stream destruction and buffer freeing during power transitions, then run surprise-removal and restart tests.
+5. Listen for output pops/clicks and verify that the analog outputs enter a safe state during power-down.
 
 Microsoft references:
 - https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/implementing-iadapterpowermanagement
