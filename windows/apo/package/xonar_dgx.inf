@@ -3,7 +3,7 @@ Signature="$WINDOWS NT$"
 Class=MEDIA
 ClassGuid={4D36E96C-E325-11CE-BFC1-08002BE10318}
 Provider=%Provider%
-DriverVer=12/06/2026,0.1.1.0
+DriverVer=12/06/2026,0.1.2.0
 CatalogFile=xonar_dgx_apo_probe.cat
 PnpLockdown=1
 
@@ -90,7 +90,7 @@ xonar_dgx_probe.sys=1
 
 [Strings]
 Provider="code34"
-DeviceDescription="Xonar DGX Rust Virtual 7.1 Headphones (experimental)"
+DeviceDescription="Xonar DGX Rust Virtual 7.1 Front Headphones (experimental)"
 ServiceDescription="Xonar DGX Rust PortCls driver"
 DiskName="Xonar DGX driver package"
 KSCATEGORY_AUDIO="{6994AD04-93EF-11D0-A3CC-00A0C9223196}"
