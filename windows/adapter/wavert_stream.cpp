@@ -80,9 +80,12 @@ DgxWaveRtStream::DgxWaveRtStream(
 DgxWaveRtStream::~DgxWaveRtStream()
 {
     PAGED_CODE();
-    StopDma();
+    const NTSTATUS stopStatus = StopDma();
 
-    if (m_DmaBuffer.Mdl != nullptr && m_PortStream != nullptr) {
+    // Never release pages that the controller might still be reading or
+    // writing. A failed hardware stop is a deliberate leak rather than DMA
+    // into freed physical memory during teardown.
+    if (NT_SUCCESS(stopStatus) && m_DmaBuffer.Mdl != nullptr && m_PortStream != nullptr) {
         DgxFreeContiguousDmaBuffer(m_PortStream, &m_DmaBuffer);
     }
 
@@ -484,7 +487,10 @@ STDMETHODIMP_(VOID) DgxWaveRtStream::FreeAudioBuffer(PMDL AudioBufferMdl, ULONG 
     if (AudioBufferMdl == nullptr || m_DmaBuffer.Mdl != AudioBufferMdl) {
         return;
     }
-    StopDma();
+    if (!NT_SUCCESS(StopDma())) {
+        // Keep the MDL alive if the hardware could not be proven stopped.
+        return;
+    }
     DgxFreeContiguousDmaBuffer(m_PortStream, &m_DmaBuffer);
     m_NotificationCount = 0;
 }
@@ -582,10 +588,10 @@ VOID DgxWaveRtStream::OnDmaInterrupt(ULONG ElapsedChannels)
     }
 }
 
-VOID DgxWaveRtStream::StopDma()
+NTSTATUS DgxWaveRtStream::StopDma()
 {
     if (m_Context == nullptr || m_Context->PortBase == nullptr) {
-        return;
+        return STATUS_DEVICE_NOT_READY;
     }
 
     (void)KeWaitForSingleObject(
@@ -596,44 +602,53 @@ VOID DgxWaveRtStream::StopDma()
     const USHORT nextInterruptMask = static_cast<USHORT>(
         m_Context->InterruptMask & ~dmaMask);
 
-    // Stop only this stream; the other DMA engine may remain active.
-    (void)DgxPortWrite8(
-        m_Context->PortBase, m_Context->PortLength,
-        kDmaStatusRegister, static_cast<UCHAR>(nextRunning));
-
-    UCHAR paused = 0;
-    if (DgxPortRead8(m_Context->PortBase, m_Context->PortLength,
-                     kDmaPauseRegister, &paused)) {
-        (void)DgxPortWrite8(m_Context->PortBase, m_Context->PortLength,
-                            kDmaPauseRegister,
-                            static_cast<UCHAR>(paused & ~dmaMask));
-    }
-
-    if (m_Context->InterruptSync != nullptr) {
-        (void)DgxUpdateInterruptState(
-            m_Context->InterruptSync,
-            &m_Context->InterruptState,
-            nextInterruptMask,
-            static_cast<USHORT>(nextRunning));
+    // First mask this engine's interrupt source under IInterruptSync so the
+    // ISR cannot report progress while its DMA buffer is being released.
+    NTSTATUS status = DgxUpdateInterruptState(
+        m_Context->InterruptSync,
+        &m_Context->InterruptState,
+        nextInterruptMask,
+        static_cast<USHORT>(nextRunning));
+    if (!NT_SUCCESS(status)) {
+        KeReleaseMutex(&m_Context->StreamStateMutex, FALSE);
+        return status;
     }
     m_Context->RunningChannels = nextRunning;
     m_Context->InterruptMask = nextInterruptMask;
 
+    // Stop only this engine; preserve the other engine's run bit. Set the
+    // pause bit as well so the engine remains quiescent after STOP.
+    UCHAR paused = 0;
+    const BOOLEAN stopped =
+        DgxPortWrite8(m_Context->PortBase, m_Context->PortLength,
+                      kDmaStatusRegister, static_cast<UCHAR>(nextRunning)) &&
+        DgxPortRead8(m_Context->PortBase, m_Context->PortLength,
+                     kDmaPauseRegister, &paused) &&
+        DgxPortWrite8(m_Context->PortBase, m_Context->PortLength,
+                      kDmaPauseRegister, static_cast<UCHAR>(paused | dmaMask));
+    if (!stopped) {
+        KeReleaseMutex(&m_Context->StreamStateMutex, FALSE);
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    }
+
     UCHAR flush = 0;
-    if (DgxPortRead8(m_Context->PortBase, m_Context->PortLength,
+    BOOLEAN flushOk =
+        DgxPortRead8(m_Context->PortBase, m_Context->PortLength,
                      kDmaFlushRegister, &flush) &&
         DgxPortWrite8(m_Context->PortBase, m_Context->PortLength,
-                      kDmaFlushRegister, static_cast<UCHAR>(flush | dmaMask))) {
+                      kDmaFlushRegister, static_cast<UCHAR>(flush | dmaMask));
+    if (flushOk) {
         UCHAR currentFlush = 0;
-        if (DgxPortRead8(m_Context->PortBase, m_Context->PortLength,
-                         kDmaFlushRegister, &currentFlush)) {
-            (void)DgxPortWrite8(
-                m_Context->PortBase, m_Context->PortLength,
-                kDmaFlushRegister, static_cast<UCHAR>(currentFlush & ~dmaMask));
-        }
+        flushOk =
+            DgxPortRead8(m_Context->PortBase, m_Context->PortLength,
+                         kDmaFlushRegister, &currentFlush) &&
+            DgxPortWrite8(m_Context->PortBase, m_Context->PortLength,
+                          kDmaFlushRegister,
+                          static_cast<UCHAR>(currentFlush & ~dmaMask));
     }
 
     KeReleaseMutex(&m_Context->StreamStateMutex, FALSE);
+    return flushOk ? STATUS_SUCCESS : STATUS_DEVICE_CONFIGURATION_ERROR;
 }
 
 STDMETHODIMP_(NTSTATUS) DgxWaveRtStream::SetState(KSSTATE State)
@@ -733,7 +748,10 @@ STDMETHODIMP_(NTSTATUS) DgxWaveRtStream::SetState(KSSTATE State)
     }
 
     if (State == KSSTATE_ACQUIRE || State == KSSTATE_STOP) {
-        StopDma();
+        const NTSTATUS status = StopDma();
+        if (!NT_SUCCESS(status)) {
+            return status;
+        }
         m_State = State;
         return STATUS_SUCCESS;
     }
