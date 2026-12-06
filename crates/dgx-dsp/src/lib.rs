@@ -4,6 +4,7 @@
 pub mod binaural;
 pub mod eq;
 pub mod pipeline;
+pub mod prepared;
 
 /// Apply linear gain. Clipping policy is intentionally left to the caller.
 pub fn apply_gain(samples: &mut [f32], gain: f32) {
