@@ -53,6 +53,8 @@ public:
     STDMETHODIMP_(NTSTATUS) UnregisterNotificationEvent(PKEVENT NotificationEvent) override;
 
     VOID OnDmaInterrupt(ULONG ElapsedChannels);
+    BOOLEAN TryAddRef() noexcept;
+    NTSTATUS RestoreHardware();
 
 private:
     struct NotificationEntry {
