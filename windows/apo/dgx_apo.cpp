@@ -21,8 +21,7 @@ bool format(IAudioMediaType* type, UNCOMPRESSEDAUDIOFORMAT& f, bool input) noexc
         f.dwValidBitsPerSample != 32 || f.fFramesPerSecond != 48000.0f)
         return false;
     if (f.dwSamplesPerFrame == 2) return f.dwChannelMask == 3;
-    if (!input) return false;
-    return (f.dwSamplesPerFrame == 6 && (f.dwChannelMask == 0x3f || f.dwChannelMask == 0x60f)) ||
+    return (input && f.dwSamplesPerFrame == 6 && (f.dwChannelMask == 0x3f || f.dwChannelMask == 0x60f)) ||
         (f.dwSamplesPerFrame == 8 && f.dwChannelMask == 0x63f);
 }
 
@@ -33,7 +32,9 @@ class DgxApo final : public IAudioProcessingObject,
     volatile LONG refs_ = 1;
     DgxContext* context_ = nullptr;
     std::unique_ptr<float[]> silence_;
+    std::unique_ptr<float[]> stereo_;
     UINT32 channels_ = 0;
+    UINT32 output_channels_ = 0;
     UINT32 capacity_ = 0;
     bool initialized_ = false;
     bool locked_ = false;
@@ -42,7 +43,8 @@ class DgxApo final : public IAudioProcessingObject,
         dgx_apo_destroy(context_);
         context_ = nullptr;
         silence_.reset();
-        channels_ = capacity_ = 0;
+        stereo_.reset();
+        channels_ = output_channels_ = capacity_ = 0;
         locked_ = false;
     }
 
@@ -144,6 +146,12 @@ public:
         UINT32 cap = in[0]->u32MaxFrameCount;
         if (!cap || cap > 16384 || out[0]->u32MaxFrameCount < cap) return E_INVALIDARG;
         const UINT32 ch = a.dwSamplesPerFrame;
+        const UINT32 outputCh = b.dwSamplesPerFrame;
+        std::unique_ptr<float[]> stereo;
+        if (outputCh == 8) {
+            stereo.reset(new (std::nothrow) float[cap * 2]{});
+            if (!stereo) return E_OUTOFMEMORY;
+        }
         if (ch != 2) {
             std::unique_ptr<float[]> zero(new (std::nothrow) float[cap * ch]{});
             if (!zero) return E_OUTOFMEMORY;
@@ -154,7 +162,9 @@ public:
             if (!context_) return E_FAIL;
             silence_ = std::move(zero);
         }
+        stereo_ = std::move(stereo);
         channels_ = ch;
+        output_channels_ = outputCh;
         capacity_ = cap;
         locked_ = true;
         return S_OK;
@@ -179,6 +189,7 @@ public:
         if (n > capacity_ || !dst.pBuffer ||
             (src.u32BufferFlags != BUFFER_VALID && src.u32BufferFlags != BUFFER_SILENT)) return;
         auto* output = reinterpret_cast<float*>(dst.pBuffer);
+        auto* binaural = output_channels_ == 8 ? stereo_.get() : output;
         if (src.u32BufferFlags == BUFFER_VALID && !src.pBuffer) return;
         const auto* input = reinterpret_cast<const float*>(src.pBuffer);
         if (channels_ == 2) {
@@ -187,13 +198,22 @@ public:
                 dst.u32ValidFrameCount = n;
                 return;
             }
-            std::memmove(output, input, n * 2 * sizeof(float));
+            std::memmove(binaural, input, n * 2 * sizeof(float));
         } else {
             if (src.u32BufferFlags == BUFFER_SILENT) input = silence_.get();
-            if (dgx_apo_process(context_, input, output, n) < 0) {
+            if (dgx_apo_process(context_, input, binaural, n) < 0) {
                 dst.u32ValidFrameCount = n;
                 dst.u32BufferFlags = BUFFER_SILENT;
                 return;
+            }
+        }
+        if (output_channels_ == 8) {
+            // Preserve the game's 7.1 endpoint format while carrying only
+            // the binaural pair. The virtual headphone DMA route mutes DAC1..3.
+            for (UINT32 i = 0; i < n; ++i) {
+                output[i * 8] = binaural[i * 2];
+                output[i * 8 + 1] = binaural[i * 2 + 1];
+                for (UINT32 j = 2; j < 8; ++j) output[i * 8 + j] = 0.0f;
             }
         }
         dst.u32ValidFrameCount = n;
