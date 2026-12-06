@@ -1,6 +1,8 @@
 //! Safe, hardware-independent DSP primitives.
 #![forbid(unsafe_code)]
 
+pub mod eq;
+
 /// Apply linear gain. Clipping policy is intentionally left to the caller.
 pub fn apply_gain(samples: &mut [f32], gain: f32) {
     for sample in samples {
