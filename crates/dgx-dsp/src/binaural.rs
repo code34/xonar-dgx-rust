@@ -37,6 +37,24 @@ impl<const TAPS: usize> Binaural<TAPS> {
         bounds[0].max(bounds[1])
     }
 
+    /// Apply a common conservative gain before playback. Call before streaming.
+    /// Never boost quiet kernels or independently normalize the two ears.
+    pub fn reserve_headroom(&mut self, peak: f64) -> Option<f64> {
+        if !(0.0..=1.0).contains(&peak) || peak == 0.0 {
+            return None;
+        }
+        let bound = self.peak_bound();
+        let gain = if bound > peak { peak / bound } else { 1.0 };
+        for channel in &mut self.kernels {
+            for ear in channel {
+                for tap in ear {
+                    *tap *= gain;
+                }
+            }
+        }
+        Some(gain)
+    }
+
     /// Input uses canonical channel order; unused channels are ignored.
     /// No heap allocation, lookahead, or block accumulation.
     pub fn process(&mut self, input: &[[f32; 8]], output: &mut [[f32; 2]]) -> bool {
@@ -94,6 +112,19 @@ mod tests {
         kernels[0][1] = [0.25, 0.25];
         let dsp = Binaural::new(kernels, 6).unwrap();
         assert_eq!(dsp.peak_bound(), 1.5);
+    }
+
+    #[test]
+    fn headroom_preserves_ear_ratio() {
+        let mut kernels = [[[0.0; 1]; 2]; 8];
+        kernels[0] = [[2.0], [1.0]];
+        let mut dsp = Binaural::new(kernels, 6).unwrap();
+        assert_eq!(dsp.reserve_headroom(0.5), Some(0.25));
+        let mut input = [[0.0; 8]];
+        input[0][0] = 1.0;
+        let mut output = [[0.0; 2]];
+        assert!(dsp.process(&input, &mut output));
+        assert_eq!(output, [[0.5, 0.25]]);
     }
 
     #[test]
