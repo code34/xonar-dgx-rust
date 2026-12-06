@@ -56,7 +56,7 @@ VOID NTAPI DgxRustDelayMs(PVOID Context, ULONG Duration)
     (void)KeDelayExecutionThread(KernelMode, FALSE, &interval);
 }
 
-DGX_REGISTER_IO_CALLBACKS DgxBuildRegisterIo(PDGX_ADAPTER_CONTEXT Context)
+extern "C" DGX_REGISTER_IO_CALLBACKS DgxBuildRegisterIo(PDGX_ADAPTER_CONTEXT Context)
 {
     return { Context, DgxRustRead8, DgxRustRead32, DgxRustWrite8,
              DgxRustWrite16, DgxRustWrite32, DgxRustDelayUs, DgxRustDelayMs };
@@ -251,9 +251,10 @@ static PCFILTER_DESCRIPTOR g_DgxTopologyFilterDescriptor = {
 };
 }
 
-class DgxAdapterUnknown final : public IUnknown {
+class DgxAdapterUnknown final : public IAdapterPowerManagement {
 public:
-    DgxAdapterUnknown() noexcept : m_References(1) {}
+    explicit DgxAdapterUnknown(PDGX_ADAPTER_CONTEXT Context) noexcept
+        : m_References(1), m_Context(Context) {}
 
     static void* operator new(size_t Size, POOL_FLAGS PoolFlags, ULONG Tag) noexcept
     {
@@ -279,10 +280,12 @@ public:
             return STATUS_INVALID_PARAMETER;
         }
         *Object = nullptr;
-        if (!IsEqualGUIDAligned(InterfaceId, IID_IUnknown)) {
+        if (IsEqualGUIDAligned(InterfaceId, IID_IUnknown) ||
+            IsEqualGUIDAligned(InterfaceId, IID_IAdapterPowerManagement)) {
+            *Object = static_cast<IAdapterPowerManagement*>(this);
+        } else {
             return STATUS_NOINTERFACE;
         }
-        *Object = static_cast<IUnknown*>(this);
         AddRef();
         return STATUS_SUCCESS;
     }
@@ -300,8 +303,37 @@ public:
         return static_cast<ULONG>(references);
     }
 
+    STDMETHODIMP_(NTSTATUS) QueryPowerChangeState(POWER_STATE NewStateQuery) override
+    {
+        if (NewStateQuery.DeviceState < PowerDeviceD0 ||
+            NewStateQuery.DeviceState > PowerDeviceD3) {
+            return STATUS_INVALID_PARAMETER;
+        }
+        return STATUS_SUCCESS;
+    }
+
+    STDMETHODIMP_(VOID) PowerChangeState(POWER_STATE NewState) override
+    {
+        if (m_Context != nullptr) {
+            const NTSTATUS status =
+                DgxAdapterPowerChangeState(m_Context, NewState.DeviceState);
+            if (!NT_SUCCESS(status)) {
+                m_Context->HardwareReady = FALSE;
+            }
+        }
+    }
+
+    STDMETHODIMP_(NTSTATUS) QueryDeviceCapabilities(
+        PDEVICE_CAPABILITIES PowerDeviceCaps) override
+    {
+        return PowerDeviceCaps != nullptr
+            ? STATUS_SUCCESS
+            : STATUS_INVALID_PARAMETER;
+    }
+
 private:
     volatile LONG m_References;
+    PDGX_ADAPTER_CONTEXT m_Context;
 };
 
 class DgxTopologyMiniport final : public IMiniportTopology {
@@ -507,9 +539,20 @@ DgxWaveMiniport::DgxWaveMiniport(PDGX_ADAPTER_CONTEXT Context) noexcept
 DgxWaveMiniport::~DgxWaveMiniport()
 {
     if (m_Context != nullptr) {
-        (void)DgxPortWrite8(m_Context->PortBase, m_Context->PortLength, 0x40, 0);
-        (void)DgxPortWrite8(m_Context->PortBase, m_Context->PortLength, 0x41, 0);
+        if (m_Context->PowerManagementRegistered && m_Context->DeviceObject != nullptr) {
+            (void)PcUnregisterAdapterPowerManagement(m_Context->DeviceObject);
+            m_Context->PowerManagementRegistered = FALSE;
+        }
+        if (m_Context->PowerState == PowerDeviceD0 && m_Context->HardwareReady &&
+            m_Context->InterruptState.HardwareAccessible) {
+            (void)DgxPortWrite8(
+                m_Context->PortBase, m_Context->PortLength, 0x40, 0);
+            (void)DgxPortWrite8(
+                m_Context->PortBase, m_Context->PortLength, 0x41, 0x11);
+        }
         DgxDisconnectInterruptSync(&m_Context->InterruptSync, &m_Context->InterruptState);
+        m_Context->HardwareReady = FALSE;
+        m_Context->InterruptState.HardwareAccessible = FALSE;
         m_Context->ResourcesValidated = FALSE;
     }
     if (m_UnknownAdapter != nullptr) {
@@ -716,6 +759,8 @@ STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::Init(
             : STATUS_IO_TIMEOUT;
     }
 
+    m_Context->PowerState = PowerDeviceD0;
+    m_Context->HardwareReady = TRUE;
     return STATUS_SUCCESS;
 }
 
@@ -805,7 +850,7 @@ NTSTATUS DgxInstallWaveFilter(
         return status;
     }
 
-    auto* adapterUnknown = new (POOL_FLAG_NON_PAGED, kPoolTag) DgxAdapterUnknown();
+    auto* adapterUnknown = new (POOL_FLAG_NON_PAGED, kPoolTag) DgxAdapterUnknown(Context);
     if (adapterUnknown == nullptr) {
         port->Release();
         return STATUS_INSUFFICIENT_RESOURCES;
@@ -817,6 +862,15 @@ NTSTATUS DgxInstallWaveFilter(
         port->Release();
         return STATUS_INSUFFICIENT_RESOURCES;
     }
+
+    status = PcRegisterAdapterPowerManagement(adapterUnknown, DeviceObject);
+    if (!NT_SUCCESS(status)) {
+        miniport->Release();
+        adapterUnknown->Release();
+        port->Release();
+        return status;
+    }
+    Context->PowerManagementRegistered = TRUE;
     status = port->Init(DeviceObject, Irp, miniport, adapterUnknown, ResourceList);
     if (NT_SUCCESS(status)) {
         status = PcRegisterSubdevice(DeviceObject, const_cast<PWSTR>(L"Wave"), port);
