@@ -16,7 +16,7 @@ The topology filter connects the render bridge to a speaker endpoint and a micro
 
 Render and capture have independent stream slots and can run simultaneously. The shared DMA running mask and interrupt mask are serialized with a kernel mutex; the ISR/DPC path uses the adapter spin lock when dereferencing active streams.
 
-### Supported PCM formats
+### Supported PCM formats (native baseline build)
 
 | Path | Channels | Rates | Sample representation |
 |---|---:|---|---|
@@ -27,6 +27,10 @@ Render and capture have independent stream slots and can run simultaneously. The
 Six-channel render requires the Windows `KSAUDIO_SPEAKER_5POINT1` channel mask. The route register maps Windows channel order (front L/R, center/LFE, back L/R) to the DGX's CS4361 I2S wiring. This mapping is derived from the upstream board routing and still requires a physical 5.1 channel-identification test.
 
 The capture path is initially fixed to the CS4245's default microphone input. The CS4245 ADC and DAC speed-family/MCLK fields are updated independently through the Rust no_std FFI.
+
+### Experimental virtual headphone build
+
+The integrated lab package exposes a logical 7.1 render endpoint at 48 kHz (mask 0x63f), while the physical headphone output is stereo. The operator verified shared 8-channel transport and audible front L/R; the other six channels were inaudible. The independently tested Rust binaural SFX is intended to render the full multichannel stream into the front pair, but loading in audiodg.exe remains unverified. Default/Media/Movie processing modes are implemented in source. The reported exclusive 16-bit format worked; exclusive 24-valid-in-32-bit was rejected. See [PHYSICAL-TEST-PLAN.md](PHYSICAL-TEST-PLAN.md) before interpreting the baseline table as hardware validation.
 
 ### DMA and position
 
@@ -46,9 +50,9 @@ The stream does not expose a directly mapped hardware position or clock register
 - No S/PDIF playback/capture, MIDI, GPIO event controls or AC'97 path.
 - No input source selector, volume/mute controls or headphone jack detection.
 - PortCls D-state callbacks and software restoration of the current Oxygen/CS4245/stream configuration are implemented, but CS4361/output mute sequencing and all physical sleep/resume behavior remain unverified.
-- No software sample-rate conversion or DSP. Supported PCM formats are transferred in the hardware's native representation.
+- No DSP or software resampling inside the WaveRT kernel path. The experimental user-mode SFX is separate; its actual activation remains unresolved.
 - No measured latency, CPU, glitch or sound-quality claims.
-- The adapter and miniports compile in CI, but the driver has not been installed or exercised on the physical Xonar DGX. Do not install the unsigned CI artifact on the daily-use Windows installation.
+- Test-signed experimental builds were exercised on physical DGX hardware; clean stereo and manual rollback were reported, but the virtual 7.1 path failed. Full validation remains outstanding. Do not install unsigned artifacts or lab builds on daily-use Windows.
 
 ## Validation still required
 
