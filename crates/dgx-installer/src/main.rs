@@ -142,7 +142,7 @@ fn install(inf: &Path) -> Result<(), String> {
         .ok_or("Could not identify staged INF; ASUS driver was not changed.")?;
     let manifest_path = recovery.join("manifest.txt");
     let mut manifest = fs::read_to_string(&manifest_path).map_err(err)?;
-    manifest.push_str(&format!("experimental_inf={}\\n", staged_inf));
+    manifest.push_str(&format!("experimental_inf={}\n", staged_inf));
     fs::write(&manifest_path, manifest).map_err(err)?;
 
     let output = Command::new("pnputil.exe")
