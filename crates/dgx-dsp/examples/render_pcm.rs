@@ -1,10 +1,6 @@
 //! Offline audition: little-endian interleaved f32 PCM, canonical 8-channel input.
 //! HRTF file contains 8 x 2 x 512 little-endian f64 coefficients.
-use dgx_dsp::{
-    eq::Band,
-    pipeline::SurroundLayout,
-    prepared::PreparedHeadphone,
-};
+use dgx_dsp::{eq::Band, pipeline::SurroundLayout, prepared::PreparedHeadphone};
 use std::{env, fs, io};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
