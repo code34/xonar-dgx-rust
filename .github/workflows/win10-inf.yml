@@ -5,6 +5,7 @@ on:
       - 'windows/apo/package/**'
       - '.github/workflows/win10-inf.yml'
   workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
 jobs:
