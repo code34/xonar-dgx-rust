@@ -235,6 +235,11 @@ fn restore(directory: &Path) -> Result<(), String> {
     if current.0.eq_ignore_ascii_case(&original_inf)
         && current.1.to_ascii_lowercase().contains("asus")
     {
+        if let Some(staged_inf) = value("experimental_inf") {
+            let _ = Command::new("pnputil.exe")
+                .args(["/delete-driver", &staged_inf])
+                .output();
+        }
         println!("ASUS driver already active.");
         return Ok(());
     }
