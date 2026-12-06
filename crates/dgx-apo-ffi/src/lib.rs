@@ -1,0 +1,119 @@
+//! User-mode ABI for the Windows APO. No kernel dependencies.
+#![allow(unsafe_code)]
+
+use dgx_dsp::{eq::Band, pipeline::SurroundLayout, prepared::{PreparedHeadphone, PROFILE_BYTES}};
+use std::{mem, ptr, slice};
+
+pub struct DgxContext {
+    dsp: PreparedHeadphone,
+    max_frames: usize,
+}
+
+fn aligned<T>(p: *const T) -> bool {
+    !p.is_null() && p.is_aligned()
+}
+
+/// Prepare outside the audio callback. Copies profile and EQ settings.
+/// # Safety
+/// Profile must be readable for profile_len bytes; gains for ten f32 values.
+/// All pointers must remain valid during this call.
+#[no_mangle]
+pub unsafe extern "C" fn dgx_apo_create(
+    rate: u32,
+    channels: u32,
+    mask: u32,
+    max_frames: u32,
+    profile: *const u8,
+    profile_len: usize,
+    gains: *const f32,
+    headroom_db: f32,
+) -> *mut DgxContext {
+    if profile_len != PROFILE_BYTES
+        || profile.is_null()
+        || !aligned(gains)
+        || !(1..=16384).contains(&max_frames)
+    {
+        return ptr::null_mut();
+    }
+    let Some(layout) = SurroundLayout::from_windows_mask(channels as usize, mask) else {
+        return ptr::null_mut();
+    };
+    let profile = unsafe { slice::from_raw_parts(profile, profile_len) };
+    let gains = unsafe { slice::from_raw_parts(gains, 10) };
+    let frequencies = [31.5, 63.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0];
+    let bands = core::array::from_fn(|i| Band { hz: frequencies[i], q: 1.4, db: gains[i] });
+    let Some(dsp) = PreparedHeadphone::new(rate, layout, profile, bands, headroom_db) else {
+        return ptr::null_mut();
+    };
+    Box::into_raw(Box::new(DgxContext { dsp, max_frames: max_frames as usize }))
+}
+
+/// One call per buffer. Returns overload count, or -1 on invalid arguments.
+/// # Safety
+/// Context must be a live handle from create, exclusively owned by caller.
+/// Buffers must be valid, initialized, non-overlapping with context and each
+/// other. No concurrent processing, destruction or mutation of the context.
+#[no_mangle]
+pub unsafe extern "C" fn dgx_apo_process(
+    context: *mut DgxContext,
+    input: *const f32,
+    output: *mut f32,
+    frames: u32,
+) -> i32 {
+    if !aligned(context) || !aligned(input) || !aligned(output) {
+        return -1;
+    }
+    let ctx = unsafe { &mut *context };
+    let frames = frames as usize;
+    if frames > ctx.max_frames {
+        return -1;
+    }
+    let in_len = frames * ctx.dsp.channels();
+    let out_len = frames * 2;
+    let Some(in_end) = (input as usize).checked_add(in_len * mem::size_of::<f32>()) else {
+        return -1;
+    };
+    let Some(out_end) = (output as usize).checked_add(out_len * mem::size_of::<f32>()) else {
+        return -1;
+    };
+    if (input as usize) < out_end && (output as usize) < in_end {
+        return -1;
+    }
+    let input = unsafe { slice::from_raw_parts(input, in_len) };
+    let output = unsafe { slice::from_raw_parts_mut(output.cast::<[f32; 2]>(), frames) };
+    ctx.dsp.process(input, output).map_or(-1, |n| n as i32)
+}
+
+/// Destroy only after the audio engine has stopped calling process.
+/// # Safety
+/// Non-null handle must come from create and must not have been destroyed.
+#[no_mangle]
+pub unsafe extern "C" fn dgx_apo_destroy(context: *mut DgxContext) {
+    if !context.is_null() {
+        drop(unsafe { Box::from_raw(context) });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_abi_processes_and_rejects_bad_buffers() {
+        let mut profile = vec![0_u8; PROFILE_BYTES];
+        profile[..8].copy_from_slice(&0.5_f64.to_le_bytes());
+        let gains = [0.0; 10];
+        let context = unsafe {
+            dgx_apo_create(48000, 6, 0x3f, 96, profile.as_ptr(), profile.len(), gains.as_ptr(), 0.0)
+        };
+        assert!(!context.is_null());
+        let input = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let mut output = [0.0; 2];
+        unsafe {
+            assert_eq!(dgx_apo_process(context, input.as_ptr(), output.as_mut_ptr(), 97), -1);
+            assert_eq!(dgx_apo_process(context, input.as_ptr(), output.as_mut_ptr(), 1), 0);
+            assert_eq!(output, [0.5, 0.0]);
+            dgx_apo_destroy(context);
+        }
+    }
+}
