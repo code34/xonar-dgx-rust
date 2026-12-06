@@ -385,8 +385,11 @@ fn read_inf_text(path: &Path) -> Result<String, String> {
             return Err("Malformed UTF-16LE INF.".into());
         }
         let units: Vec<u16> = bytes
-            .chunks_exact(2)
-            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .copied()
+            .map(u16::from_le_bytes)
             .collect();
         return String::from_utf16(&units).map_err(err);
     }
