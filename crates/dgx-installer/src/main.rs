@@ -8,6 +8,8 @@ use std::{
 const ID: &str = "PCI\\VEN_13F6&DEV_8788&SUBSYS_85211043";
 const ROOT: &str = "XonarDgxRust\\Recovery";
 const COMPONENT_ID: &str = "SWC\\VEN_CODE34&CID_DGXAPO";
+// Release gate: hardware and rollback validation have not passed.
+const INSTALL_ENABLED: bool = false;
 
 const WINRE_SCRIPT: &str = r#"@echo off
 setlocal EnableExtensions DisableDelayedExpansion
@@ -79,6 +81,8 @@ fn main() {
     }
     let args: Vec<String> = env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
+        None | Some("gui") => gui(),
+        Some("preflight") if args.len() == 2 => preflight(Path::new(&args[1])),
         Some("status") => status(),
         Some("backup") => backup().map(|path| println!("Backup: {}", path.display())),
         Some("install") if args.len() == 2 => install(Path::new(&args[1]), None),
@@ -91,7 +95,7 @@ fn main() {
         }
         Some("restore") | Some("uninstall") => restore_latest(),
         _ => {
-            println!("XonarDgxInstaller [status | backup | install <inf> | install-integrated <folder> | uninstall]");
+            println!("XonarDgxInstaller [gui | status | preflight <folder> | backup | install <inf> | install-integrated <folder> | uninstall]");
             Ok(())
         }
     };
@@ -101,8 +105,31 @@ fn main() {
     }
 }
 
+fn gui() -> Result<(), String> {
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-STA", "-Command", include_str!("gui.ps1")])
+        .env("DGX_INSTALLER_EXE", env::current_exe().map_err(err)?)
+        .status()
+        .map_err(err)?;
+    if !output.success() {
+        return Err("Graphical installer failed.".into());
+    }
+    Ok(())
+}
+
+fn preflight(root: &Path) -> Result<(), String> {
+    let (parent, _) = verified_inf(&root.join("driver").join("xonar_dgx.inf"), "xonar_dgx.inf", ID)?;
+    let (component, _) = verified_inf(
+        &root.join("component").join("dgx_apo.inf"),
+        "dgx_apo.inf",
+        COMPONENT_ID,
+    )?;
+    println!("Catalog signatures valid: {} and {}", parent.display(), component.display());
+    println!("Release gate: installation disabled; no changes made.");
+    status()
+}
+
 fn status() -> Result<(), String> {
-    admin()?;
     let command = format!(
         "Get-CimInstance Win32_PnPSignedDriver | Where-Object {{$_.DeviceID -like '{}*'}} | Format-List DeviceName,DeviceID,InfName,DriverProviderName,DriverVersion,IsSigned | Out-String",
         ID
@@ -126,7 +153,7 @@ fn verified_inf(
     {
         return Err("Unexpected INF filename.".into());
     }
-    let data = fs::read_to_string(&inf).map_err(err)?;
+    let data = read_inf_text(&inf)?;
     if !data
         .to_ascii_uppercase()
         .contains(&expected_id.to_ascii_uppercase())
@@ -225,6 +252,9 @@ fn record_stage(
 }
 
 fn install(inf: &Path, component: Option<&Path>) -> Result<(), String> {
+    if !INSTALL_ENABLED {
+        return Err("Installation disabled until hardware and recovery validation pass.".into());
+    }
     admin()?;
     let current = driver()?;
     if !current.1.to_ascii_lowercase().contains("asus") || current.2 != "True" {
@@ -340,6 +370,22 @@ fn verify_component(name: &str) -> Result<(), String> {
     Err("Signed APO component is not active on the DGX parent.".into())
 }
 
+fn read_inf_text(path: &Path) -> Result<String, String> {
+    let data = fs::read(path).map_err(err)?;
+    if let Some(bytes) = data.strip_prefix(&[0xff, 0xfe]) {
+        if bytes.len() % 2 != 0 {
+            return Err("Malformed UTF-16LE INF.".into());
+        }
+        let units: Vec<u16> = bytes
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect();
+        return String::from_utf16(&units).map_err(err);
+    }
+    let bytes = data.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&data);
+    String::from_utf8(bytes.to_vec()).map_err(err)
+}
+
 fn backup() -> Result<PathBuf, String> {
     admin()?;
     let current = driver()?;
@@ -374,7 +420,7 @@ fn backup() -> Result<PathBuf, String> {
     let inf = find_inf(&export).ok_or("Export contains no INF")?;
     verify_published_inf(&current.0, &inf)?;
     fs::copy(&inf, directory.join("original-staged.inf")).map_err(err)?;
-    let body = fs::read_to_string(&inf).map_err(err)?;
+    let body = read_inf_text(&inf)?;
     if !body.to_ascii_uppercase().contains(&ID.to_ascii_uppercase()) {
         return Err("Exported INF does not match DGX.".into());
     }
@@ -565,8 +611,6 @@ fn ps(command: &str) -> Result<String, String> {
         .args([
             "-NoProfile",
             "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
             "-Command",
             command,
         ])
