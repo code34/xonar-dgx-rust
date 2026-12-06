@@ -5,24 +5,24 @@ const ROOT: &str = "XonarDgxRust\\Recovery";
 const WINRE_SCRIPT: &str = r#"@echo off
 setlocal
 if "%~1"=="" (
-  echo Usage: restore-from-winre.cmd E:\\ProgramData\\XonarDgxRust\\Recovery\\backup-...
+  echo Usage: restore-from-winre.cmd E:\ProgramData\XonarDgxRust\Recovery\backup-...
   pause
   exit /b 2
 )
 set "BACKUPDIR=%~1"
-if not exist "%BACKUPDIR%\\manifest.txt" (
+if not exist "%BACKUPDIR%\manifest.txt" (
   echo Recovery manifest not found.
   pause
   exit /b 3
 )
 set "EXPINF="
-for /f "tokens=2 delims==" %%A in ('findstr /b "experimental_inf=" "%BACKUPDIR%\\manifest.txt"') do set "EXPINF=%%A"
+for /f "tokens=2 delims==" %%A in ('findstr /b "experimental_inf=" "%BACKUPDIR%\manifest.txt"') do set "EXPINF=%%A"
 if not defined EXPINF (
   echo Experimental INF identifier missing. Do not guess; use DISM /Get-Drivers.
   pause
   exit /b 4
 )
-set /p OSVOL=Windows volume root (example D:\\):
+set /p OSVOL=Windows volume root (example D:\):
 dism /Image:"%OSVOL%" /Get-Drivers /Format:Table
 echo.
 echo Removing only the recorded experimental package %EXPINF% ...
@@ -33,9 +33,9 @@ if errorlevel 1 (
   exit /b 5
 )
 echo Restoring the exported ASUS package ...
-dism /Image:"%OSVOL%" /Add-Driver /Driver:"%BACKUPDIR%\\asus" /Recurse
+dism /Image:"%OSVOL%" /Add-Driver /Driver:"%BACKUPDIR%\asus" /Recurse
 if errorlevel 1 (
-  echo ASUS package is still preserved at %BACKUPDIR%\\asus
+  echo ASUS package is still preserved at %BACKUPDIR%\asus
   pause
   exit /b 6
 )
@@ -101,7 +101,7 @@ fn install(inf: &Path) -> Result<(), String> {
     }
     let manifest_path = backup.join("manifest.txt");
     let mut manifest = fs::read_to_string(&manifest_path).map_err(err)?;
-    manifest.push_str(&format!("experimental_inf={}\\n", after.0));
+    manifest.push_str(&format!("experimental_inf={}\n", after.0));
     fs::write(&manifest_path, manifest).map_err(err)?;
     println!("Experimental package is bound. Keep the recovery backup.");
     Ok(())
