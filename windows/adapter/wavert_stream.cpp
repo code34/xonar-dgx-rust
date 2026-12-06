@@ -21,8 +21,9 @@ constexpr UCHAR kI2sAFormatRegister = 0x62;
 constexpr USHORT kI2sLeftJustified = 0x0008;
 constexpr USHORT kI2sMaster = 0x0100;
 // Oxygen PLAY_ROUTING layout: DAC0..DAC3 source selectors occupy bits
-// 9:8, 11:10, 13:12 and 15:14. DGX wires the CS4361 as DAC1=I2S3,
-// DAC2=I2S2 and DAC3 unused; DAC0 feeds the CS4245 headphone path.
+// 9:8, 11:10, 13:12 and 15:14. DGX wiring is I2S1/DAC0 -> CS4245
+// headphones; I2S2/DAC1 -> CS4361 center/LFE; I2S3/DAC2 -> surround;
+// I2S4/DAC3 -> front. The 5.1 source permutation is therefore 0,2,1,0.
 // The low nibble controls per-pair mute: 0x0E mutes DAC1..3 for
 // headphones, while 0x01 mutes DAC0 for 5.1 speaker playback.
 constexpr USHORT kDgxDacSourceRouting = 0x1800;
