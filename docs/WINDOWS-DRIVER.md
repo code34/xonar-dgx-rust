@@ -6,7 +6,7 @@ Target: Windows 10 22H2 x64.
 
 The later WaveRT implementation supersedes the earlier "Minimal PortCls adapter probe", "interrupt helper not connected", "DMA helper not called", and "initial WaveRT filter registration" status notes further down this document. Those sections are retained as development history, not the current source state.
 
-The current source registers a render/capture WaveRT filter and a topology filter, supports stereo headphone render, six-channel 5.1 render and stereo microphone capture, and connects separate CMI8788 DMA engines to a shared PortCls ISR/DPC notification path. Render and capture can run concurrently. DMA buffers are physically contiguous and constrained below 4 GiB; playback uses the 24-bit multichannel counter and capture uses DMA A's 16-bit counter. Supported rates are 44.1/48/96 kHz; 24 valid bits are carried in a 32-bit container.
+The current source registers a render/capture WaveRT filter and a topology filter, supports stereo headphone render, six-channel 5.1 render and stereo microphone capture, and connects separate Oxygen DMA engines to a shared PortCls ISR/DPC notification path. Render and capture can run concurrently. DMA buffers are physically contiguous and constrained below 4 GiB; playback uses the 24-bit multichannel counter and capture uses DMA A's 16-bit counter. Supported rates are 44.1/48/96 kHz; 24 valid bits are carried in a 32-bit container.
 
 The implementation and explicit limitations are tracked in [WAVERT-IMPLEMENTATION.md](WAVERT-IMPLEMENTATION.md). In particular, the topology currently has no mixer/source-selection controls, the capture input is fixed to the default microphone route, and the 5.1 channel mapping still requires a physical channel-identification test. The latest code changes are not yet considered build-verified until the current WDK CI run completes. No hardware installation or playback/capture test has been performed.
 
@@ -50,9 +50,9 @@ A kernel-mode PCI audio driver must correctly handle:
 
 Do not uninstall the working ASUS driver before a tested recovery path exists. Use a disposable test environment or separate test machine for early kernel work. Do not disable Secure Boot or kernel signature enforcement as a normal installation procedure.
 
-## CMI8788 BAR0: I/O-port resource, not MMIO
+## Oxygen BAR0: I/O-port resource, not MMIO
 
-The Linux PCI probe for the Oxygen controller requires BAR0 to carry the I/O-resource flag and to be at least OXYGEN_IO_SIZE. The Linux header defines OXYGEN_IO_SIZE as 0x100. This means the CMI8788 register interface used by the DGX is a 256-byte PCI I/O-port range in the upstream implementation, not a memory-mapped BAR.
+The Linux PCI probe for the Oxygen controller requires BAR0 to carry the I/O-resource flag and to be at least OXYGEN_IO_SIZE. The Linux header defines OXYGEN_IO_SIZE as 0x100. This means the Oxygen register interface used by the DGX is a 256-byte PCI I/O-port range in the upstream implementation, not a memory-mapped BAR.
 
 The Windows PnP adapter must identify the translated descriptor for BAR0 and require CmResourceTypePort with length >= 0x100. Use READ_PORT_UCHAR/USHORT/ULONG and WRITE_PORT_UCHAR/USHORT/ULONG for register access. Do not map this resource with MmMapIoSpace; that routine is for translated memory resources. If Windows does not provide the expected port resource, stop initialization and investigate rather than selecting another BAR.
 
@@ -67,7 +67,7 @@ The selected architecture is the PortCls adapter model, so resource discovery be
 The new windows/port_io helper is a narrow WDK C++ boundary: it scans translated resources and accepts exactly one I/O-port descriptor of at least 0x100 bytes, rejecting ambiguity and memory resources as BAR0 candidates. This does not independently prove the descriptor's BAR index; the target PC's WMI inventory reports a single 0x100-byte port range, but the actual translated descriptor still needs to be logged on the target. The helper provides width-specific port access functions and remains separate from the Rust protocol/DMA logic. The adapter and helper compile with the WDK in x64 CI; runtime resource identity and hardware access remain unverified.
 
 
-## Minimal PortCls adapter probe (not an audio driver yet)
+## Historical development notes: initial PortCls adapter probe (not an audio driver yet)
 
 `windows/adapter/adapter.cpp` now contains the smallest adapter entry path: `DriverEntry` binds to PortCls with `PcInitializeAdapterDriver`; `AddDevice` calls `PcAddAdapterDevice`; and `StartDevice` validates the translated BAR0 I/O-port range plus the translated interrupt descriptor. It stores a copy of the assigned resources in the adapter's extension.
 
@@ -91,9 +91,9 @@ This is not yet a running audio interrupt path: the adapter's StartDevice routin
 
 ## WaveRT DMA buffer allocation boundary
 
-`windows/port_io/oxygen_dma_buffer.cpp` provides the allocation helper intended for `IMiniportWaveRTStream::AllocateAudioBuffer`: it asks `IPortWaveRTStream::AllocateContiguousPagesForMdl` for contiguous nonpaged pages constrained to the physical range 0..0xFFFFFFFF, obtains the base address and page count, and verifies the entire allocation fits the CMI8788's 32-bit DMA window. It returns the MDL, page-rounded actual size, zero page offset, and cached mapping type; freeing uses `FreePagesFromMdl`. The buffer is not mapped into kernel virtual space because the DMA engine consumes its physical address and WaveRT maps the MDL for the audio client.
+`windows/port_io/oxygen_dma_buffer.cpp` provides the allocation helper intended for `IMiniportWaveRTStream::AllocateAudioBuffer`: it asks `IPortWaveRTStream::AllocateContiguousPagesForMdl` for contiguous nonpaged pages constrained to the physical range 0..0xFFFFFFFF, obtains the base address and page count, and verifies the entire allocation fits the Oxygen controller's 32-bit DMA window. It returns the MDL, page-rounded actual size, zero page offset, and cached mapping type; freeing uses `FreePagesFromMdl`. The buffer is not mapped into kernel virtual space because the DMA engine consumes its physical address and WaveRT maps the MDL for the audio client.
 
-The helper calls the Rust no_std `dgx_oxygen_dma_plan` function, which validates the engine's buffer limit, 32-bit address range, dword alignment, minimum period, and period/buffer relationship, then returns the buffer and period count-register values. This matches the CMI8788's single-base, contiguous cyclic DMA model; it does not use scatter/gather. The helper is WDK build code only at this stage: no WaveRT miniport calls it yet, and no stream is exposed to Windows.
+The helper calls the Rust no_std `dgx_oxygen_dma_plan` function, which validates the engine's buffer limit, 32-bit address range, dword alignment, minimum period, and period/buffer relationship, then returns the buffer and period count-register values. This matches the Oxygen controller's single-base, contiguous cyclic DMA model; it does not use scatter/gather. The helper is WDK build code only at this stage: no WaveRT miniport calls it yet, and no stream is exposed to Windows.
 
 References: [IPortWaveRTStream::AllocateContiguousPagesForMdl](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/portcls/nf-portcls-iportwavertstream-allocatecontiguouspagesformdl), [GetPhysicalPageAddress and GetPhysicalPagesCount](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/portcls/nn-portcls-iportwavertstream), [IMiniportWaveRTStream::AllocateAudioBuffer](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/portcls/nf-portcls-iminiportwavertstream-allocateaudiobuffer).
 
