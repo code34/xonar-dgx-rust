@@ -25,7 +25,7 @@ The upstream Linux Oxygen driver matches ASUS subsystem `1043:8521` to the Xonar
 - CS4361 multichannel DAC outputs.
 - I2S playback routes to CS4245 and CS4361; capture returns from CS4245.
 - GPIO 4 is headphone detect; GPIO 5/6 enable the ADC analog circuit; GPIO 7 switches the rear green jack; GPIO 8 enables speaker output.
-- CS4245 shadow storage covers register addresses 1 through 16. The driver reads the existing codec state first, changes selected registers, then writes the shadow back.
+- The Linux CS4245 shadow covers register addresses 1 through 16. Our initialization reads the identification/configuration registers but deliberately skips Interrupt Status (0Dh), whose flags are cleared on read according to the Cirrus datasheet; it writes only writable configuration registers and skips read-only Chip ID (01h).
 - DGX initialization sets GPIO direction, waits 2.5 seconds for anti-pop, then enables speaker output.
 
 Sources:
@@ -44,7 +44,7 @@ The upstream DG/DGX model explicitly identifies the audio processor as CMI8786. 
 - CS4245 register addresses and 16-register shadow range;
 - SPI payload byte order and control bits;
 - a platform-neutral `RegisterIo` contract and Oxygen SPI transaction engine, including 200 µs timeout handling;
-- CS4245 register reads, writes and full shadow initialization (read existing registers, apply DGX overrides, write the resulting shadow);
+- CS4245 register reads, writes and shadow initialization (read existing configuration, apply DGX overrides, skip the read-to-clear Interrupt Status register and read-only Chip ID on write-back);
 - only the CS4245 register values explicitly overwritten by the Linux initialization (other values are retained from the codec's initial read);
 - separate DAC and ADC speed/MCLK calculations, including the 50 kHz and 100 kHz boundaries;
 - the DGX anti-pop GPIO plan;
