@@ -3,7 +3,7 @@ Signature="$WINDOWS NT$"
 Class=MEDIA
 ClassGuid={4D36E96C-E325-11CE-BFC1-08002BE10318}
 Provider=%Provider%
-DriverVer=12/06/2026,0.1.3.0
+DriverVer=12/06/2026,0.1.4.0
 CatalogFile=xonar_dgx_apo_probe.cat
 PnpLockdown=1
 
@@ -27,12 +27,12 @@ ComponentIDs=VEN_CODE34&CID_DGXAPO
 Description="DGX Binaural SFX"
 
 [XonarDgx_Install.NT.Interfaces]
-AddInterface=%KSCATEGORY_AUDIO%,Wave,DgxWaveRender_Interface
-AddInterface=%KSCATEGORY_RENDER%,Wave,DgxWaveRender_Interface
-AddInterface=%KSCATEGORY_REALTIME%,Wave,DgxWaveRender_Interface
-AddInterface=%KSCATEGORY_CAPTURE%,Wave,DgxCapture_Interface
-AddInterface=%KSCATEGORY_AUDIO%,Topology,DgxTopology_Interface
-AddInterface=%KSCATEGORY_TOPOLOGY%,Topology,DgxTopology_Interface
+AddInterface=%KSCATEGORY_AUDIO%,DgxVirtualWave,DgxWaveRender_Interface
+AddInterface=%KSCATEGORY_RENDER%,DgxVirtualWave,DgxWaveRender_Interface
+AddInterface=%KSCATEGORY_REALTIME%,DgxVirtualWave,DgxWaveRender_Interface
+AddInterface=%KSCATEGORY_CAPTURE%,DgxVirtualWave,DgxCapture_Interface
+AddInterface=%KSCATEGORY_AUDIO%,DgxVirtualTopology,DgxTopology_Interface
+AddInterface=%KSCATEGORY_TOPOLOGY%,DgxVirtualTopology,DgxTopology_Interface
 
 [DgxWaveRender_Interface]
 AddReg=DgxWaveRender_AddReg
@@ -45,9 +45,6 @@ HKR,EP\0,%PKEY_AudioEndpoint_PhysicalSpeakers%,0x00010001,0x0000063F
 ; Serialized VT_BLOB: WAVEFORMATEXTENSIBLE PCM, 8 channels, 48 kHz,
 ; 24 valid bits in 32-bit containers, 7.1 surround mask 0x63f.
 HKR,EP\0,%PKEY_AudioEngine_OEMFormat%,0x00000001,41,00,00,00,28,00,00,00,fe,ff,08,00,80,bb,00,00,00,70,17,00,20,00,20,00,16,00,18,00,3f,06,00,00,01,00,00,00,00,00,10,00,80,00,00,aa,00,38,9b,71
-HKR,FX\0,%PKEY_FX_Association%,,%KSNODETYPE_SPEAKER%
-HKR,FX\0,%PKEY_FX_StreamEffectClsid%,,%DGX_SFX_CLSID%
-HKR,FX\0,%PKEY_SFX_Modes%,0x00010000,%AudioModeDefault%,%AudioModeMedia%,%AudioModeMovie%
 
 [DgxCapture_Interface]
 AddReg=DgxCapture_AddReg
@@ -60,6 +57,10 @@ AddReg=DgxTopology_AddReg
 
 [DgxTopology_AddReg]
 HKR,,CLSID,,%KSProxy_CLSID%
+; Associate the render effect with the hardware-side speaker pin, not capture.
+HKR,FX\0,%PKEY_FX_Association%,,%KSNODETYPE_SPEAKER%
+HKR,FX\0,%PKEY_FX_StreamEffectClsid%,,%DGX_SFX_CLSID%
+HKR,FX\0,%PKEY_SFX_Modes%,0x00010000,%AudioModeDefault%,%AudioModeMedia%,%AudioModeMovie%
 
 [XonarDgx_Install.NT.Services]
 AddService=xonar_dgx_probe,0x00000002,XonarDgx_Service
