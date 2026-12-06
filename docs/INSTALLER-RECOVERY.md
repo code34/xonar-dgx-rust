@@ -5,7 +5,7 @@ Target: Windows 10 22H2 x64, ASUS Xonar DGX hardware ID
 
 ## Important status
 
-The Rust recovery utility is built as `XonarDgxInstaller.exe` by Windows CI. It is not a driver-signing tool. The current experimental `.sys` is unsigned and the repository does not yet contain a signed catalog. The utility deliberately refuses to install a package unless its catalog reports a valid Authenticode signature. Do not enable test-signing mode or disable Secure Boot to bypass this check.
+The Rust recovery utility is built as `XonarDgxInstaller.exe` by Windows CI. It is not a driver-signing tool. CI produces unsigned submission candidates and separate test-signed laboratory packages with an ephemeral certificate. There is no Microsoft-signed release. Normal installation remains locked; a dedicated lab installer accepts only its matching test-signed package on an isolated test system. Never weaken the daily-use system's security settings. See [LAB-TEST.md](LAB-TEST.md).
 
 A kernel driver can still cause a bugcheck even when signed. No installer can guarantee zero blue screens. The safeguards here are package backup, strict device/provider checks, a recorded staged-package identifier, an online restore command and an offline WinRE rollback script.
 
@@ -53,16 +53,15 @@ The CI-built driver image is not yet a signed installable release. The INF catal
 ## Current release lock (2026-12-06)
 
 Installation is deliberately disabled in both CLI install entry points and
-the graphical interface. The integrated package is not approved for hardware
-testing. The GUI offers status, signature preflight, ASUS export and explicit
+the graphical interface. Unsigned integrated artifacts are not approved for hardware testing;
+the separate signed lab package is restricted to the isolated test procedure. The GUI offers status, signature preflight, ASUS export and explicit
 rollback of a recorded installation; its visual behavior has not been tested
 on Windows 10 hardware.
 
 The dual-package design stores the exact published INF identities and copies
 the INF bytes before binding the parent. Recovery checks the identities
 before removing packages; WinRE stages ASUS first, then removes only matching
-recorded experimental packages. These safeguards are source-level and CI
-checks, not a proven physical rollback. Old manifests without the new saved
+recorded experimental packages. These safeguards have source-level and CI checks. The operator reported one successful manual ASUS recovery after reboot; automatic and offline recovery are not proven. Old manifests without the new saved
 INF copies will fail closed and need manual investigation.
 
 The current WDK's InfVerif /h validation with Windows build 19045 rules
@@ -78,5 +77,4 @@ The historical WDK workflow is an independent compatibility diagnostic, not
 an override for the strict integrated-package gate. Run 47631204936 produced
 catalogs but its InfVerif invocation printed "Invalid build string"; that
 artifact must not be used. The modern gate now requires an explicit positive
-result and the expected OS build. No signatures or physical installations
-have been performed.
+result and the expected OS build. Test-signed packages and partial physical installations have been performed; neither constitutes a Microsoft signature or a complete release qualification.
