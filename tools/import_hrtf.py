@@ -26,6 +26,11 @@ def main():
         if attr(pos, "Type") != "spherical" or "degree" not in attr(pos, "Units"):
             raise ValueError("Expected spherical positions in degrees")
         xyz = np.asarray(pos)
+        for key in ("ListenerPosition", "ListenerView", "ListenerUp", "ReceiverPosition"):
+            if key not in f:
+                raise ValueError(f"Missing geometry field {key}")
+            value = np.asarray(f[key])
+            print(f"{key}: shape={value.shape}, first values={value.ravel()[:12].tolist()}")
         ir = np.asarray(f["Data.IR"], dtype=np.float64)
         rate = np.asarray(f["Data.SamplingRate"])
         delay = np.asarray(f["Data.Delay"])
@@ -51,6 +56,13 @@ def main():
                 raise ValueError(f"No measurement within five degrees of {az}")
             kernels[ch] = ir[i]
             selected.append((ch, xyz[i].tolist()))
+        # Cross-check physical left/right orientation, independently of labels.
+        # Wide-angle sources must deliver more broadband energy to the near ear.
+        left, right = (4, 5) if args.layout == "5.1" else (6, 7)
+        energy = np.sum(kernels**2, axis=2)
+        if not (energy[left, 0] > energy[left, 1] and energy[right, 1] > energy[right, 0]):
+            raise ValueError("Measured interaural energy contradicts channel mapping")
+        print(f"Selected {args.layout}: {selected}; lateral energies {energy[[left, right]].tolist()}")
     if args.raw:
         if args.rate != 48000 or taps > 512:
             raise ValueError("Offline renderer requires 48 kHz and at most 512 taps; no truncation")
