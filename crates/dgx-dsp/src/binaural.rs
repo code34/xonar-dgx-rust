@@ -13,7 +13,11 @@ impl<const TAPS: usize> Binaural<TAPS> {
         if TAPS == 0
             || TAPS > 512
             || !matches!(channels, 6 | 8)
-            || kernels.iter().flatten().flatten().any(|x| !x.is_finite() || x.abs() > 8.0)
+            || kernels
+                .iter()
+                .flatten()
+                .flatten()
+                .any(|x| !x.is_finite() || x.abs() > 8.0)
         {
             return None;
         }
