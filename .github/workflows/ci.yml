@@ -37,6 +37,8 @@ jobs:
               throw "Experimental installer release lock failed: $command"
             }
           }
+          Write-Host "Both installation routes correctly refused the package."
+          exit 0
       - name: Publish recovery utility
         uses: actions/upload-artifact@v4
         with:
