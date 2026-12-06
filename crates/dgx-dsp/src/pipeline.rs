@@ -40,6 +40,11 @@ impl<const TAPS: usize> HeadphonePipeline<TAPS> {
         }
     }
 
+    pub fn reset(&mut self) {
+        self.binaural.reset();
+        self.eq.reset();
+    }
+
     /// Caller supplies the output buffer. Returns the overload count.
     pub fn process(&mut self, input: &[[f32; 8]], output: &mut [[f32; 2]]) -> Option<usize> {
         if !self.binaural.process(input, output) {
