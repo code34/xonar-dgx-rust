@@ -227,13 +227,14 @@ BOOLEAN DgxWaveRtStream::ValidateFormat(
 
     auto* waveFormat = &reinterpret_cast<PKSDATAFORMAT_WAVEFORMATEX>(DataFormat)->WaveFormatEx;
     const ULONG channels = waveFormat->nChannels;
-    if ((m_Capture && channels != 2) ||
-        (!m_Capture && channels != 2 && channels != 6
 #ifdef DGX_VIRTUAL_HEADPHONE
-         && channels != 8
+    const bool renderSupported = (channels == 2 || channels == 8) &&
+        waveFormat->nSamplesPerSec == 48000;
+#else
+    const bool renderSupported = channels == 2 || channels == 6;
 #endif
-        ) ||
-        (channels == 8 && waveFormat->nSamplesPerSec != 48000) ||
+    if ((m_Capture && channels != 2) ||
+        (!m_Capture && !renderSupported) ||
         (channels > 2 && waveFormat->wFormatTag != WAVE_FORMAT_EXTENSIBLE) ||
         static_cast<ULONGLONG>(waveFormat->nAvgBytesPerSec) !=
             static_cast<ULONGLONG>(waveFormat->nSamplesPerSec) * waveFormat->nBlockAlign ||
