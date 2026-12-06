@@ -1,0 +1,74 @@
+name: Windows native APO
+on:
+  pull_request:
+    paths:
+      - 'windows/apo/**'
+      - 'crates/dgx-apo-ffi/**'
+      - 'crates/dgx-dsp/**'
+      - 'tools/import_hrtf.py'
+      - '.github/workflows/apo.yml'
+      - 'Cargo.toml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  apo:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install numpy h5py
+      - name: Prepare embedded measured HRTFs
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force artifacts/apo/generated | Out-Null
+          curl.exe --fail --location --retry 3 https://sofacoustics.org/data/database/sadie/D1_48K_24bit_256tap_FIR_SOFA.sofa -o D1.sofa
+          if ($LASTEXITCODE -ne 0) { throw "Download failed" }
+          if ((Get-FileHash D1.sofa -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'e6c72a84dd947b5ef75438ab96a9c2a32ed10f033472b9c4c11a49aff00a8a31') { throw "Unexpected source checksum" }
+          python tools/import_hrtf.py D1.sofa artifacts/apo/generated/51.raw --layout 5.1 --raw
+          if ($LASTEXITCODE -ne 0) { throw "Import 5.1 failed" }
+          python tools/import_hrtf.py D1.sofa artifacts/apo/generated/71.raw --layout 7.1 --raw
+          if ($LASTEXITCODE -ne 0) { throw "Import 7.1 failed" }
+          $lines = @('#pragma once','#include <stdint.h>')
+          foreach ($n in '51','71') {
+            $bytes = [IO.File]::ReadAllBytes("$PWD/artifacts/apo/generated/$n.raw")
+            if ($bytes.Length -ne 65536) { throw "Bad profile size" }
+            $lines += "static const uint8_t kProfile$n[] = {"
+            for ($i=0; $i -lt $bytes.Length; $i+=32) {
+              $lines += (($bytes[$i..($i+31)] | ForEach-Object { $_.ToString() }) -join ',') + ','
+            }
+            $lines += '};'
+          }
+          $lines | Set-Content -Encoding ascii artifacts/apo/generated/dgx_profiles.h
+      - run: cargo test -p dgx-apo-ffi
+      - run: cargo build --release -p dgx-apo-ffi
+      - name: Build native DLL and COM test
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
+          if errorlevel 1 exit /b 1
+          cl /nologo /std:c++17 /EHsc /O2 /MD /LD /Iartifacts\apo\generated windows\apo\dgx_apo.cpp /link /OUT:artifacts\apo\DgxApo.dll target\release\dgx_apo_ffi.lib ole32.lib advapi32.lib userenv.lib ws2_32.lib bcrypt.lib ntdll.lib kernel32.lib
+          if errorlevel 1 exit /b 1
+          cl /nologo /std:c++17 /EHsc /O2 /MD windows\apo\smoke.cpp /link /OUT:artifacts\apo\DgxApoSmoke.exe ole32.lib
+          if errorlevel 1 exit /b 1
+          cd artifacts\apo
+          DgxApoSmoke.exe
+          if errorlevel 1 exit /b 1
+      - name: Prepare test package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force apo-package | Out-Null
+          Copy-Item artifacts/apo/DgxApo.dll,artifacts/apo/DgxApoSmoke.exe apo-package/
+          curl.exe --fail --location https://www.apache.org/licenses/LICENSE-2.0.txt -o apo-package/LICENSE-SADIE.txt
+          if ($LASTEXITCODE -ne 0) { throw "License download failed" }
+          'SADIE II D1, University of York Audio Lab. Apache 2.0. Derived by selecting directions, adding LFE routing and padding. https://doi.org/10.5281/zenodo.10886409' | Set-Content apo-package/NOTICE.txt
+          'Experimental COM component: do not register or install on a Windows endpoint. DgxApoSmoke.exe exercises the DLL locally without changing audio settings.' | Set-Content apo-package/README.txt
+          Get-ChildItem apo-package -File | Get-FileHash -Algorithm SHA256 | ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } | Set-Content apo-package/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dgx-apo-com-smoke-windows-x64
+          path: apo-package/
+          if-no-files-found: error
