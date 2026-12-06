@@ -7,7 +7,7 @@
 - The verified CI artifact `xonar_dgx_probe.sys` is unsigned, 28,672 bytes, PE32+ AMD64, native subsystem. It is not a signed or packaged installer.
 - The PortCls adapter registers a WaveRT render/capture filter and a topology filter in source.
 - Render supports stereo headphone PCM and six-channel 5.1 PCM; capture supports stereo from the CS4245 ADC's default microphone route. Supported rates are 44.1/48/96 kHz; 24-bit samples use a 32-bit container.
-- Playback and capture use separate CMI8788 DMA engines and can run simultaneously. The ISR/DPC notification path and shared DMA-state serialization are connected in source.
+- Playback and capture use separate Oxygen DMA engines and can run simultaneously. The ISR/DPC notification path and shared DMA-state serialization are connected in source.
 - The miniport has not been installed or exercised on the physical Xonar DGX. No audio quality, latency or stability claim is validated.
 - The driver is unsigned and no installable INF/catalog package is produced. Do not install the CI artifact on the daily-use system.
 - The NuGet-packaged ApiValidator step remains bypassed in CI; Windows driver API validation remains open.
@@ -28,7 +28,7 @@
 - [x] Model Oxygen DMA register offsets, 32-bit base address and counter limits.
 - [x] Implement mock-testable DMA register programming and channel flush operations.
 - [x] Model DMA prepare, interrupt-mask updates, start/stop/pause/resume and position reporting.
-- [x] Confirm from the upstream Linux driver that CMI8788 BAR0 is a 0x100-byte I/O-port resource.
+- [x] Confirm from the upstream Linux driver that Oxygen controller BAR0 is a 0x100-byte I/O-port resource.
 - [x] Record WMI-observed resources on the target PC (I/O 0xCF00–0xCFFF, IRQ 18).
 - [ ] Capture the actual translated PortCls descriptors on the target and prove which descriptor is BAR0.
 - [ ] Verify codec IDs/revisions, clocking, DMA address width, interrupts and power behavior on the physical card.
@@ -38,7 +38,7 @@
 
 - [x] Select PortCls for the PCI/DMA audio device.
 - [x] Document the PortCls StartDevice/IResourceList resource lifecycle.
-- [x] Implement WDK I/O-port access helpers for the CMI8788's 0x100-byte window.
+- [x] Implement WDK I/O-port access helpers for the Oxygen controller's 0x100-byte window.
 - [x] Add typed translated-interrupt resource enumeration.
 - [x] Add a reusable PortCls IInterruptSync ISR and serialized DPC helper.
 - [x] Build and link the Rust no_std interrupt-policy core into the x64 WDK probe through a narrow C ABI.
