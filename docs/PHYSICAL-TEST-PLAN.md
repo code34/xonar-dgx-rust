@@ -24,7 +24,7 @@ This plan is a gate for any installation on the user's Windows 10 22H2 system. A
 | P08 | Pause/resume and STOP/RUN, 100 cycles | No stale DMA, lost notification or stuck interrupt | State trace, notification counts |
 | P09 | Allocate/free buffers repeatedly, 1,000 cycles | No leak, stale MDL, DMA-after-free or register corruption | Pool/Verifier logs |
 | P10 | Sustained playback and capture, 60 minutes | No glitches, drift, lockup or bug check | ETW/audio glitch counters, recordings |
-| P11 | System sleep/resume and device idle-power transitions | Not testable until adapter power management and context restore are implemented | D0/D3 transition trace |
+| P11 | System sleep/resume and device idle-power transitions | No register I/O outside D0; Oxygen/CS4245 and active stream configuration restore before PortCls resumes; no pops, lost DMA or bug check | D0/D3 transition trace, register/stream trace, audio before/after |
 | P12 | Surprise removal / PnP stop and restart | No access to unmapped I/O resources; clean teardown/restart | PnP and kernel event logs |
 | P13 | Recovery utility rollback to ASUS package | ASUS driver returns and device starts normally | Driver store inventory, device status, audio test |
 
@@ -42,4 +42,4 @@ A test passes only when the expected audio result and stability result are both 
 
 ## Current status
 
-No physical DGX tests have been run. P11 is explicitly blocked until adapter power management and complete hardware context restoration are implemented. The current driver must remain uninstalled on the primary machine.
+No physical DGX tests have been run. The adapter power interface and software D0/Dx restoration path are implemented but unverified; P11 remains a mandatory hardware test, including CS4361/output mute behavior. The current driver must remain uninstalled on the primary machine.
