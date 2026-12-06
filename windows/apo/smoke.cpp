@@ -148,8 +148,32 @@ int wmain(int argc, wchar_t** argv) {
         CHECK(apo->IsInputFormatSupported(&output, &input, &supported) == S_OK);
         CHECK(supported == &input);
         supported->Release();
-        CHECK(FAILED(apo->IsOutputFormatSupported(&input, &bad, &supported)));
-        CHECK(!supported);
+        supported = nullptr;
+        // A 44.1 kHz request can use the engine's offered 48 kHz media
+        // type only when the layout is identical. Never collapse surround.
+        if (channels == 2) {
+            CHECK(apo->IsOutputFormatSupported(&input, &bad, &supported) == S_FALSE);
+            CHECK(supported == &input);
+            supported->Release();
+        } else {
+            CHECK(apo->IsOutputFormatSupported(&input, &bad, &supported) == APOERR_FORMAT_NOT_SUPPORTED);
+            CHECK(!supported);
+        }
+        Media badInput(channels, channels == 2 ? 3 : channels == 6 ? 0x3f : 0x63f, 44100);
+        supported = nullptr;
+        if (channels == outputChannels) {
+            CHECK(apo->IsInputFormatSupported(&output, &badInput, &supported) == S_FALSE);
+            CHECK(supported == &output);
+            supported->Release();
+        } else {
+            CHECK(apo->IsInputFormatSupported(&output, &badInput, &supported) == APOERR_FORMAT_NOT_SUPPORTED);
+            CHECK(!supported);
+        }
+        // Confirm exact format negotiation still succeeds after suggestions.
+        supported = nullptr;
+        CHECK(apo->IsOutputFormatSupported(&input, &output, &supported) == S_OK);
+        CHECK(supported == &output);
+        supported->Release();
         APO_CONNECTION_DESCRIPTOR id{}, od{};
         id.pFormat = &input; id.u32MaxFrameCount = 96;
         od.pFormat = &output; od.u32MaxFrameCount = 96;
