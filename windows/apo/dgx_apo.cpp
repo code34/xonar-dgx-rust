@@ -1,6 +1,8 @@
 // Experimental SFX. No self-registration or endpoint modification.
 #include <windows.h>
 #include <mmreg.h>
+#include <ks.h>
+#include <ksmedia.h>
 #include <audioenginebaseapo.h>
 #include <audiomediatype.h>
 #include <new>
@@ -28,7 +30,7 @@ bool format(IAudioMediaType* type, UNCOMPRESSEDAUDIOFORMAT& f, bool input) noexc
 class DgxApo final : public IAudioProcessingObject,
                      public IAudioProcessingObjectRT,
                      public IAudioProcessingObjectConfiguration,
-                     public IAudioSystemEffects {
+                     public IAudioSystemEffects2 {
     volatile LONG refs_ = 1;
     DgxContext* context_ = nullptr;
     std::unique_ptr<float[]> silence_;
@@ -38,6 +40,8 @@ class DgxApo final : public IAudioProcessingObject,
     UINT32 capacity_ = 0;
     bool initialized_ = false;
     bool locked_ = false;
+    bool discovery_only_ = false;
+    bool raw_mode_ = false;
 
     void clear() noexcept {
         dgx_apo_destroy(context_);
@@ -73,6 +77,8 @@ public:
             *out = static_cast<IAudioProcessingObjectRT*>(this);
         else if (iid == __uuidof(IAudioProcessingObjectConfiguration))
             *out = static_cast<IAudioProcessingObjectConfiguration*>(this);
+        else if (iid == __uuidof(IAudioSystemEffects2))
+            *out = static_cast<IAudioSystemEffects2*>(this);
         else if (iid == __uuidof(IAudioSystemEffects))
             *out = static_cast<IAudioSystemEffects*>(this);
         else return E_NOINTERFACE;
@@ -91,7 +97,33 @@ public:
         APOInitBaseStruct header{};
         std::memcpy(&header, data, sizeof(header));
         if (header.cbSize != size || header.clsid != kClass) return E_INVALIDARG;
+        // Windows 8.1+ supplies processing mode and discovery-only context.
+        // Base initialization remains supported by the standalone test host.
+        if (size == sizeof(APOInitSystemEffects2)) {
+            APOInitSystemEffects2 init{};
+            std::memcpy(&init, data, sizeof(init));
+            raw_mode_ = init.AudioProcessingMode == AUDIO_SIGNALPROCESSINGMODE_RAW;
+            discovery_only_ = init.InitializeForDiscoveryOnly != FALSE;
+        } else if (size != sizeof(APOInitBaseStruct) && size != sizeof(APOInitSystemEffects)) {
+            return E_INVALIDARG;
+        }
         initialized_ = true;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetEffectsList(LPGUID* effects, UINT* count, HANDLE event) override {
+        // The configured effects are immutable for this instance. There are
+        // no changes to notify; the caller retains ownership of its handle.
+        (void)event;
+        if (!effects || !count) return E_POINTER;
+        *effects = nullptr;
+        *count = 0;
+        if (!initialized_) return E_UNEXPECTED;
+        if (raw_mode_) return S_OK;
+        auto list = static_cast<GUID*>(CoTaskMemAlloc(sizeof(GUID)));
+        if (!list) return E_OUTOFMEMORY;
+        *list = AUDIO_EFFECT_TYPE_VIRTUAL_HEADPHONES;
+        *effects = list;
+        *count = 1;
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE Reset() override {
@@ -138,7 +170,9 @@ public:
     }
     HRESULT STDMETHODCALLTYPE LockForProcess(UINT32 ni, APO_CONNECTION_DESCRIPTOR** in,
         UINT32 no, APO_CONNECTION_DESCRIPTOR** out) override {
-        if (!initialized_ || locked_) return E_UNEXPECTED;
+        if (!initialized_ || locked_ || discovery_only_) return E_UNEXPECTED;
+        // SFX is not registered for RAW. Do not silently process a RAW graph.
+        if (raw_mode_) return APOERR_FORMAT_NOT_SUPPORTED;
         if (ni != 1 || no != 1 || !in || !out || !in[0] || !out[0]) return E_INVALIDARG;
         UNCOMPRESSEDAUDIOFORMAT a{}, b{};
         if (!format(in[0]->pFormat, a, true) || !format(out[0]->pFormat, b, false))
