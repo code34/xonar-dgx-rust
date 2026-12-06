@@ -323,19 +323,26 @@ pub const CS4245_REGISTERS: [Cs4245Register; 16] = [
     Cs4245Register::InterruptModeLsb,
 ];
 
-/// Values explicitly overwritten by the Linux DG/DGX CS4245 initialization.
-/// None means the value is first read from the codec and retained in shadow.
+/// CS4245 register profile selected by this driver for the DGX board.
+/// These values are interpreted using Cirrus Logic DS656F5; they are not a
+/// byte-for-byte copy of the Linux defaults. None means read and retain the
+/// codec's current value. The AUX output and input-mux choices need board-level
+/// validation before exposing them as user-selectable controls.
 pub const fn cs4245_initial_overrides() -> [Option<u8>; 17] {
     let mut values = [None; 17];
     values[0x02] = Some(0x00);
     values[0x03] = Some(0x00);
     values[0x04] = Some(0x00);
+    // AUXOUT selects the DAC output; asynchronous ADC/DAC clocks enabled.
     values[0x06] = Some(0x21);
     values[0x07] = Some(0x00);
     values[0x08] = Some(0x00);
+    // PGA soft-ramp + zero-cross; input selector 000 = mic path (+32 dB).
     values[0x09] = Some(0x18);
+    // Both headphone DAC channels attenuated by 4 dB.
     values[0x0A] = Some(0x08);
     values[0x0B] = Some(0x08);
+    // DAC soft-ramp + zero-cross, with DAC output polarity inverted.
     values[0x0C] = Some(0xE0);
     values
 }
