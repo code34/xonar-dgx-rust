@@ -66,28 +66,48 @@ impl<const TAPS: usize> Binaural<TAPS> {
             return false;
         }
         for (frame, stereo) in input.iter().zip(output) {
-            let mut sum = [0.0_f64; 2];
-            for (ch, sample) in frame.iter().take(self.channels).enumerate() {
-                self.history[ch][self.cursor] = if sample.is_finite() {
-                    f64::from(*sample)
-                } else {
-                    0.0
-                };
-                let mut index = self.cursor;
-                for tap in 0..TAPS {
-                    let x = self.history[ch][index];
-                    for (ear, acc) in sum.iter_mut().enumerate() {
-                        *acc += x * self.kernels[ch][ear][tap];
-                    }
-                    index = if index == 0 { TAPS - 1 } else { index - 1 };
-                }
-            }
-            for (sample, value) in stereo.iter_mut().zip(sum) {
-                *sample = value.clamp(-f64::from(f32::MAX), f64::from(f32::MAX)) as f32;
-            }
-            self.cursor = (self.cursor + 1) % TAPS;
+            self.process_frame(frame, stereo);
         }
         true
+    }
+
+    pub fn channels(&self) -> usize {
+        self.channels
+    }
+
+    /// Native interleaved PCM; 5.1 does not require padding to eight channels.
+    /// Invalid lengths leave both the output and filter history untouched.
+    pub fn process_interleaved(&mut self, input: &[f32], output: &mut [[f32; 2]]) -> bool {
+        if output.len().checked_mul(self.channels) != Some(input.len()) {
+            return false;
+        }
+        for (frame, stereo) in input.chunks_exact(self.channels).zip(output) {
+            self.process_frame(frame, stereo);
+        }
+        true
+    }
+
+    fn process_frame(&mut self, frame: &[f32], stereo: &mut [f32; 2]) {
+        let mut sum = [0.0_f64; 2];
+        for (ch, sample) in frame.iter().take(self.channels).enumerate() {
+            self.history[ch][self.cursor] = if sample.is_finite() {
+                f64::from(*sample)
+            } else {
+                0.0
+            };
+            let mut index = self.cursor;
+            for tap in 0..TAPS {
+                let x = self.history[ch][index];
+                for (ear, acc) in sum.iter_mut().enumerate() {
+                    *acc += x * self.kernels[ch][ear][tap];
+                }
+                index = if index == 0 { TAPS - 1 } else { index - 1 };
+            }
+        }
+        for (sample, value) in stereo.iter_mut().zip(sum) {
+            *sample = value.clamp(-f64::from(f32::MAX), f64::from(f32::MAX)) as f32;
+        }
+        self.cursor = (self.cursor + 1) % TAPS;
     }
 }
 
