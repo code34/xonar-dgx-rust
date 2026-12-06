@@ -519,7 +519,8 @@ STDMETHODIMP_(VOID) DgxWaveRtStream::FreeAudioBuffer(PMDL AudioBufferMdl, ULONG 
     UNREFERENCED_PARAMETER(BufferSize);
     PAGED_CODE();
 
-    if (AudioBufferMdl == nullptr || m_DmaBuffer.Mdl != AudioBufferMdl) {
+    if (AudioBufferMdl == nullptr || m_DmaBuffer.Mdl != AudioBufferMdl ||
+        m_Context == nullptr || m_PortStream == nullptr) {
         return;
     }
     const BOOLEAN alreadyPoweredDown =
