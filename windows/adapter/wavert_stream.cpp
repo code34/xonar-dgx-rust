@@ -1107,11 +1107,14 @@ NTSTATUS DgxAdapterPowerChangeState(
                                kInterruptMaskRegister, 0);
         }
 
+        KIRQL powerIrql;
+        KeAcquireSpinLock(&Context->RegisterLock, &powerIrql);
         Context->RunningChannels = 0;
         Context->InterruptMask = 0;
         Context->HardwareReady = FALSE;
         Context->PowerState = NewState;
         Context->InterruptState.HardwareAccessible = FALSE;
+        KeReleaseSpinLock(&Context->RegisterLock, powerIrql);
         KeReleaseMutex(&Context->StreamStateMutex, FALSE);
 
         if (!quiesced && NT_SUCCESS(status)) {
@@ -1123,8 +1126,12 @@ NTSTATUS DgxAdapterPowerChangeState(
     // D0 is the only state in which controller or codec registers may be
     // touched. Reinitialize the controller/CS4245 before restoring stream
     // formats and DMA descriptors.
+    KIRQL powerIrql;
+    KeAcquireSpinLock(&Context->RegisterLock, &powerIrql);
     Context->PowerState = PowerDeviceD0;
+    Context->HardwareReady = FALSE;
     Context->InterruptState.HardwareAccessible = FALSE;
+    KeReleaseSpinLock(&Context->RegisterLock, powerIrql);
     if (!Context->ResourcesValidated || Context->InterruptSync == nullptr) {
         Context->HardwareReady = FALSE;
         Context->InterruptState.HardwareAccessible = FALSE;
@@ -1158,7 +1165,9 @@ NTSTATUS DgxAdapterPowerChangeState(
         return STATUS_DEVICE_CONFIGURATION_ERROR;
     }
 
+    KeAcquireSpinLock(&Context->RegisterLock, &powerIrql);
     Context->InterruptState.HardwareAccessible = TRUE;
+    KeReleaseSpinLock(&Context->RegisterLock, powerIrql);
     NTSTATUS status = DgxUpdateInterruptState(
         Context->InterruptSync, &Context->InterruptState, 0, 0);
     if (!NT_SUCCESS(status)) {
@@ -1192,9 +1201,11 @@ NTSTATUS DgxAdapterPowerChangeState(
     }
 
     if (NT_SUCCESS(status)) {
+        KeAcquireSpinLock(&Context->RegisterLock, &powerIrql);
         Context->RunningChannels = 0;
         Context->InterruptMask = 0;
         Context->HardwareReady = TRUE;
+        KeReleaseSpinLock(&Context->RegisterLock, powerIrql);
     } else {
         // Fail closed: never let PortCls resume a stream against a partially
         // restored controller or a descriptor set that may be incomplete.
@@ -1207,10 +1218,12 @@ NTSTATUS DgxAdapterPowerChangeState(
                              kInterruptMaskRegister, 0);
         (void)DgxUpdateInterruptState(
             Context->InterruptSync, &Context->InterruptState, 0, 0);
+        KeAcquireSpinLock(&Context->RegisterLock, &powerIrql);
         Context->RunningChannels = 0;
         Context->InterruptMask = 0;
         Context->HardwareReady = FALSE;
         Context->InterruptState.HardwareAccessible = FALSE;
+        KeReleaseSpinLock(&Context->RegisterLock, powerIrql);
     }
 
     KeReleaseMutex(&Context->StreamStateMutex, FALSE);
