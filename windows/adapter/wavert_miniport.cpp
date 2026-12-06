@@ -599,15 +599,11 @@ STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::DataRangeIntersection(
     const auto* client = reinterpret_cast<const KSDATARANGE_AUDIO*>(DataRange);
     const auto* supported = reinterpret_cast<const KSDATARANGE_AUDIO*>(MatchingDataRange);
 
-    const ULONG minimumChannels = max(
-        client->MinimumChannels, supported->MinimumChannels);
-    const ULONG maximumChannels = min(
-        client->MaximumChannels, supported->MaximumChannels);
-
+    // KSDATARANGE_AUDIO exposes MaximumChannels only; it has no
+    // MinimumChannels member. Our hardware range is discrete at six channels.
+    // The client must permit at least six channels for this intersection.
     // Stereo is intentionally delegated to PortCls' default PCM handler.
-    // PortCls' default handler does not support multichannel formats, so the
-    // DGX 5.1 pin must return a complete WAVEFORMATEXTENSIBLE intersection.
-    if (minimumChannels > 6 || maximumChannels < 6) {
+    if (client->MaximumChannels < 6 || supported->MaximumChannels != 6) {
         return STATUS_NOT_IMPLEMENTED;
     }
 
