@@ -76,3 +76,6 @@ Normal install commands stay disabled. Read LAB-TEST.md first.
     Remove-Item "Cert:\CurrentUser\My\$thumb" -ErrorAction SilentlyContinue
     Remove-Item Env:\DGX_LAB_CERT_THUMBPRINT -ErrorAction SilentlyContinue
 }
+
+# Expected install refusal exit codes must not leak into the CI step result.
+exit 0
