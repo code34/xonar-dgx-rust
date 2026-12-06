@@ -4,12 +4,12 @@
 
 - Rust formatting, workspace tests and Clippy pass on the latest completed test job (commit `e5df1e0`).
 - The x64 WDK job successfully built and linked the WaveRT render/capture implementation through commit `820609e`; CI verified a PE32+, AMD64, native-subsystem image. A final small 5.1 format-validation guard is being rebuilt in the latest WDK run.
-- The verified CI artifact `xonar_dgx_probe.sys` is unsigned, 28,672 bytes, PE32+ AMD64, native subsystem. It is not a signed or packaged installer.
+- The CI builds `XonarDgxInstaller.exe` with backup/restore and WinRE rollback support. It also produces an unsigned INF/CAT/SYS package for signing; the installer refuses unsigned catalogs. The driver is not yet installable under normal Windows security policy.
 - The PortCls adapter registers a WaveRT render/capture filter and a topology filter in source.
 - Render supports stereo headphone PCM and six-channel 5.1 PCM; capture supports stereo from the CS4245 ADC's default microphone route. Supported rates are 44.1/48/96 kHz; 24-bit samples use a 32-bit container.
 - Playback and capture use separate Oxygen DMA engines and can run simultaneously. The ISR/DPC notification path and shared DMA-state serialization are connected in source.
 - The miniport has not been installed or exercised on the physical Xonar DGX. No audio quality, latency or stability claim is validated.
-- The driver is unsigned and no installable INF/catalog package is produced. Do not install the CI artifact on the daily-use system.
+- The package catalog is generated but unsigned. Do not install the package on the daily-use system.
 - The NuGet-packaged ApiValidator step remains bypassed in CI; Windows driver API validation remains open.
 
 ## Phase 0 — baseline
