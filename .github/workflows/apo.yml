@@ -102,7 +102,9 @@ jobs:
           $cat = Get-ChildItem -Path $roots -Filter Inf2Cat.exe -Recurse -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
           if (-not $verifier -or -not $cat) { throw "WDK validation tools missing" }
           foreach ($item in @(@{Folder=$base;Inf="xonar_dgx.inf";Cat="xonar_dgx_apo_probe.cat"},@{Folder=$apo;Inf="dgx_apo.inf";Cat="dgx_apo.cat"})) {
-            & $verifier.FullName /w /v (Join-Path $item.Folder $item.Inf)
+            # Windows 10 uses SoftwareComponent for APOs; validate against the
+            # targeted OS's WHQL requirements rather than current Win11 rules.
+            & $verifier.FullName /h /rulever 10.0...19045 /osver NTAMD64.10.0...19045 /v (Join-Path $item.Folder $item.Inf)
             if ($LASTEXITCODE -ne 0) { throw "INF validation failed: $($item.Inf)" }
             & $cat.FullName "/driver:$($item.Folder)" /os:10_X64 /verbose
             if ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $item.Folder $item.Cat))) { throw "Catalog generation failed: $($item.Inf)" }
