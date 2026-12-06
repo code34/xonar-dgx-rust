@@ -80,7 +80,7 @@ DgxWaveRtStream::DgxWaveRtStream(
 DgxWaveRtStream::~DgxWaveRtStream()
 {
     PAGED_CODE();
-    const NTSTATUS stopStatus =
+    NTSTATUS stopStatus =
         (m_Context != nullptr &&
          m_Context->PowerState != PowerDeviceD0 &&
          !m_Context->InterruptState.HardwareAccessible &&
@@ -94,6 +94,14 @@ DgxWaveRtStream::~DgxWaveRtStream()
     if (m_Context != nullptr) {
         KIRQL oldIrql;
         KeAcquireSpinLock(&m_Context->RegisterLock, &oldIrql);
+        if (!NT_SUCCESS(stopStatus) &&
+            m_Context->PowerState != PowerDeviceD0 &&
+            !m_Context->InterruptState.HardwareAccessible &&
+            m_Context->RunningChannels == 0) {
+            // A concurrent D-state transition stopped the engines while
+            // this destructor was waiting for StreamStateMutex.
+            stopStatus = STATUS_SUCCESS;
+        }
         if (m_Capture) {
             if (m_Context->ActiveCaptureStream == this) {
                 m_Context->ActiveCaptureStream = nullptr;
