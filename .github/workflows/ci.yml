@@ -22,6 +22,21 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Build recovery utility
         run: cargo build -p dgx-installer --release
+      - name: Check embedded graphical installer and release lock
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile("$PWD/crates/dgx-installer/src/gui.ps1", [ref]$tokens, [ref]$errors)
+          if ($errors.Count -ne 0) { $errors | Out-String | Write-Host; throw 'GUI script parsing failed' }
+          foreach ($command in @('install','install-integrated')) {
+            $result = & target/release/XonarDgxInstaller.exe $command 'not-a-package' 2>&1
+            $code = $LASTEXITCODE
+            $result | Write-Host
+            if ($code -ne 1 -or ($result -join " ") -notmatch 'Installation disabled until hardware and recovery validation pass') {
+              throw "Experimental installer release lock failed: $command"
+            }
+          }
       - name: Publish recovery utility
         uses: actions/upload-artifact@v4
         with:
