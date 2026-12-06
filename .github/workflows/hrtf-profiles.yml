@@ -1,0 +1,43 @@
+name: Measured HRTF audition profiles
+on:
+  pull_request:
+    paths:
+      - 'tools/import_hrtf.py'
+      - '.github/workflows/hrtf-profiles.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  profiles:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install numpy h5py
+      - name: Fetch and verify source measurements
+        run: |
+          set -eu
+          mkdir profiles
+          for p in D1 D2; do
+            curl --fail --location --retry 3 "https://sofacoustics.org/data/database/sadie/${p}_48K_24bit_256tap_FIR_SOFA.sofa" -o "${p}.sofa"
+          done
+          printf '%s\n' 'e6c72a84dd947b5ef75438ab96a9c2a32ed10f033472b9c4c11a49aff00a8a31  D1.sofa' 'bb5980288fc5c990c821e02c5ddfa274759079b723973cd6ca47ac577243aa0c  D2.sofa' | sha256sum -c
+      - name: Validate geometry and convert profiles
+        run: |
+          for p in D1 D2; do
+            for layout in 5.1 7.1; do
+              python tools/import_hrtf.py "${p}.sofa" "profiles/${p}-${layout}.raw" --layout "$layout" --raw
+            done
+          done
+      - name: Attribution and license
+        run: |
+          printf '%s\n' 'Derived from SADIE II Database, Cal Armstrong, Lewis Thresh and Gavin Kearney, University of York Audio Lab.' 'https://doi.org/10.5281/zenodo.10886409' 'Apache License 2.0; modified by selecting directions, adding LFE routing and zero padding.' > profiles/NOTICE.txt
+          curl --fail --location https://www.apache.org/licenses/LICENSE-2.0.txt -o profiles/LICENSE.txt
+          (cd profiles && sha256sum *.raw > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sadie-ii-audition-profiles
+          path: profiles/
+          if-no-files-found: error
