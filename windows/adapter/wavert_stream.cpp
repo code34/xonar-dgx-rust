@@ -20,8 +20,16 @@ constexpr UCHAR kRecordRoutingRegister = 0xC2;
 constexpr UCHAR kI2sAFormatRegister = 0x62;
 constexpr USHORT kI2sLeftJustified = 0x0008;
 constexpr USHORT kI2sMaster = 0x0100;
-constexpr USHORT kDgxHeadphoneRouting = 0x18EE;
-constexpr USHORT kDgxMultichannelRouting = 0x24E5;
+// Oxygen PLAY_ROUTING layout: DAC0..DAC3 source selectors occupy bits
+// 9:8, 11:10, 13:12 and 15:14. DGX wires the CS4361 as DAC1=I2S3,
+// DAC2=I2S2 and DAC3 unused; DAC0 feeds the CS4245 headphone path.
+// The low nibble controls per-pair mute: 0x0E mutes DAC1..3 for
+// headphones, while 0x01 mutes DAC0 for 5.1 speaker playback.
+constexpr USHORT kDgxDacSourceRouting = 0x1800;
+constexpr USHORT kDgxHeadphoneRouting =
+    kDgxDacSourceRouting | 0x000E;
+constexpr USHORT kDgxMultichannelRouting =
+    kDgxDacSourceRouting | 0x0001;
 constexpr UCHAR kDmaStatusRegister = 0x40;
 constexpr UCHAR kDmaPauseRegister = 0x41;
 constexpr UCHAR kPlayChannelsRegister = 0x43;
