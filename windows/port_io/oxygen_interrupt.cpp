@@ -259,9 +259,11 @@ NTSTATUS DgxConnectInterruptSync(
         InterruptResourceIndex,
         InterruptSyncModeNormal);
     if (!NT_SUCCESS(status)) {
+        State->HardwareAccessible = FALSE;
         return status;
     }
     if (sync == nullptr) {
+        State->HardwareAccessible = FALSE;
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
@@ -280,6 +282,7 @@ NTSTATUS DgxConnectInterruptSync(
         KeFlushQueuedDpcs();
         State->DeferredCallback = nullptr;
         State->DeferredContext = nullptr;
+        State->HardwareAccessible = FALSE;
         return status;
     }
 
@@ -319,5 +322,6 @@ VOID DgxDisconnectInterruptSync(
     if (State != nullptr) {
         State->DeferredCallback = nullptr;
         State->DeferredContext = nullptr;
+        State->HardwareAccessible = FALSE;
     }
 }
