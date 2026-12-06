@@ -18,9 +18,9 @@ jobs:
       - name: Smoke test synthetic impulse (not an acoustic profile)
         shell: pwsh
         run: |
-          $kernels = [byte[]]::new(8*2*128*8)
+          $kernels = [byte[]]::new(8*2*512*8)
           [BitConverter]::GetBytes([double]0.5).CopyTo($kernels,0)
-          [BitConverter]::GetBytes([double]0.25).CopyTo($kernels,128*8+2*8)
+          [BitConverter]::GetBytes([double]0.25).CopyTo($kernels,512*8+2*8)
           [IO.File]::WriteAllBytes("$PWD/fixture-hrtf.raw",$kernels)
           $pcm = [byte[]]::new(96*32)
           [BitConverter]::GetBytes([single]1).CopyTo($pcm,0)
