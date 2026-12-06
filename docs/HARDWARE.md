@@ -83,3 +83,29 @@ Sources:
 ## PCI register resource: Linux-confirmed, Windows-pending
 
 The upstream Linux PCI probe requires BAR0 to be an I/O-port resource and at least 0x100 bytes; the shared Oxygen header defines OXYGEN_IO_SIZE as 0x100. This confirms the register access model used by the upstream driver: 256 bytes of port I/O, not MMIO. The exact translated resource assignment on the user's Windows 10 machine is still unknown and must be read from its PnP resource list before any port access is attempted. See [PCI-RESOURCES.md](PCI-RESOURCES.md).
+
+## Windows power-management gap (not implemented)
+
+The current adapter object exposes only `IUnknown`; it does not implement or register `IAdapterPowerManagement` with PortCls. The WaveRT miniport also does not expose an `IPowerNotify` path. Consequently, the current code has no explicit, verified save/restore sequence for the Oxygen controller and CS4245/CS4361 codecs when Windows moves the device out of D0 and back.
+
+This is a release blocker for reliable sleep/resume and device idle-power transitions. It is not safe to infer that reinitializing the codec alone is sufficient: the controller's DMA base/count/period registers, routing, I2S format, GPIO state, interrupt mask and stream position may also need to be restored. Active streams must remain quiescent until restoration is complete. Microsoft documents that PortCls pauses streams around power transitions, that hardware must not be accessed while in a sleep state, and that device context must be restored on return to D0.
+
+Implementation is deliberately deferred until the power-state contract and object lifetime are designed together. In particular, do not add a partial `PowerChangeState` callback that merely reruns codec initialization: that could resume DMA with lost or stale controller state.
+
+Required work before claiming power-management support:
+1. Implement and register the adapter power-management interface during device start; unregister it during orderly teardown.
+2. Cache the device power state and prohibit all register I/O outside D0.
+3. On D0 exit, stop DMA, mask interrupts, mute/disable outputs using the board-safe sequence, and preserve the stream configuration needed for restoration.
+4. On D0 entry, reinitialize Oxygen and codecs, restore GPIO/routing/format/interrupt policy and DMA descriptors in a defined order, then allow PortCls to resume streams.
+5. Exercise repeated D0-D3-D0 cycles with playback, capture, simultaneous stream teardown, and surprise removal on physical DGX hardware.
+
+Microsoft references:
+- https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/implementing-iadapterpowermanagement
+- https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/portcls/nf-portcls-iadapterpowermanagement-powerchangestate
+- https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/power-management-for-audio-devices
+
+## Validation status and remaining gates
+
+The WDK build and InfVerif package-isolation check passed together on commit `6d9c1a43`. ApiValidator was then re-enabled. Its first run failed inside the WDK post-build target, which selected the x86 ApiValidator executable while validating an x64 driver. The CI now invokes the x64 ApiValidator explicitly; that revised invocation still needs a successful run. This is a tooling/validation failure, not evidence that the driver has passed API-surface validation.
+
+No physical-card test has been performed. The package is unsigned and has not been installed. Do not treat compilation or static validation as proof of stability or as a guarantee against bug checks.
