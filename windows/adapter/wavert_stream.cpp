@@ -46,36 +46,37 @@ constexpr UCHAR kDmaFlushRegister = 0xE1;
 // Caller holds StreamStateMutex and the playback DMA is stopped.
 // Board routing follows the DG/DGX codec/relay wiring. Physical anti-pop
 // timing is not yet validated; never increase gain in this routine.
-BOOLEAN SelectRearOutput(PDGX_ADAPTER_CONTEXT Context, BOOLEAN Headphone)
+BOOLEAN SelectAnalogOutput(PDGX_ADAPTER_CONTEXT Context, BOOLEAN Headphone)
 {
     USHORT gpio = 0;
     if (!DgxPortRead16(Context->PortBase, Context->PortLength, kGpioDataRegister, &gpio)) {
         return FALSE;
     }
     const USHORT muted = static_cast<USHORT>(gpio & ~kGpioOutputEnable);
-    const USHORT target = Headphone
+#ifdef DGX_VIRTUAL_HEADPHONE
+    // First physical test uses the front-panel headphone connector.
+    const BOOLEAN frontPanel = Headphone;
+#else
+    const BOOLEAN frontPanel = FALSE;
+#endif
+    const USHORT target = Headphone && !frontPanel
         ? static_cast<USHORT>(muted | kGpioHeadphoneRear)
         : static_cast<USHORT>(muted & ~kGpioHeadphoneRear);
-    const BOOLEAN changed = (gpio & kGpioHeadphoneRear) != (target & kGpioHeadphoneRear);
-    if (changed) {
-        if (!DgxPortWrite16(Context->PortBase, Context->PortLength, kGpioDataRegister, muted)) {
-            return FALSE;
-        }
-        LARGE_INTEGER delay;
-        delay.QuadPart = -1000000; // 100 ms conservative relay settling interval.
-        (void)KeDelayExecutionThread(KernelMode, FALSE, &delay);
-        if (!DgxPortWrite16(Context->PortBase, Context->PortLength, kGpioDataRegister, target)) {
-            return FALSE;
-        }
-        if (dgx_oxygen_select_rear_output(DgxBuildRegisterIo(Context)) == 0) {
-            return FALSE; // output remains disabled
-        }
-        (void)KeDelayExecutionThread(KernelMode, FALSE, &delay);
-        return DgxPortWrite16(
-            Context->PortBase, Context->PortLength, kGpioDataRegister,
-            static_cast<USHORT>(target | (gpio & kGpioOutputEnable)));
+    // Mute even when the relay is unchanged: AUXOUT selection can change.
+    if (!DgxPortWrite16(Context->PortBase, Context->PortLength, kGpioDataRegister, muted)) {
+        return FALSE;
     }
-    return dgx_oxygen_select_rear_output(DgxBuildRegisterIo(Context)) != 0;
+    LARGE_INTEGER delay;
+    delay.QuadPart = -1000000; // 100 ms settling; not in the audio callback.
+    (void)KeDelayExecutionThread(KernelMode, FALSE, &delay);
+    if (!DgxPortWrite16(Context->PortBase, Context->PortLength, kGpioDataRegister, target) ||
+        dgx_oxygen_select_output(DgxBuildRegisterIo(Context), frontPanel ? 1 : 0) == 0) {
+        return FALSE; // output remains disabled
+    }
+    (void)KeDelayExecutionThread(KernelMode, FALSE, &delay);
+    return DgxPortWrite16(
+        Context->PortBase, Context->PortLength, kGpioDataRegister,
+        static_cast<USHORT>(target | (gpio & kGpioOutputEnable)));
 }
 
 ULONG RateRegisterValue(ULONG Rate)
@@ -403,7 +404,7 @@ STDMETHODIMP_(NTSTATUS) DgxWaveRtStream::SetFormat(PKSDATAFORMAT DataFormat)
                            kI2sMultichannelFormatRegister, i2sFormat) &&
             DgxPortWrite16(m_Context->PortBase, m_Context->PortLength,
                            kPlayRoutingRegister, playRouting) &&
-            SelectRearOutput(m_Context, channels != 6);
+            SelectAnalogOutput(m_Context, channels != 6);
     }
 
     if (!configured) {
@@ -766,7 +767,7 @@ NTSTATUS DgxWaveRtStream::RestoreHardware()
                            kI2sMultichannelFormatRegister, i2sFormat) &&
             DgxPortWrite16(m_Context->PortBase, m_Context->PortLength,
                            kPlayRoutingRegister, routing) &&
-            SelectRearOutput(m_Context, m_Channels != 6);
+            SelectAnalogOutput(m_Context, m_Channels != 6);
     }
     if (!configured) {
         return STATUS_DEVICE_CONFIGURATION_ERROR;
