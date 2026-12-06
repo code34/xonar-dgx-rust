@@ -53,6 +53,10 @@ NTSTATUS DgxStartDevice(
     context->PortBase = portBase;
     context->PortLength = portLength;
     context->Interrupt = interruptDescriptor;
+    context->DeviceObject = DeviceObject;
+    context->PowerState = PowerDeviceD0;
+    context->HardwareReady = FALSE;
+    context->PowerManagementRegistered = FALSE;
     context->ResourcesValidated = TRUE;
     KeInitializeSpinLock(&context->RegisterLock);
     context->RunningChannels = 0;

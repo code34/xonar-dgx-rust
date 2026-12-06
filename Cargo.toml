@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/dgx-protocol", "crates/dgx-dsp", "crates/dgx-hw", "crates/dgx-kernel-ffi", "crates/dgx-installer"]
+members = ["crates/dgx-protocol", "crates/dgx-dsp", "crates/dgx-hw", "crates/dgx-kernel-ffi", "crates/dgx-installer", "crates/dgx-apo-ffi"]
 
 [workspace.package]
 version = "0.1.0"

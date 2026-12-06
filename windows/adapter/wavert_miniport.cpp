@@ -56,7 +56,7 @@ VOID NTAPI DgxRustDelayMs(PVOID Context, ULONG Duration)
     (void)KeDelayExecutionThread(KernelMode, FALSE, &interval);
 }
 
-DGX_REGISTER_IO_CALLBACKS DgxBuildRegisterIo(PDGX_ADAPTER_CONTEXT Context)
+extern "C" DGX_REGISTER_IO_CALLBACKS DgxBuildRegisterIo(PDGX_ADAPTER_CONTEXT Context)
 {
     return { Context, DgxRustRead8, DgxRustRead32, DgxRustWrite8,
              DgxRustWrite16, DgxRustWrite32, DgxRustDelayUs, DgxRustDelayMs };
@@ -251,9 +251,10 @@ static PCFILTER_DESCRIPTOR g_DgxTopologyFilterDescriptor = {
 };
 }
 
-class DgxAdapterUnknown final : public IUnknown {
+class DgxAdapterUnknown final : public IAdapterPowerManagement {
 public:
-    DgxAdapterUnknown() noexcept : m_References(1) {}
+    explicit DgxAdapterUnknown(PDGX_ADAPTER_CONTEXT Context) noexcept
+        : m_References(1), m_Context(Context) {}
 
     static void* operator new(size_t Size, POOL_FLAGS PoolFlags, ULONG Tag) noexcept
     {
@@ -279,10 +280,12 @@ public:
             return STATUS_INVALID_PARAMETER;
         }
         *Object = nullptr;
-        if (!IsEqualGUIDAligned(InterfaceId, IID_IUnknown)) {
+        if (IsEqualGUIDAligned(InterfaceId, IID_IUnknown) ||
+            IsEqualGUIDAligned(InterfaceId, IID_IAdapterPowerManagement)) {
+            *Object = static_cast<IAdapterPowerManagement*>(this);
+        } else {
             return STATUS_NOINTERFACE;
         }
-        *Object = static_cast<IUnknown*>(this);
         AddRef();
         return STATUS_SUCCESS;
     }
@@ -300,9 +303,44 @@ public:
         return static_cast<ULONG>(references);
     }
 
+    STDMETHODIMP_(NTSTATUS) QueryPowerChangeState(POWER_STATE NewStateQuery) override;
+    STDMETHODIMP_(VOID) PowerChangeState(POWER_STATE NewState) override;
+    STDMETHODIMP_(NTSTATUS) QueryDeviceCapabilities(
+        PDEVICE_CAPABILITIES PowerDeviceCaps) override;
+
 private:
     volatile LONG m_References;
+    PDGX_ADAPTER_CONTEXT m_Context;
 };
+
+#pragma code_seg("PAGE")
+STDMETHODIMP_(NTSTATUS) DgxAdapterUnknown::QueryPowerChangeState(POWER_STATE NewStateQuery)
+{
+    PAGED_CODE();
+    if (NewStateQuery.DeviceState < PowerDeviceD0 ||
+        NewStateQuery.DeviceState > PowerDeviceD3) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    return STATUS_SUCCESS;
+}
+
+STDMETHODIMP_(VOID) DgxAdapterUnknown::PowerChangeState(POWER_STATE NewState)
+{
+    PAGED_CODE();
+    if (m_Context != nullptr) {
+        (void)DgxAdapterPowerChangeState(m_Context, NewState.DeviceState);
+    }
+}
+
+STDMETHODIMP_(NTSTATUS) DgxAdapterUnknown::QueryDeviceCapabilities(
+    PDEVICE_CAPABILITIES PowerDeviceCaps)
+{
+    PAGED_CODE();
+    return PowerDeviceCaps != nullptr
+        ? STATUS_SUCCESS
+        : STATUS_INVALID_PARAMETER;
+}
+#pragma code_seg()
 
 class DgxTopologyMiniport final : public IMiniportTopology {
 public:
@@ -507,9 +545,20 @@ DgxWaveMiniport::DgxWaveMiniport(PDGX_ADAPTER_CONTEXT Context) noexcept
 DgxWaveMiniport::~DgxWaveMiniport()
 {
     if (m_Context != nullptr) {
-        (void)DgxPortWrite8(m_Context->PortBase, m_Context->PortLength, 0x40, 0);
-        (void)DgxPortWrite8(m_Context->PortBase, m_Context->PortLength, 0x41, 0);
+        if (m_Context->PowerManagementRegistered && m_Context->DeviceObject != nullptr) {
+            (void)PcUnregisterAdapterPowerManagement(m_Context->DeviceObject);
+            m_Context->PowerManagementRegistered = FALSE;
+        }
+        if (m_Context->PowerState == PowerDeviceD0 && m_Context->HardwareReady &&
+            m_Context->InterruptState.HardwareAccessible) {
+            (void)DgxPortWrite8(
+                m_Context->PortBase, m_Context->PortLength, 0x40, 0);
+            (void)DgxPortWrite8(
+                m_Context->PortBase, m_Context->PortLength, 0x41, 0x11);
+        }
         DgxDisconnectInterruptSync(&m_Context->InterruptSync, &m_Context->InterruptState);
+        m_Context->HardwareReady = FALSE;
+        m_Context->InterruptState.HardwareAccessible = FALSE;
         m_Context->ResourcesValidated = FALSE;
     }
     if (m_UnknownAdapter != nullptr) {
@@ -571,18 +620,71 @@ STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::DataRangeIntersection(
     PULONG ResultantFormatLength)
 {
     PAGED_CODE();
-    UNREFERENCED_PARAMETER(PinId);
-    UNREFERENCED_PARAMETER(ResultantFormat);
 
     if (DataRange == nullptr || MatchingDataRange == nullptr ||
         ResultantFormatLength == nullptr ||
         DataRange->FormatSize < sizeof(KSDATARANGE_AUDIO) ||
-        MatchingDataRange->FormatSize < sizeof(KSDATARANGE_AUDIO) ||
-        !IsEqualGUIDAligned(DataRange->Specifier, KSDATAFORMAT_SPECIFIER_WAVEFORMATEX)) {
+        MatchingDataRange->FormatSize < sizeof(KSDATARANGE_AUDIO)) {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    // Capture remains stereo and is handled by PortCls' default PCM handler.
+    if (PinId == 2) {
+        return STATUS_NOT_IMPLEMENTED;
+    }
+    if (PinId != 0) {
         return STATUS_NOT_IMPLEMENTED;
     }
 
-    const ULONG requiredSize = sizeof(KSDATAFORMAT_WAVEFORMATEX);
+    if (!IsEqualGUIDAligned(DataRange->MajorFormat, KSDATAFORMAT_TYPE_AUDIO) ||
+        !IsEqualGUIDAligned(DataRange->SubFormat, KSDATAFORMAT_SUBTYPE_PCM) ||
+        !IsEqualGUIDAligned(DataRange->Specifier, KSDATAFORMAT_SPECIFIER_WAVEFORMATEX) ||
+        !IsEqualGUIDAligned(MatchingDataRange->MajorFormat, KSDATAFORMAT_TYPE_AUDIO) ||
+        !IsEqualGUIDAligned(MatchingDataRange->SubFormat, KSDATAFORMAT_SUBTYPE_PCM) ||
+        !IsEqualGUIDAligned(MatchingDataRange->Specifier, KSDATAFORMAT_SPECIFIER_WAVEFORMATEX)) {
+        return STATUS_NO_MATCH;
+    }
+
+    const auto* client = reinterpret_cast<const KSDATARANGE_AUDIO*>(DataRange);
+    const auto* supported = reinterpret_cast<const KSDATARANGE_AUDIO*>(MatchingDataRange);
+
+    // KSDATARANGE_AUDIO exposes MaximumChannels only; it has no
+    // MinimumChannels member. Our hardware range is discrete at six channels.
+    // The client must permit at least six channels for this intersection.
+    // Stereo is intentionally delegated to PortCls' default PCM handler.
+    if (client->MaximumChannels < 6 || supported->MaximumChannels != 6) {
+        return STATUS_NOT_IMPLEMENTED;
+    }
+
+    const ULONG minimumRate = max(
+        client->MinimumSampleFrequency, supported->MinimumSampleFrequency);
+    const ULONG maximumRate = min(
+        client->MaximumSampleFrequency, supported->MaximumSampleFrequency);
+    if (minimumRate > maximumRate) {
+        return STATUS_NO_MATCH;
+    }
+
+    const ULONG minimumBits = max(
+        client->MinimumBitsPerSample, supported->MinimumBitsPerSample);
+    const ULONG maximumBits = min(
+        client->MaximumBitsPerSample, supported->MaximumBitsPerSample);
+
+    // Prefer 16-bit PCM when both formats intersect; otherwise use the
+    // hardware's 24-valid-bit samples in a 32-bit transport container.
+    const ULONG bits = (minimumBits <= 16 && maximumBits >= 16) ? 16 :
+        ((minimumBits <= 32 && maximumBits >= 32) ? 32 : 0);
+    if (bits == 0) {
+        return STATUS_NO_MATCH;
+    }
+
+    // Each advertised DGX range is discrete (minimum == maximum). Keep that
+    // exact hardware rate rather than inventing a rate inside a broad range.
+    const ULONG rate = supported->MinimumSampleFrequency;
+    if (rate < minimumRate || rate > maximumRate) {
+        return STATUS_NO_MATCH;
+    }
+
+    const ULONG requiredSize = sizeof(KSDATAFORMAT_WAVEFORMATEXTENSIBLE);
     if (OutputBufferLength == 0) {
         *ResultantFormatLength = requiredSize;
         return STATUS_BUFFER_OVERFLOW;
@@ -590,14 +692,38 @@ STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::DataRangeIntersection(
     if (OutputBufferLength < requiredSize) {
         return STATUS_BUFFER_TOO_SMALL;
     }
-
-    if (((PKSDATARANGE_AUDIO)DataRange)->MaximumChannels !=
-        ((PKSDATARANGE_AUDIO)MatchingDataRange)->MaximumChannels) {
-        return STATUS_NO_MATCH;
+    if (ResultantFormat == nullptr) {
+        return STATUS_INVALID_PARAMETER;
     }
 
-    // PortCls performs the final PCM intersection after channel validation.
-    return STATUS_NOT_IMPLEMENTED;
+    auto* result = static_cast<PKSDATAFORMAT_WAVEFORMATEXTENSIBLE>(ResultantFormat);
+    RtlZeroMemory(result, requiredSize);
+
+    result->DataFormat.FormatSize = requiredSize;
+    result->DataFormat.Flags = 0;
+    result->DataFormat.SampleSize = 0;
+    result->DataFormat.Reserved = 0;
+    result->DataFormat.MajorFormat = KSDATAFORMAT_TYPE_AUDIO;
+    result->DataFormat.SubFormat = KSDATAFORMAT_SUBTYPE_PCM;
+    result->DataFormat.Specifier = KSDATAFORMAT_SPECIFIER_WAVEFORMATEX;
+
+    result->WaveFormatExt.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+    result->WaveFormatExt.Format.nChannels = 6;
+    result->WaveFormatExt.Format.nSamplesPerSec = rate;
+    result->WaveFormatExt.Format.wBitsPerSample = static_cast<WORD>(bits);
+    result->WaveFormatExt.Format.nBlockAlign =
+        static_cast<WORD>(6 * (bits / 8));
+    result->WaveFormatExt.Format.nAvgBytesPerSec =
+        rate * result->WaveFormatExt.Format.nBlockAlign;
+    result->WaveFormatExt.Format.cbSize =
+        sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
+    result->WaveFormatExt.Samples.wValidBitsPerSample =
+        static_cast<WORD>(bits == 32 ? 24 : 16);
+    result->WaveFormatExt.dwChannelMask = KSAUDIO_SPEAKER_5POINT1;
+    result->WaveFormatExt.SubFormat = KSDATAFORMAT_SUBTYPE_PCM;
+
+    *ResultantFormatLength = requiredSize;
+    return STATUS_SUCCESS;
 }
 
 STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::Init(
@@ -628,13 +754,19 @@ STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::Init(
         return status;
     }
 
-    if (dgx_oxygen_initialize(DgxBuildRegisterIo(m_Context)) == 0) {
+    const ULONG initializeResult =
+        dgx_oxygen_initialize(DgxBuildRegisterIo(m_Context));
+    if (initializeResult != 1) {
         DgxDisconnectInterruptSync(&m_Context->InterruptSync, &m_Context->InterruptState);
         m_UnknownAdapter->Release();
         m_UnknownAdapter = nullptr;
-        return STATUS_IO_TIMEOUT;
+        return initializeResult == 2
+            ? STATUS_DEVICE_NOT_CONNECTED
+            : STATUS_IO_TIMEOUT;
     }
 
+    m_Context->PowerState = PowerDeviceD0;
+    m_Context->HardwareReady = TRUE;
     return STATUS_SUCCESS;
 }
 
@@ -724,7 +856,7 @@ NTSTATUS DgxInstallWaveFilter(
         return status;
     }
 
-    auto* adapterUnknown = new (POOL_FLAG_NON_PAGED, kPoolTag) DgxAdapterUnknown();
+    auto* adapterUnknown = new (POOL_FLAG_NON_PAGED, kPoolTag) DgxAdapterUnknown(Context);
     if (adapterUnknown == nullptr) {
         port->Release();
         return STATUS_INSUFFICIENT_RESOURCES;
@@ -736,7 +868,14 @@ NTSTATUS DgxInstallWaveFilter(
         port->Release();
         return STATUS_INSUFFICIENT_RESOURCES;
     }
+
     status = port->Init(DeviceObject, Irp, miniport, adapterUnknown, ResourceList);
+    if (NT_SUCCESS(status)) {
+        status = PcRegisterAdapterPowerManagement(adapterUnknown, DeviceObject);
+        if (NT_SUCCESS(status)) {
+            Context->PowerManagementRegistered = TRUE;
+        }
+    }
     if (NT_SUCCESS(status)) {
         status = PcRegisterSubdevice(DeviceObject, const_cast<PWSTR>(L"Wave"), port);
     }

@@ -22,6 +22,23 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Build recovery utility
         run: cargo build -p dgx-installer --release
+      - name: Check embedded graphical installer and release lock
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile("$PWD/crates/dgx-installer/src/gui.ps1", [ref]$tokens, [ref]$errors)
+          if ($errors.Count -ne 0) { $errors | Out-String | Write-Host; throw 'GUI script parsing failed' }
+          foreach ($command in @('install','install-integrated')) {
+            $result = & target/release/XonarDgxInstaller.exe $command 'not-a-package' 2>&1
+            $code = $LASTEXITCODE
+            $result | Write-Host
+            if ($code -ne 1 -or ($result -join " ") -notmatch 'Installation disabled until hardware and recovery validation pass') {
+              throw "Experimental installer release lock failed: $command"
+            }
+          }
+          Write-Host "Both installation routes correctly refused the package."
+          exit 0
       - name: Publish recovery utility
         uses: actions/upload-artifact@v4
         with:
@@ -42,6 +59,32 @@ jobs:
         uses: microsoft/setup-msbuild@v2
       - name: Build PortCls probe with WDK
         run: msbuild windows/adapter/adapter.vcxproj -restore -p:Configuration=Release -p:Platform=x64 -p:SignMode=Off -p:ApiValidator_Enable=false -verbosity:minimal
+      - name: Validate API surface with x64 ApiValidator
+        shell: pwsh
+        run: |
+          $wdk = Join-Path $env:USERPROFILE ".nuget\\packages\\microsoft.windows.wdk.x64\\10.0.28000.2526\\c"
+          $toolDir = Join-Path $wdk "bin\\10.0.28000.0\\x64"
+          $apiValidator = Join-Path $toolDir "ApiValidator.exe"
+          $apiExtractor = $toolDir
+          $universalDdis = Join-Path $wdk "build\\10.0.28000.0\\universalDDIs\\x64"
+          $driver = "artifacts/wdk/Release/xonar_dgx_probe.sys"
+          if (-not (Test-Path $apiValidator)) { throw "x64 ApiValidator not found: $apiValidator" }
+          if (-not (Test-Path (Join-Path $universalDdis "UniversalDDIs.xml"))) { throw "x64 UniversalDDIs.xml not found" }
+          & $apiValidator "-DriverPackagePath:$driver" "-SupportedApiXmlFiles:$(Join-Path $universalDdis 'UniversalDDIs.xml')" "-ModuleWhiteListXmlFiles:$(Join-Path $universalDdis 'ModuleWhiteList.xml')" "-ApiExtractorExePath:$apiExtractor"
+          if ($LASTEXITCODE -ne 0) { throw "x64 ApiValidator failed with exit code $LASTEXITCODE" }
+      - name: Validate INF with InfVerif
+        shell: pwsh
+        run: |
+          $roots = @(
+            (Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\Tools'),
+            (Join-Path $env:USERPROFILE '.nuget\packages\microsoft.windows.wdk.x64')
+          )
+          $infverif = Get-ChildItem -Path $roots -Filter InfVerif.exe -Recurse -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $infverif) { throw "InfVerif.exe not found under installed Windows Kits tools or WDK NuGet package." }
+          Write-Host "Using InfVerif: $($infverif.FullName)"
+          & $infverif.FullName /w /v "windows/package/xonar_dgx.inf"
+          if ($LASTEXITCODE -ne 0) { throw "InfVerif failed with exit code $LASTEXITCODE" }
       - name: Verify x64 kernel image
         shell: pwsh
         run: |

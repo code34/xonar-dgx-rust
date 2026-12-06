@@ -27,7 +27,7 @@ DisplayName=%ServiceDescription%
 ServiceType=1
 StartType=3
 ErrorControl=1
-ServiceBinary=%12%\xonar_dgx_probe.sys
+ServiceBinary=%13%\xonar_dgx_probe.sys
 
 [XonarDgx_CopyFiles]
 xonar_dgx_probe.sys
@@ -40,7 +40,7 @@ HKR,Drivers\wave\Wdmaud.drv,Driver,,Wdmaud.drv
 HKR,Drivers\wave\Wdmaud.drv,Description,,%DeviceDescription%
 
 [DestinationDirs]
-XonarDgx_CopyFiles=12
+XonarDgx_CopyFiles=13
 
 [SourceDisksNames]
 1=%DiskName%

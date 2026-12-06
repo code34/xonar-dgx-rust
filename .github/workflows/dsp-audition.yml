@@ -1,0 +1,48 @@
+name: Windows DSP audition
+on:
+  pull_request:
+    paths:
+      - 'crates/dgx-dsp/**'
+      - '.github/workflows/dsp-audition.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audition:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test -p dgx-dsp
+      - run: cargo build --release -p dgx-dsp --example render_pcm --example binaural_bench
+      - name: Smoke test synthetic impulse (not an acoustic profile)
+        shell: pwsh
+        run: |
+          $kernels = [byte[]]::new(8*2*512*8)
+          [BitConverter]::GetBytes([double]0.5).CopyTo($kernels,0)
+          [BitConverter]::GetBytes([double]0.25).CopyTo($kernels,512*8+2*8)
+          [IO.File]::WriteAllBytes("$PWD/fixture-hrtf.raw",$kernels)
+          $pcm = [byte[]]::new(96*32)
+          [BitConverter]::GetBytes([single]1).CopyTo($pcm,0)
+          [IO.File]::WriteAllBytes("$PWD/fixture-input.raw",$pcm)
+          & target/release/examples/render_pcm.exe 8 fixture-hrtf.raw fixture-input.raw fixture-output.raw
+          if ($LASTEXITCODE -ne 0) { throw "Renderer failed" }
+          $out = [IO.File]::ReadAllBytes("$PWD/fixture-output.raw")
+          if ($out.Length -ne 96*8) { throw "Output size mismatch" }
+          for ($i=0; $i -lt 192; $i++) {
+            $expected = if ($i -eq 0) { 0.5 } elseif ($i -eq 5) { 0.25 } else { 0.0 }
+            if ([BitConverter]::ToSingle($out,4*$i) -ne $expected) { throw "Impulse mismatch at $i" }
+          }
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path audition
+          Copy-Item target/release/examples/render_pcm.exe audition/
+          Copy-Item target/release/examples/binaural_bench.exe audition/
+          Copy-Item tools/import_hrtf.py audition/
+          Get-ChildItem audition -File | Get-FileHash -Algorithm SHA256 | ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } | Set-Content audition/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dgx-dsp-audition-windows-x64
+          path: audition/
+          if-no-files-found: error

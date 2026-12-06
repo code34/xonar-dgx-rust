@@ -11,7 +11,7 @@ use core::panic::PanicInfo;
 use dgx_hw::interrupt::OxygenInterruptPlan;
 use dgx_hw::oxygen::{
     configure_adc_clock, configure_dac_clock, Cs4245Register, DmaEngine, DmaTransferConfig,
-    OxygenController, RegisterIo,
+    OxygenController, RegisterIo, SpiError,
 };
 
 pub type DgxRead8 = extern "system" fn(*mut c_void, u8) -> u8;
@@ -73,10 +73,10 @@ impl RegisterIo for CallbackRegisterIo {
 #[unsafe(no_mangle)]
 pub extern "system" fn dgx_oxygen_initialize(callbacks: DgxRegisterIoCallbacks) -> u32 {
     let mut controller = OxygenController::new(CallbackRegisterIo { callbacks });
-    if controller.initialize_dgx().is_ok() {
-        1
-    } else {
-        0
+    match controller.initialize_dgx() {
+        Ok(_) => 1,
+        Err(SpiError::Timeout) => 0,
+        Err(SpiError::UnexpectedDeviceId) => 2,
     }
 }
 

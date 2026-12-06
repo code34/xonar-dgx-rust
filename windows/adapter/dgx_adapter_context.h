@@ -47,6 +47,10 @@ typedef struct _DGX_ADAPTER_CONTEXT {
     ULONG PortLength;
     CM_PARTIAL_RESOURCE_DESCRIPTOR Interrupt;
     BOOLEAN ResourcesValidated;
+    BOOLEAN HardwareReady;
+    BOOLEAN PowerManagementRegistered;
+    DEVICE_POWER_STATE PowerState;
+    PDEVICE_OBJECT DeviceObject;
 
     DGX_INTERRUPT_STATE InterruptState;
     PINTERRUPTSYNC InterruptSync;
@@ -66,6 +70,11 @@ extern "C" {
 #endif
 ULONG DgxConfigureDacRate(PDGX_ADAPTER_CONTEXT Context, ULONG RateHz);
 ULONG DgxConfigureAdcRate(PDGX_ADAPTER_CONTEXT Context, ULONG RateHz);
+DGX_REGISTER_IO_CALLBACKS DgxBuildRegisterIo(PDGX_ADAPTER_CONTEXT Context);
+NTSTATUS DgxAdapterPowerChangeState(
+    PDGX_ADAPTER_CONTEXT Context,
+    DEVICE_POWER_STATE NewState
+);
 #ifdef __cplusplus
 }
 #endif

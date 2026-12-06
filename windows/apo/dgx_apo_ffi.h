@@ -1,0 +1,22 @@
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct DgxContext DgxContext;
+// Preparation/destruction are non-real-time. A live context has one owner.
+DgxContext* dgx_apo_create(uint32_t rate, uint32_t channels, uint32_t mask,
+    uint32_t max_frames, const uint8_t* profile, size_t profile_len,
+    const float* ten_eq_gains, float headroom_db);
+// Input/output buffers must be distinct and valid for frames * channels.
+int32_t dgx_apo_process(DgxContext* context, const float* input, float* output,
+    uint32_t frames);
+int32_t dgx_apo_reset(DgxContext* context);
+void dgx_apo_destroy(DgxContext* context);
+
+#ifdef __cplusplus
+}
+#endif
