@@ -431,13 +431,28 @@ NTSTATUS DgxWaveRtStream::AllocateDmaBuffer(
         return STATUS_DEVICE_CONFIGURATION_ERROR;
     }
 
+    // DMA_FLUSH is shared by all engines. Serialize its read-modify-write
+    // sequence with stream start/stop and other buffer allocations.
+    (void)KeWaitForSingleObject(
+        &m_Context->StreamStateMutex, Executive, KernelMode, FALSE, nullptr);
     UCHAR flush = 0;
-    if (!DgxPortRead8(m_Context->PortBase, m_Context->PortLength,
-                      kDmaFlushRegister, &flush) ||
-        !DgxPortWrite8(m_Context->PortBase, m_Context->PortLength,
-                       kDmaFlushRegister, static_cast<UCHAR>(flush | dmaMask)) ||
-        !DgxPortWrite8(m_Context->PortBase, m_Context->PortLength,
-                       kDmaFlushRegister, static_cast<UCHAR>(flush & ~dmaMask))) {
+    BOOLEAN flushOk =
+        DgxPortRead8(m_Context->PortBase, m_Context->PortLength,
+                     kDmaFlushRegister, &flush) &&
+        DgxPortWrite8(m_Context->PortBase, m_Context->PortLength,
+                      kDmaFlushRegister, static_cast<UCHAR>(flush | dmaMask));
+    if (flushOk) {
+        // Re-read after setting our bit so unrelated engine bits are preserved.
+        UCHAR currentFlush = 0;
+        flushOk =
+            DgxPortRead8(m_Context->PortBase, m_Context->PortLength,
+                         kDmaFlushRegister, &currentFlush) &&
+            DgxPortWrite8(m_Context->PortBase, m_Context->PortLength,
+                          kDmaFlushRegister,
+                          static_cast<UCHAR>(currentFlush & ~dmaMask));
+    }
+    KeReleaseMutex(&m_Context->StreamStateMutex, FALSE);
+    if (!flushOk) {
         DgxFreeContiguousDmaBuffer(m_PortStream, &m_DmaBuffer);
         return STATUS_DEVICE_CONFIGURATION_ERROR;
     }
