@@ -1,10 +1,9 @@
 //! Offline audition: little-endian interleaved f32 PCM, canonical 8-channel input.
 //! HRTF file contains 8 x 2 x 512 little-endian f64 coefficients.
 use dgx_dsp::{
-    binaural::Binaural,
-    eq::{Band, StereoEq},
-    pipeline::HeadphonePipeline,
-    OutputStage,
+    eq::Band,
+    pipeline::SurroundLayout,
+    prepared::PreparedHeadphone,
 };
 use std::{env, fs, io};
 
@@ -16,28 +15,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     let channels: usize = args[1].parse()?;
+    let layout = match channels {
+        6 => SurroundLayout::FiveOne,
+        8 => SurroundLayout::SevenOne,
+        _ => return Err("Only 6 or 8 channels are supported".into()),
+    };
     let raw = fs::read(&args[2])?;
-    if raw.len() != 8 * 2 * 512 * 8 {
-        return Err("Expected exactly 8192 f64 coefficients".into());
-    }
-    let mut kernels = [[[0.0; 512]; 2]; 8];
-    for (tap, bytes) in kernels
-        .iter_mut()
-        .flatten()
-        .flatten()
-        .zip(raw.as_chunks::<8>().0)
-    {
-        *tap = f64::from_le_bytes(*bytes);
-    }
-    let mut binaural = Binaural::new(kernels, channels).ok_or("Invalid kernels or channels")?;
-    binaural.reserve_headroom(0.95).ok_or("Invalid headroom")?;
     let band = Band {
         hz: 1000.0,
         q: 1.0,
         db: 0.0,
     };
-    let eq = StereoEq::new(48000.0, [band; 10]).ok_or("Invalid EQ")?;
-    let mut pipeline = HeadphonePipeline::new(binaural, eq, OutputStage::new(0.0).unwrap());
+    let mut pipeline = PreparedHeadphone::new(48000, layout, &raw, [band; 10], 0.0)
+        .ok_or("Invalid DSP profile")?;
+    println!("Using {} taps", pipeline.taps());
     let pcm = fs::read(&args[3])?;
     if pcm.len() % 32 != 0 {
         return Err("Input must contain complete 8-channel frames".into());
@@ -45,14 +36,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut result = Vec::new();
     let mut overloads = 0;
     for block in pcm.chunks(32 * 96) {
-        let mut input = [[0.0; 8]; 96];
+        let mut input = [0.0; 96 * 8];
         let count = block.len() / 32;
-        for (sample, bytes) in input.iter_mut().flatten().zip(block.as_chunks::<4>().0) {
-            *sample = f32::from_le_bytes(*bytes);
+        for (frame, samples) in block.as_chunks::<32>().0.iter().enumerate() {
+            for (ch, bytes) in samples.as_chunks::<4>().0.iter().take(channels).enumerate() {
+                input[frame * channels + ch] = f32::from_le_bytes(*bytes);
+            }
         }
         let mut output = [[0.0; 2]; 96];
         overloads += pipeline
-            .process(&input[..count], &mut output[..count])
+            .process(&input[..count * channels], &mut output[..count])
             .ok_or("Frame mismatch")?;
         for sample in output[..count].iter().flatten() {
             result.extend_from_slice(&sample.to_le_bytes());
