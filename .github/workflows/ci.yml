@@ -59,8 +59,8 @@ jobs:
         shell: pwsh
         run: |
           $roots = @(
-            "${env:ProgramFiles(x86)}\\Windows Kits\\10\\Tools",
-            "$env:USERPROFILE\\.nuget\\packages\\microsoft.windows.wdk.x64"
+            (Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\Tools'),
+            (Join-Path $env:USERPROFILE '.nuget\packages\microsoft.windows.wdk.x64')
           )
           $infverif = Get-ChildItem -Path $roots -Filter InfVerif.exe -Recurse -ErrorAction SilentlyContinue |
             Sort-Object FullName -Descending | Select-Object -First 1
