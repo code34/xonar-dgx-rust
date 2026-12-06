@@ -69,6 +69,7 @@ int main() {
     IClassFactory* factory = nullptr;
     CHECK(SUCCEEDED(get(clsid, __uuidof(IClassFactory), reinterpret_cast<void**>(&factory))));
     for (UINT32 channels : {2u, 6u, 8u}) {
+      for (UINT32 outputChannels : {2u, 8u}) {
         IAudioProcessingObject* apo = nullptr;
         CHECK(SUCCEEDED(factory->CreateInstance(nullptr, __uuidof(IAudioProcessingObject),
             reinterpret_cast<void**>(&apo))));
@@ -81,7 +82,7 @@ int main() {
         APOInitBaseStruct init{sizeof(APOInitBaseStruct), clsid};
         CHECK(SUCCEEDED(apo->Initialize(sizeof(init), reinterpret_cast<BYTE*>(&init))));
         Media input(channels, channels == 2 ? 3 : channels == 6 ? 0x3f : 0x63f);
-        Media output(2, 3), bad(2, 3, 44100);
+        Media output(outputChannels, outputChannels == 8 ? 0x63f : 3), bad(2, 3, 44100);
         IAudioMediaType* supported = nullptr;
         CHECK(apo->IsInputFormatSupported(&output, &input, &supported) == S_OK);
         CHECK(supported == &input);
@@ -95,7 +96,8 @@ int main() {
         APO_CONNECTION_DESCRIPTOR* op[] = {&od};
         CHECK(SUCCEEDED(cfg->LockForProcess(1, ip, 1, op)));
         CHECK(FAILED(cfg->LockForProcess(1, ip, 1, op)));
-        float samples[96*8]{}, result[96*2]{}, reference[96*2]{};
+        float samples[96*8]{}, result[96*8]{}, reference[96*8]{};
+        for (UINT32 i=0; i<96*outputChannels; ++i) result[i] = 123.0f;
         samples[0] = 0.25f;
         APO_CONNECTION_PROPERTY src{}, dst{};
         src.pBuffer = reinterpret_cast<UINT_PTR>(samples);
@@ -106,7 +108,14 @@ int main() {
         rt->APOProcess(1, si, 1, so);
         CHECK(dst.u32ValidFrameCount == 96 && dst.u32BufferFlags == BUFFER_VALID);
         bool nonzero = false;
-        for (float v : result) { CHECK(std::isfinite(v) && std::abs(v) <= 1.0f); nonzero |= v != 0; }
+        for (UINT32 frame=0; frame<96; ++frame) {
+            for (UINT32 ch=0; ch<outputChannels; ++ch) {
+                float v=result[frame*outputChannels+ch];
+                CHECK(std::isfinite(v) && std::abs(v)<=1.0f);
+                if (ch>=2) CHECK(v==0.0f);
+                nonzero |= v!=0;
+            }
+        }
         CHECK(nonzero);
         if (channels == 2) CHECK(result[0] == 0.25f && result[1] == 0.0f);
         std::memcpy(reference, result, sizeof(result));
@@ -123,7 +132,8 @@ int main() {
         CHECK(dst.u32ValidFrameCount == 0 && dst.u32BufferFlags == BUFFER_INVALID);
         CHECK(SUCCEEDED(cfg->UnlockForProcess()));
         rt->Release(); cfg->Release(); apo->Release();
-        std::printf("APO COM smoke %u channels: OK\n", channels);
+        std::printf("APO COM smoke %u -> %u channels: OK\n", channels, outputChannels);
+      }
     }
     factory->Release();
     CHECK(unload() == S_OK);
