@@ -628,7 +628,8 @@ NTSTATUS DgxWaveRtStream::RestoreHardware()
 {
     PAGED_CODE();
     if (m_Context == nullptr || m_Context->PowerState != PowerDeviceD0 ||
-        !m_Context->InterruptState.HardwareAccessible || m_SampleRate == 0) {
+        !m_Context->InterruptState.HardwareAccessible || m_SampleRate == 0 ||
+        m_Channels == 0 || m_BlockAlign == 0) {
         return STATUS_DEVICE_NOT_READY;
     }
 
