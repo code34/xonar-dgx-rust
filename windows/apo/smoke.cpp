@@ -6,6 +6,8 @@
 #include <cmath>
 #include <cstring>
 #include <initializer_list>
+#include <cwchar>
+#include <string>
 
 static const GUID clsid = {0x87a9fa55,0x136b,0x4e77,{0x93,0x33,0x27,0xd3,0x97,0xaa,0x61,0x06}};
 static const GUID ieeeFloat = {3,0,0x0010,{0x80,0,0,0xaa,0,0x38,0x9b,0x71}};
@@ -58,16 +60,27 @@ public:
     }
 };
 
-int main() {
-    HMODULE dll = LoadLibraryW(L".\\DgxApo.dll");
-    CHECK(dll);
+int wmain(int argc, wchar_t** argv) {
+    // Diagnostic only: load the exact installed DLL in this ordinary process,
+    // without COM registration, injection or changes to protected audio.
+    wchar_t full[32768]{};
+    const wchar_t* file = argc == 2 ? argv[1] : L".\\DgxApo.dll";
+    if (argc > 2) { std::puts("Usage: DgxApoSmoke.exe [absolute installed DLL path]"); return 2; }
+    DWORD n = GetFullPathNameW(file, 32768, full, nullptr);
+    if (!n || n >= 32768) { std::fprintf(stderr,"Invalid DLL path: %lu\n",GetLastError()); return 1; }
+    std::wprintf(L"Loading exact DLL: %ls\n",full);
+    HMODULE dll = LoadLibraryExW(full, nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!dll) { std::fprintf(stderr,"LoadLibraryExW Win32 error: %lu\n",GetLastError()); return 1; }
+    std::puts("LoadLibraryExW: OK");
     using GetFactory = HRESULT (WINAPI*)(REFCLSID, REFIID, void**);
     using CanUnload = HRESULT (WINAPI*)();
     auto get = reinterpret_cast<GetFactory>(GetProcAddress(dll, "DllGetClassObject"));
     auto unload = reinterpret_cast<CanUnload>(GetProcAddress(dll, "DllCanUnloadNow"));
     CHECK(get && unload && unload() == S_OK);
     IClassFactory* factory = nullptr;
-    CHECK(SUCCEEDED(get(clsid, __uuidof(IClassFactory), reinterpret_cast<void**>(&factory))));
+    HRESULT hr = get(clsid, __uuidof(IClassFactory), reinterpret_cast<void**>(&factory));
+    std::printf("DllGetClassObject HRESULT=0x%08lx\n",static_cast<unsigned long>(hr));
+    CHECK(SUCCEEDED(hr) && factory);
     for (UINT32 channels : {2u, 6u, 8u}) {
       for (UINT32 outputChannels : {2u, 8u}) {
         IAudioProcessingObject* apo = nullptr;
@@ -80,7 +93,9 @@ int main() {
         CHECK(SUCCEEDED(apo->QueryInterface(__uuidof(IAudioProcessingObjectRT),
             reinterpret_cast<void**>(&rt))));
         APOInitBaseStruct init{sizeof(APOInitBaseStruct), clsid};
-        CHECK(SUCCEEDED(apo->Initialize(sizeof(init), reinterpret_cast<BYTE*>(&init))));
+        hr = apo->Initialize(sizeof(init), reinterpret_cast<BYTE*>(&init));
+        std::printf("Initialize %u -> %u HRESULT=0x%08lx\n",channels,outputChannels,static_cast<unsigned long>(hr));
+        CHECK(SUCCEEDED(hr));
         Media input(channels, channels == 2 ? 3 : channels == 6 ? 0x3f : 0x63f);
         Media output(outputChannels, outputChannels == 8 ? 0x63f : 3), bad(2, 3, 44100);
         IAudioMediaType* supported = nullptr;
@@ -94,7 +109,9 @@ int main() {
         od.pFormat = &output; od.u32MaxFrameCount = 96;
         APO_CONNECTION_DESCRIPTOR* ip[] = {&id};
         APO_CONNECTION_DESCRIPTOR* op[] = {&od};
-        CHECK(SUCCEEDED(cfg->LockForProcess(1, ip, 1, op)));
+        hr = cfg->LockForProcess(1, ip, 1, op);
+        std::printf("LockForProcess HRESULT=0x%08lx\n",static_cast<unsigned long>(hr));
+        CHECK(SUCCEEDED(hr));
         CHECK(FAILED(cfg->LockForProcess(1, ip, 1, op)));
         float samples[96*8]{}, result[96*8]{}, reference[96*8]{};
         for (UINT32 i=0; i<96*outputChannels; ++i) result[i] = 123.0f;
@@ -117,6 +134,33 @@ int main() {
             }
         }
         CHECK(nonzero);
+        // Check every multichannel input independently, not only front-left.
+        if (channels > 2) {
+            for (UINT32 source=0; source<channels; ++source) {
+                CHECK(SUCCEEDED(apo->Reset()));
+                double energy = 0.0;
+                for (unsigned block=0; block<8; ++block) {
+                    std::memset(samples,0,sizeof(samples));
+                    if (!block) samples[source]=0.25f;
+                    rt->APOProcess(1,si,1,so);
+                    CHECK(dst.u32ValidFrameCount==96 && dst.u32BufferFlags==BUFFER_VALID);
+                    for (UINT32 frame=0; frame<96; ++frame) {
+                        for (UINT32 ch=0; ch<outputChannels; ++ch) {
+                            float v=result[frame*outputChannels+ch];
+                            CHECK(std::isfinite(v) && std::abs(v)<=1.0f);
+                            if (ch>=2) CHECK(v==0.0f);
+                            energy+=double(v)*v;
+                        }
+                    }
+                }
+                std::printf("  Input %u stereo energy %.9g\n",source+1,energy);
+                CHECK(energy>0.0);
+            }
+            CHECK(SUCCEEDED(apo->Reset()));
+            std::memset(samples,0,sizeof(samples));
+            samples[0]=0.25f;
+            rt->APOProcess(1,si,1,so);
+        }
         if (channels == 2) CHECK(result[0] == 0.25f && result[1] == 0.0f);
         std::memcpy(reference, result, sizeof(result));
         CHECK(SUCCEEDED(apo->Reset()));
