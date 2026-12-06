@@ -833,15 +833,17 @@ NTSTATUS DgxWaveRtStream::StopDma()
 
     // Stop only this engine; preserve the other engine's run bit. Set the
     // pause bit as well so the engine remains quiescent after STOP.
+    const BOOLEAN runBitCleared = DgxPortWrite8(
+        m_Context->PortBase, m_Context->PortLength,
+        kDmaStatusRegister, static_cast<UCHAR>(nextRunning));
     UCHAR paused = 0;
-    const BOOLEAN stopped =
-        DgxPortWrite8(m_Context->PortBase, m_Context->PortLength,
-                      kDmaStatusRegister, static_cast<UCHAR>(nextRunning)) &&
-        DgxPortRead8(m_Context->PortBase, m_Context->PortLength,
-                     kDmaPauseRegister, &paused) &&
-        DgxPortWrite8(m_Context->PortBase, m_Context->PortLength,
-                      kDmaPauseRegister, static_cast<UCHAR>(paused | dmaMask));
-    if (!stopped) {
+    const BOOLEAN pauseRead = DgxPortRead8(
+        m_Context->PortBase, m_Context->PortLength,
+        kDmaPauseRegister, &paused);
+    const BOOLEAN pauseSet = pauseRead && DgxPortWrite8(
+        m_Context->PortBase, m_Context->PortLength,
+        kDmaPauseRegister, static_cast<UCHAR>(paused | dmaMask));
+    if (!runBitCleared || !pauseSet) {
         KeReleaseMutex(&m_Context->StreamStateMutex, FALSE);
         return STATUS_DEVICE_CONFIGURATION_ERROR;
     }
