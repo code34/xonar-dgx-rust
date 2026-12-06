@@ -238,7 +238,10 @@ public:
 };
 }
 
-extern "C" __declspec(dllexport) HRESULT WINAPI DllGetClassObject(REFCLSID clsid, REFIID iid, void** out) {
+// x64 export aliases avoid the SDK declarations of the standard COM entry points.
+#pragma comment(linker, "/EXPORT:DllGetClassObject=DgxDllGetClassObject")
+#pragma comment(linker, "/EXPORT:DllCanUnloadNow=DgxDllCanUnloadNow")
+extern "C" HRESULT WINAPI DgxDllGetClassObject(REFCLSID clsid, REFIID iid, void** out) {
     if (!out) return E_POINTER;
     *out = nullptr;
     if (clsid != kClass) return CLASS_E_CLASSNOTAVAILABLE;
@@ -248,7 +251,7 @@ extern "C" __declspec(dllexport) HRESULT WINAPI DllGetClassObject(REFCLSID clsid
     factory->Release();
     return hr;
 }
-extern "C" __declspec(dllexport) HRESULT WINAPI DllCanUnloadNow() {
+extern "C" HRESULT WINAPI DgxDllCanUnloadNow() {
     return InterlockedCompareExchange(&g_objects, 0, 0) == 0 &&
            InterlockedCompareExchange(&g_locks, 0, 0) == 0 ? S_OK : S_FALSE;
 }
