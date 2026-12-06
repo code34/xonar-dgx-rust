@@ -31,7 +31,10 @@ mod tests {
     #[test]
     fn cmi8786_datasheet_architecture_is_consistent() {
         assert_eq!(I2S_OUTPUT_PAIRS * 2, MULTICHANNEL_PLAYBACK_CHANNELS);
-        assert_eq!(I2S_INPUT_PAIRS * 2 + SPDIF_OUTPUT_CHANNELS, MAX_INPUT_CHANNELS);
+        assert_eq!(
+            I2S_INPUT_PAIRS * 2 + SPDIF_OUTPUT_CHANNELS,
+            MAX_INPUT_CHANNELS
+        );
         assert_eq!(I2S_MAX_SAMPLE_BITS, 24);
         assert_eq!(I2S_MAX_SAMPLE_RATE_HZ, 96_000);
         assert_eq!(RECORDING_DMA_ENGINES, 2);
