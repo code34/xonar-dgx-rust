@@ -1042,18 +1042,21 @@ NTSTATUS DgxAdapterPowerChangeState(
         // PortCls pauses active streams before this callback. Stop both DGX
         // engines, mask controller interrupts and leave the engines paused
         // before the device enters a state in which register I/O is forbidden.
-        UCHAR paused = 0;
-        const BOOLEAN quiesced =
-            DgxPortWrite8(Context->PortBase, Context->PortLength,
-                          kDmaStatusRegister, 0) &&
-            DgxPortRead8(Context->PortBase, Context->PortLength,
-                         kDmaPauseRegister, &paused) &&
-            DgxPortWrite8(Context->PortBase, Context->PortLength,
-                          kDmaPauseRegister,
-                          static_cast<UCHAR>(paused |
-                              kDmaCaptureAMask | kDmaMultichannelMask)) &&
-            DgxPortWrite16(Context->PortBase, Context->PortLength,
-                           kInterruptMaskRegister, 0);
+        BOOLEAN quiesced = TRUE;
+        if (Context->InterruptState.HardwareAccessible) {
+            UCHAR paused = 0;
+            quiesced =
+                DgxPortWrite8(Context->PortBase, Context->PortLength,
+                              kDmaStatusRegister, 0) &&
+                DgxPortRead8(Context->PortBase, Context->PortLength,
+                             kDmaPauseRegister, &paused) &&
+                DgxPortWrite8(Context->PortBase, Context->PortLength,
+                              kDmaPauseRegister,
+                              static_cast<UCHAR>(paused |
+                                  kDmaCaptureAMask | kDmaMultichannelMask)) &&
+                DgxPortWrite16(Context->PortBase, Context->PortLength,
+                               kInterruptMaskRegister, 0);
+        }
 
         Context->RunningChannels = 0;
         Context->InterruptMask = 0;
