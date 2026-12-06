@@ -9,5 +9,8 @@ repository.workspace = true
 name = "XonarDgxInstaller"
 path = "src/main.rs"
 
+[features]
+lab-install = []
+
 [lints]
 workspace = true
