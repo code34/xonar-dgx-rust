@@ -572,11 +572,19 @@ STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::DataRangeIntersection(
 {
     PAGED_CODE();
 
-    if (PinId != 0 || DataRange == nullptr || MatchingDataRange == nullptr ||
+    if (DataRange == nullptr || MatchingDataRange == nullptr ||
         ResultantFormatLength == nullptr ||
         DataRange->FormatSize < sizeof(KSDATARANGE_AUDIO) ||
         MatchingDataRange->FormatSize < sizeof(KSDATARANGE_AUDIO)) {
         return STATUS_INVALID_PARAMETER;
+    }
+
+    // Capture remains stereo and is handled by PortCls' default PCM handler.
+    if (PinId == 2) {
+        return STATUS_NOT_IMPLEMENTED;
+    }
+    if (PinId != 0) {
+        return STATUS_NOT_IMPLEMENTED;
     }
 
     if (!IsEqualGUIDAligned(DataRange->MajorFormat, KSDATAFORMAT_TYPE_AUDIO) ||
