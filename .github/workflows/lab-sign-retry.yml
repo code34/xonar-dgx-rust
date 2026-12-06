@@ -4,6 +4,8 @@ on:
     paths:
       - '.github/workflows/lab-sign-retry.yml'
       - 'tools/sign_lab.ps1'
+      - 'tools/install_lab_cert.ps1'
+      - 'tools/uninstall_lab.ps1'
   workflow_dispatch:
 permissions:
   contents: read
