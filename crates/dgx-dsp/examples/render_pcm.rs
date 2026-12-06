@@ -1,6 +1,11 @@
 //! Offline audition: little-endian interleaved f32 PCM, canonical 8-channel input.
 //! HRTF file contains 8 x 2 x 128 little-endian f64 coefficients.
-use dgx_dsp::{binaural::Binaural, eq::{Band, StereoEq}, pipeline::HeadphonePipeline, OutputStage};
+use dgx_dsp::{
+    binaural::Binaural,
+    eq::{Band, StereoEq},
+    pipeline::HeadphonePipeline,
+    OutputStage,
+};
 use std::{env, fs, io};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -14,12 +19,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("Expected exactly 2048 f64 coefficients".into());
     }
     let mut kernels = [[[0.0; 128]; 2]; 8];
-    for (tap, bytes) in kernels.iter_mut().flatten().flatten().zip(raw.chunks_exact(8)) {
+    for (tap, bytes) in kernels
+        .iter_mut()
+        .flatten()
+        .flatten()
+        .zip(raw.chunks_exact(8))
+    {
         *tap = f64::from_le_bytes(bytes.try_into()?);
     }
     let mut binaural = Binaural::new(kernels, channels).ok_or("Invalid kernels or channels")?;
     binaural.reserve_headroom(0.95).ok_or("Invalid headroom")?;
-    let band = Band { hz: 1000.0, q: 1.0, db: 0.0 };
+    let band = Band {
+        hz: 1000.0,
+        q: 1.0,
+        db: 0.0,
+    };
     let eq = StereoEq::new(48000.0, [band; 10]).ok_or("Invalid EQ")?;
     let mut pipeline = HeadphonePipeline::new(binaural, eq, OutputStage::new(0.0).unwrap());
     let pcm = fs::read(&args[3])?;
@@ -35,13 +49,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             *sample = f32::from_le_bytes(bytes.try_into()?);
         }
         let mut output = [[0.0; 2]; 96];
-        overloads += pipeline.process(&input[..count], &mut output[..count]).ok_or("Frame mismatch")?;
+        overloads += pipeline
+            .process(&input[..count], &mut output[..count])
+            .ok_or("Frame mismatch")?;
         for sample in output[..count].iter().flatten() {
             result.extend_from_slice(&sample.to_le_bytes());
         }
     }
     use io::Write;
-    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&args[4])?;
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&args[4])?;
     file.write_all(&result)?;
     println!("Rendered {} frames; overloads: {overloads}", pcm.len() / 32);
     Ok(())
