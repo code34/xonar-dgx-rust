@@ -20,6 +20,14 @@ jobs:
         run: cargo test --workspace --all-targets
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Build recovery utility
+        run: cargo build -p dgx-installer --release
+      - name: Publish recovery utility
+        uses: actions/upload-artifact@v4
+        with:
+          name: xonar-dgx-installer
+          path: target/release/XonarDgxInstaller.exe
+          if-no-files-found: error
 
   wdk-probe:
     runs-on: windows-2025-vs2026
