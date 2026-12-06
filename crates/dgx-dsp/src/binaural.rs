@@ -25,6 +25,18 @@ impl<const TAPS: usize> Binaural<TAPS> {
         })
     }
 
+    /// Conservative peak bound for unit-amplitude inputs on every active channel.
+    /// Use a single shared attenuation for both ears to preserve spatial cues.
+    pub fn peak_bound(&self) -> f64 {
+        let mut bounds = [0.0_f64; 2];
+        for channel in self.kernels.iter().take(self.channels) {
+            for (bound, kernel) in bounds.iter_mut().zip(channel) {
+                *bound += kernel.iter().map(|x| x.abs()).sum::<f64>();
+            }
+        }
+        bounds[0].max(bounds[1])
+    }
+
     /// Input uses canonical channel order; unused channels are ignored.
     /// No heap allocation, lookahead, or block accumulation.
     pub fn process(&mut self, input: &[[f32; 8]], output: &mut [[f32; 2]]) -> bool {
@@ -73,6 +85,15 @@ mod tests {
         assert!(dsp.process(&input[..1], &mut output[..1]));
         assert!(dsp.process(&input[1..], &mut output[1..]));
         assert_eq!(output, [[1.0, 0.0], [0.0, 0.0], [0.0, 0.5]]);
+    }
+
+    #[test]
+    fn peak_bound_preserves_interaural_balance() {
+        let mut kernels = [[[0.0; 2]; 2]; 8];
+        kernels[0][0] = [1.0, -0.5];
+        kernels[0][1] = [0.25, 0.25];
+        let dsp = Binaural::new(kernels, 6).unwrap();
+        assert_eq!(dsp.peak_bound(), 1.5);
     }
 
     #[test]
