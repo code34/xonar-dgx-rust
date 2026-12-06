@@ -9,19 +9,26 @@ if (-not $env:GITHUB_ACTIONS -or $env:GITHUB_ACTIONS -ne 'true') { throw 'CI run
 if (Test-Path $Destination) { throw 'Destination already exists' }
 Copy-Item -Recurse $Source $Destination
 $root = (Resolve-Path $Destination).Path
-$cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=DGX isolated laboratory $env:GITHUB_RUN_ID" -CertStoreLocation Cert:\CurrentUser\My -KeyExportPolicy NonExportable -HashAlgorithm SHA256 -KeyAlgorithm RSA -KeyLength 3072 -NotAfter (Get-Date).AddDays(30)
+Write-Host 'Creating ephemeral software signing key'
+$cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=DGX isolated laboratory $env:GITHUB_RUN_ID" -CertStoreLocation Cert:\CurrentUser\My -Provider 'Microsoft Software Key Storage Provider' -KeyExportPolicy NonExportable -HashAlgorithm SHA256 -KeyAlgorithm RSA -KeyLength 3072 -NotAfter (Get-Date).AddDays(30)
 $thumb = $cert.Thumbprint
 $cer = Join-Path $root 'DGX-LAB.cer'
 try {
     Export-Certificate -Cert $cert -FilePath $cer | Out-Null
     # Trust is temporary and limited to the disposable runner for verification.
-    Import-Certificate -FilePath $cer -CertStoreLocation Cert:\CurrentUser\Root | Out-Null
+    # CurrentUser Root can display a confirmation dialog in a noninteractive
+    # runner. Use the disposable runner's machine root via certutil -f.
+    Write-Host "Temporarily trusting CI certificate $thumb on this runner only"
+    & certutil.exe -f -addstore Root $cer
+    if ($LASTEXITCODE -ne 0) { throw 'CI root-store import failed' }
     function Invoke-Tool($exe, [string[]]$arguments) {
+        Write-Host "Running $(Split-Path $exe -Leaf): $($arguments -join ' ')"
         & $exe @arguments
         if ($LASTEXITCODE -ne 0) { throw "Tool failed: $exe ($LASTEXITCODE)" }
     }
     function Sign-File($file) {
         Invoke-Tool $SignTool @('sign','/fd','SHA256','/s','My','/sha1',$thumb,$file)
+        Write-Host "Checking Authenticode: $file"
         $signature = Get-AuthenticodeSignature -LiteralPath $file
         if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Thumbprint -ne $thumb) {
             throw "Unexpected signature: $file ($($signature.Status))"
@@ -72,7 +79,8 @@ Normal install commands stay disabled. Read LAB-TEST.md first.
         "$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash)  $($_.FullName.Substring($root.Length+1))"
     } | Set-Content -Encoding ascii (Join-Path $root 'SHA256SUMS.txt')
 } finally {
-    Remove-Item "Cert:\CurrentUser\Root\$thumb" -ErrorAction SilentlyContinue
+    & certutil.exe -delstore Root $thumb
+    if ($LASTEXITCODE -ne 0) { Write-Warning "CI certificate cleanup failed" }
     Remove-Item "Cert:\CurrentUser\My\$thumb" -ErrorAction SilentlyContinue
     Remove-Item Env:\DGX_LAB_CERT_THUMBPRINT -ErrorAction SilentlyContinue
 }
