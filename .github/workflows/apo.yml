@@ -7,6 +7,7 @@ on:
       - 'crates/dgx-dsp/**'
       - 'tools/import_hrtf.py'
       - 'tools/sign_lab.ps1'
+      - 'tools/trace_apo.ps1'
       - 'tools/prepare_attestation.ps1'
       - 'crates/dgx-installer/**'
       - 'docs/LAB-TEST.md'
@@ -144,6 +145,8 @@ jobs:
             if ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $item.Folder $item.Cat))) { throw "Catalog generation failed: $($item.Inf)" }
           }
           Copy-Item artifacts/apo-validated/LICENSE-SADIE.txt,artifacts/apo-validated/NOTICE.txt artifacts/integrated/
+          New-Item -ItemType Directory -Force artifacts/integrated/diagnostics | Out-Null
+          Copy-Item artifacts/apo-validated/DgxApoSmoke.exe,artifacts/apo-validated/DgxLive.exe,artifacts/apo-validated/DgxApo-imports.txt,tools/trace_apo.ps1 artifacts/integrated/diagnostics/
           'UNSIGNED LAB BUILD - DO NOT INSTALL. Historical Windows 10 universal INF validation passed; modern WHQL gate runs separately below and may fail. Physical tests, test-signing in an isolated environment, and rollback validation are outstanding.' | Set-Content artifacts/integrated/README.txt
       - uses: actions/upload-artifact@v4
         with:
