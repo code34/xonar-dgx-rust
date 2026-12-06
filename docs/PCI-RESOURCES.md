@@ -1,4 +1,4 @@
-# CMI8788 PCI resource and register access
+# Oxygen PCI resource and register access
 
 ## Confirmed hardware access model
 
@@ -17,7 +17,7 @@ Sources:
 
 ## Windows translation
 
-The Windows PnP start path inspects the translated resource list and accepts exactly one I/O-port descriptor of at least 0x100 bytes. It ignores memory descriptors belonging to other resources and fails if there are no qualifying port descriptors or more than one (ambiguous allocation). The Linux Oxygen driver independently establishes that CMI8788 BAR0 is the I/O-port register window. The Windows helper does not claim that descriptor ordering alone proves a BAR number; it uses the known device model plus the uniqueness check. A production adapter should still compare this assumption against the actual translated descriptors on the target machine before enabling register access.
+The Windows PnP start path inspects the translated resource list and accepts exactly one I/O-port descriptor of at least 0x100 bytes. It ignores memory descriptors belonging to other resources and fails if there are no qualifying port descriptors or more than one (ambiguous allocation). The Linux Oxygen driver independently establishes that Oxygen BAR0 is the I/O-port register window. The Windows helper does not claim that descriptor ordering alone proves a BAR number; it uses the known device model plus the uniqueness check. A production adapter should still compare this assumption against the actual translated descriptors on the target machine before enabling register access.
 
 The Windows register layer should use the port access primitives READ_PORT_UCHAR, READ_PORT_USHORT, READ_PORT_ULONG and corresponding WRITE_PORT_* with the translated port range. Do not call MmMapIoSpace for this I/O-port BAR. Microsoft documents MmMapIoSpace for translated memory resources; WDF's resource guidance says port resources do not require memory mapping.
 
@@ -48,13 +48,13 @@ The read-only WMI query returned the following resources associated with the Xon
 | IRQ | 18 |
 | WMI Status | OK |
 
-The reported port range has exactly the 0x100-byte size required by the CMI8788 register window, and is consistent with the BAR0 I/O-port model confirmed in the Linux driver. The WMI association output does not itself identify the PCI BAR number, however, so this is a strong consistency check rather than a direct BAR-index proof. The PortCls StartDevice implementation must still inspect the actual translated resource descriptors and select the descriptor corresponding to BAR0.
+The reported port range has exactly the 0x100-byte size required by the Oxygen register window, and is consistent with the BAR0 I/O-port model confirmed in the Linux driver. The WMI association output does not itself identify the PCI BAR number, however, so this is a strong consistency check rather than a direct BAR-index proof. The PortCls StartDevice implementation must still inspect the actual translated resource descriptors and select the descriptor corresponding to BAR0.
 
 WMI also returned TriggerLevel=2 and TriggerType=2 for IRQ 18. Microsoft documents value 2 as Unknown for both fields; these values therefore do not establish active polarity or edge/level triggering. Shareability was not populated in the output. The WMI Vector field was also 18, but the translated interrupt descriptor remains authoritative for the interrupt vector, IRQL, affinity and flags. These details must be obtained from the PortCls resource list before implementing ISR registration. PortCls provides PcNewInterruptSync, whose ResourceIndex is an index among interrupt resources (0 through NumberOfEntriesOfType(CmResourceTypeInterrupt)-1), not an arbitrary index into all descriptors.
 
 This observation is specific to the tested machine and its current PnP allocation; do not hard-code 0xCF00 or IRQ 18 in the driver. The driver must use the resources assigned at each device start.
 
-## CMI8788 interrupt-status handling reference
+## Oxygen interrupt-status handling reference
 
 The upstream Linux handler reads the 16-bit status register at offset 0x46. A zero status is treated as an unclaimed shared interrupt. For a nonzero status, DMA period events are restricted to the intersection of the asserted channel bits and the driver's running-channel mask.
 
