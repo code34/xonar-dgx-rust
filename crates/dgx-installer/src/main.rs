@@ -60,9 +60,9 @@ fn main() {
         Some("status") => status(),
         Some("backup") => backup().map(|path| println!("Backup: {}", path.display())),
         Some("install") if args.len() == 2 => install(Path::new(&args[1])),
-        Some("restore") => restore_latest(),
+        Some("restore") | Some("uninstall") => restore_latest(),
         _ => {
-            println!("XonarDgxInstaller [status | backup | install <inf> | restore]");
+            println!("XonarDgxInstaller [status | backup | install <inf> | uninstall]");
             Ok(())
         }
     };
@@ -155,10 +155,33 @@ fn install(inf: &Path) -> Result<(), String> {
         return Err("Windows rejected package; ASUS driver restored.".into());
     }
 
-    let after = driver()?;
-    if !after.1.to_ascii_lowercase().contains("code34") || after.0 == current.0 {
-        restore(&recovery)?;
-        return Err("Experimental driver binding not verified; ASUS restoration attempted.".into());
+    let after = match driver() {
+        Ok(info) => info,
+        Err(error) => {
+            return match restore(&recovery) {
+                Ok(()) => Err(format!(
+                    "Could not verify the active driver ({error}); the ASUS package was restored."
+                )),
+                Err(rollback_error) => Err(format!(
+                    "Could not verify the active driver ({error}); automatic ASUS restoration failed ({rollback_error}). Backup retained at {}.",
+                    recovery.display()
+                )),
+            };
+        }
+    };
+    if !after.1.to_ascii_lowercase().contains("code34")
+        || !after.0.eq_ignore_ascii_case(&staged_inf)
+    {
+        return match restore(&recovery) {
+            Ok(()) => Err(
+                "The exact staged experimental INF was not verified; the ASUS package was restored."
+                    .into(),
+            ),
+            Err(rollback_error) => Err(format!(
+                "Experimental driver binding was not verified and automatic ASUS restoration failed ({rollback_error}). Backup retained at {}.",
+                recovery.display()
+            )),
+        };
     }
     println!("Experimental package is bound. Keep the recovery backup.");
     Ok(())
