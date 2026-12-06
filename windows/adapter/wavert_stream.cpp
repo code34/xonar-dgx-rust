@@ -1011,3 +1011,163 @@ VOID NTAPI DgxWaveRtInterruptCallback(
     }
     KeReleaseSpinLockFromDpcLevel(&adapter->RegisterLock);
 }
+
+
+extern "C"
+NTSTATUS DgxAdapterPowerChangeState(
+    PDGX_ADAPTER_CONTEXT Context,
+    DEVICE_POWER_STATE NewState)
+{
+    PAGED_CODE();
+    if (Context == nullptr || NewState < PowerDeviceD0 ||
+        NewState > PowerDeviceD3 || Context->PortBase == nullptr) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    if (NewState == Context->PowerState &&
+        (NewState != PowerDeviceD0 || Context->HardwareReady)) {
+        return STATUS_SUCCESS;
+    }
+
+    (void)KeWaitForSingleObject(
+        &Context->StreamStateMutex, Executive, KernelMode, FALSE, nullptr);
+
+    if (NewState != PowerDeviceD0) {
+        NTSTATUS status = STATUS_SUCCESS;
+        if (Context->HardwareReady && Context->InterruptSync != nullptr) {
+            status = DgxUpdateInterruptState(
+                Context->InterruptSync, &Context->InterruptState, 0, 0);
+        }
+
+        // PortCls pauses active streams before this callback. Stop both DGX
+        // engines, mask controller interrupts and leave the engines paused
+        // before the device enters a state in which register I/O is forbidden.
+        UCHAR paused = 0;
+        const BOOLEAN quiesced =
+            DgxPortWrite8(Context->PortBase, Context->PortLength,
+                          kDmaStatusRegister, 0) &&
+            DgxPortRead8(Context->PortBase, Context->PortLength,
+                         kDmaPauseRegister, &paused) &&
+            DgxPortWrite8(Context->PortBase, Context->PortLength,
+                          kDmaPauseRegister,
+                          static_cast<UCHAR>(paused |
+                              kDmaCaptureAMask | kDmaMultichannelMask)) &&
+            DgxPortWrite16(Context->PortBase, Context->PortLength,
+                           kInterruptMaskRegister, 0);
+
+        Context->RunningChannels = 0;
+        Context->InterruptMask = 0;
+        Context->HardwareReady = FALSE;
+        Context->PowerState = NewState;
+        Context->InterruptState.HardwareAccessible = FALSE;
+        KeReleaseMutex(&Context->StreamStateMutex, FALSE);
+
+        if (!quiesced && NT_SUCCESS(status)) {
+            return STATUS_DEVICE_CONFIGURATION_ERROR;
+        }
+        return status;
+    }
+
+    // D0 is the only state in which controller or codec registers may be
+    // touched. Reinitialize the controller/CS4245 before restoring stream
+    // formats and DMA descriptors.
+    Context->PowerState = PowerDeviceD0;
+    Context->InterruptState.HardwareAccessible = TRUE;
+    if (!Context->ResourcesValidated || Context->InterruptSync == nullptr) {
+        Context->HardwareReady = FALSE;
+        Context->InterruptState.HardwareAccessible = FALSE;
+        KeReleaseMutex(&Context->StreamStateMutex, FALSE);
+        return STATUS_DEVICE_NOT_READY;
+    }
+
+    const ULONG initializeResult =
+        dgx_oxygen_initialize(DgxBuildRegisterIo(Context));
+    if (initializeResult != 1) {
+        Context->HardwareReady = FALSE;
+        Context->InterruptState.HardwareAccessible = FALSE;
+        KeReleaseMutex(&Context->StreamStateMutex, FALSE);
+        return initializeResult == 2
+            ? STATUS_DEVICE_NOT_CONNECTED
+            : STATUS_IO_TIMEOUT;
+    }
+
+    // Initialization resets the pause register. Keep every DMA engine stopped
+    // and paused while the cached stream configuration is being restored.
+    if (!DgxPortWrite8(Context->PortBase, Context->PortLength,
+                       kDmaStatusRegister, 0) ||
+        !DgxPortWrite8(Context->PortBase, Context->PortLength,
+                       kDmaPauseRegister,
+                       static_cast<UCHAR>(kDmaCaptureAMask | kDmaMultichannelMask)) ||
+        !DgxPortWrite16(Context->PortBase, Context->PortLength,
+                        kInterruptMaskRegister, 0)) {
+        Context->HardwareReady = FALSE;
+        Context->InterruptState.HardwareAccessible = FALSE;
+        KeReleaseMutex(&Context->StreamStateMutex, FALSE);
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    }
+
+    NTSTATUS status = DgxUpdateInterruptState(
+        Context->InterruptSync, &Context->InterruptState, 0, 0);
+    if (!NT_SUCCESS(status)) {
+        Context->HardwareReady = FALSE;
+        Context->InterruptState.HardwareAccessible = FALSE;
+        KeReleaseMutex(&Context->StreamStateMutex, FALSE);
+        return status;
+    }
+
+    DgxWaveRtStream* render = nullptr;
+    DgxWaveRtStream* capture = nullptr;
+    KIRQL oldIrql;
+    KeAcquireSpinLock(&Context->RegisterLock, &oldIrql);
+    auto* renderCandidate =
+        static_cast<DgxWaveRtStream*>(Context->ActiveRenderStream);
+    auto* captureCandidate =
+        static_cast<DgxWaveRtStream*>(Context->ActiveCaptureStream);
+    if (renderCandidate != nullptr && renderCandidate->TryAddRef()) {
+        render = renderCandidate;
+    }
+    if (captureCandidate != nullptr && captureCandidate->TryAddRef()) {
+        capture = captureCandidate;
+    }
+    KeReleaseSpinLock(&Context->RegisterLock, oldIrql);
+
+    if (render != nullptr) {
+        status = render->RestoreHardware();
+    }
+    if (NT_SUCCESS(status) && capture != nullptr) {
+        status = capture->RestoreHardware();
+    }
+
+    if (NT_SUCCESS(status)) {
+        Context->RunningChannels = 0;
+        Context->InterruptMask = 0;
+        Context->HardwareReady = TRUE;
+    } else {
+        // Fail closed: never let PortCls resume a stream against a partially
+        // restored controller or a descriptor set that may be incomplete.
+        (void)DgxPortWrite8(Context->PortBase, Context->PortLength,
+                            kDmaStatusRegister, 0);
+        (void)DgxPortWrite8(Context->PortBase, Context->PortLength,
+                            kDmaPauseRegister,
+                            static_cast<UCHAR>(kDmaCaptureAMask | kDmaMultichannelMask));
+        (void)DgxPortWrite16(Context->PortBase, Context->PortLength,
+                             kInterruptMaskRegister, 0);
+        (void)DgxUpdateInterruptState(
+            Context->InterruptSync, &Context->InterruptState, 0, 0);
+        Context->RunningChannels = 0;
+        Context->InterruptMask = 0;
+        Context->HardwareReady = FALSE;
+        Context->InterruptState.HardwareAccessible = FALSE;
+    }
+
+    KeReleaseMutex(&Context->StreamStateMutex, FALSE);
+
+    // Release outside StreamStateMutex: a final Release can run the stream
+    // destructor, which also takes that mutex to stop its DMA engine.
+    if (render != nullptr) {
+        render->Release();
+    }
+    if (capture != nullptr) {
+        capture->Release();
+    }
+    return status;
+}
