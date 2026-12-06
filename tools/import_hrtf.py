@@ -39,7 +39,9 @@ def main():
         selected = []
         for ch, az in enumerate(angles):
             if az is None:
-                # LFE intentionally silent until a dedicated bass path is implemented.
+                # Route the already band-limited LFE equally to both ears.
+                # Unity total amplitude, without an assumed cinema +10 dB boost.
+                kernels[ch, :, 0] = 0.5
                 continue
             delta = (xyz[:, 0] - az + 180) % 360 - 180
             error = np.hypot(delta, xyz[:, 1])
@@ -55,7 +57,7 @@ def main():
     digest = hashlib.sha256(args.sofa.read_bytes()).hexdigest()
     args.output.write_text(
         f"// Source SHA256: {digest}\n// Layout: {args.layout}; rate: {args.rate}\n"
-        f"// Selected positions: {selected}\n// LFE intentionally silent; not production-ready.\n"
+        f"// Selected positions: {selected}\n// LFE: equal-ear mix, assumes band-limited input; no +10 dB boost.\n"
         f"pub const HRTF: [[[f64; {taps}]; 2]; 8] = {rust_array(kernels)};\n",
         encoding="utf-8",
     )
