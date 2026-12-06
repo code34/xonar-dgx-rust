@@ -41,6 +41,14 @@ ASUS describes the DGX as a 5.1-channel card. Its manual publishes analog playba
 
 The upstream Linux DG/DGX model sets `dac_channels_pcm = 6`. Its board-specific routing selects the headphone DAC path or the multichannel DAC path and mutes the unused DAC groups. The headphone stereo path is therefore a separate output mode, not channels 7 and 8 of a simultaneous 7.1 analog endpoint.
 
+## Oxygen playback routing evidence
+
+The CMI8786 datasheet confirms four synchronous I2S output pairs and programmable routing, but does not publish the host register bit layout for `PLAY_ROUTING`. The current register fields are therefore reconstructed from the Linux Oxygen `oxygen_regs.h` definitions and the DG/DGX `adjust_dg_dac_routing` callback.
+
+The current implementation uses source selectors `0x1800` for the DGX permutation (DAC0 source 0, DAC1 source 2, DAC2 source 1, DAC3 source 0), with low-nibble mute masks `0x0E` for headphone mode and `0x01` for 5.1 speaker mode. The generic startup source order is `0xE400`. These values now replace earlier unverified literals `0x18EE`, `0x24E5` and `0x00E4`.
+
+This is a register-level reconstruction, not a datasheet-confirmed fact. The six output channels must be identified with physical test signals before this mapping is considered validated.
+
 For the Windows driver, advertise at most:
 - stereo headphone output;
 - six-channel (5.1) speaker output;
@@ -64,8 +72,9 @@ This is board-specific evidence from the DG/DGX driver. GPIO and codec routing m
 1. Use the CMI8786 datasheet for silicon architecture and timing; do not use the CMI8788 datasheet as a proxy.
 2. Keep the PCI identity (`13F6:8788`) separate from the silicon model name (CMI8786).
 3. Keep the board endpoint contract narrower than the silicon architecture: stereo headphone, six-channel 5.1 speaker output, stereo capture.
-4. Use the DG/DGX Linux source for board-specific codec routing, GPIO and host-register behavior.
-5. The mock register tests establish deterministic register sequencing only. They do not prove physical DMA, interrupt behavior, audio quality or latency.
+4. Use the DG/DGX Linux source only to fill gaps that the public datasheet does not cover; label register-level interpretations as provisional and independently test them.
+5. CS4245 register 01h is read-only. Register 0Dh is read-to-clear; initialization therefore skips reading 0Dh and skips writing 01h/0Dh, even though the Linux shadow helper iterates across the whole register range.
+6. The mock register tests establish deterministic register sequencing only. They do not prove physical DMA, interrupt behavior, audio quality or latency.
 
 ## Open verification items
 
