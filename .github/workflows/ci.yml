@@ -41,7 +41,20 @@ jobs:
       - name: Add MSBuild to PATH
         uses: microsoft/setup-msbuild@v2
       - name: Build PortCls probe with WDK
-        run: msbuild windows/adapter/adapter.vcxproj -restore -p:Configuration=Release -p:Platform=x64 -p:SignMode=Off -verbosity:minimal
+        run: msbuild windows/adapter/adapter.vcxproj -restore -p:Configuration=Release -p:Platform=x64 -p:SignMode=Off -p:ApiValidator_Enable=false -verbosity:minimal
+      - name: Validate API surface with x64 ApiValidator
+        shell: pwsh
+        run: |
+          $wdk = Join-Path $env:USERPROFILE ".nuget\\packages\\microsoft.windows.wdk.x64\\10.0.28000.2526\\c"
+          $toolDir = Join-Path $wdk "bin\\10.0.28000.0\\x64"
+          $apiValidator = Join-Path $toolDir "ApiValidator.exe"
+          $apiExtractor = $toolDir
+          $universalDdis = Join-Path $wdk "build\\10.0.28000.0\\universalDDIs\\x64"
+          $driver = "artifacts/wdk/Release/xonar_dgx_probe.sys"
+          if (-not (Test-Path $apiValidator)) { throw "x64 ApiValidator not found: $apiValidator" }
+          if (-not (Test-Path (Join-Path $universalDdis "UniversalDDIs.xml"))) { throw "x64 UniversalDDIs.xml not found" }
+          & $apiValidator "-DriverPackagePath:$driver" "-SupportedApiXmlFiles:$(Join-Path $universalDdis 'UniversalDDIs.xml')" "-ModuleWhiteListXmlFiles:$(Join-Path $universalDdis 'ModuleWhiteList.xml')" "-ApiExtractorExePath:$apiExtractor"
+          if ($LASTEXITCODE -ne 0) { throw "x64 ApiValidator failed with exit code $LASTEXITCODE" }
       - name: Validate INF with InfVerif
         shell: pwsh
         run: |
