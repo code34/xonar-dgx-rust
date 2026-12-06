@@ -5,6 +5,13 @@
 
 namespace {
 constexpr ULONG kPoolTag = 'wGxD';
+#ifdef DGX_VIRTUAL_HEADPHONE
+constexpr wchar_t kWaveReference[] = L"DgxVirtualWave";
+constexpr wchar_t kTopologyReference[] = L"DgxVirtualTopology";
+#else
+constexpr wchar_t kWaveReference[] = L"Wave";
+constexpr wchar_t kTopologyReference[] = L"Topology";
+#endif
 
 // Advertise the DGX's documented 2-channel headphone and 6-channel speaker
 // modes. Rates are listed separately to avoid unsupported intermediate rates.
@@ -496,7 +503,7 @@ static NTSTATUS DgxInstallTopologyFilter(
     status = topologyPort->Init(DeviceObject, Irp, miniport, AdapterUnknown, ResourceList);
     if (NT_SUCCESS(status)) {
         status = PcRegisterSubdevice(
-            DeviceObject, const_cast<PWSTR>(L"Topology"), topologyPort);
+            DeviceObject, const_cast<PWSTR>(kTopologyReference), topologyPort);
     }
     if (NT_SUCCESS(status)) {
         status = PcRegisterPhysicalConnection(
@@ -904,7 +911,7 @@ NTSTATUS DgxInstallWaveFilter(
         }
     }
     if (NT_SUCCESS(status)) {
-        status = PcRegisterSubdevice(DeviceObject, const_cast<PWSTR>(L"Wave"), port);
+        status = PcRegisterSubdevice(DeviceObject, const_cast<PWSTR>(kWaveReference), port);
     }
     if (NT_SUCCESS(status)) {
         status = DgxInstallTopologyFilter(
