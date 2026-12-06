@@ -6,6 +6,12 @@ on:
       - 'crates/dgx-apo-ffi/**'
       - 'crates/dgx-dsp/**'
       - 'tools/import_hrtf.py'
+      - 'tools/sign_lab.ps1'
+      - 'crates/dgx-installer/**'
+      - 'docs/LAB-TEST.md'
+      - 'windows/adapter/**'
+      - 'crates/dgx-kernel-ffi/**'
+      - 'crates/dgx-hw/**'
       - '.github/workflows/apo.yml'
       - 'Cargo.toml'
   workflow_dispatch:
@@ -136,6 +142,19 @@ jobs:
         with:
           name: dgx-virtual-headphone-lab-unsigned-do-not-install
           path: artifacts/integrated/
+          if-no-files-found: error
+      - name: Sign isolated laboratory package and verify all catalog members
+        shell: pwsh
+        run: |
+          $roots = @("${env:ProgramFiles(x86)}\Windows Kits\10", (Join-Path $env:USERPROFILE '.nuget\packages\microsoft.windows.wdk.x64'))
+          $cat = Get-ChildItem -Path $roots -Filter Inf2Cat.exe -Recurse -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+          $sign = Get-ChildItem -Path $roots -Filter signtool.exe -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match '\\x64\\' } | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $cat -or -not $sign) { throw 'Signing tools missing' }
+          & tools/sign_lab.ps1 -Source artifacts/integrated -Destination artifacts/lab-signed -Inf2Cat $cat.FullName -SignTool $sign.FullName
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dgx-virtual-headphone-test-signed-isolated-lab-only
+          path: artifacts/lab-signed/
           if-no-files-found: error
       - name: Modern WHQL release gate (must pass before release)
         shell: pwsh
