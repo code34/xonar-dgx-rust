@@ -68,7 +68,7 @@ private:
         ULONG* ActualSize,
         ULONG* OffsetFromFirstPage,
         MEMORY_CACHING_TYPE* CacheType);
-    VOID StopDma();
+    NTSTATUS StopDma();
     BOOLEAN ValidateFormat(
         PKSDATAFORMAT DataFormat,
         ULONG* SampleRate,
