@@ -7,7 +7,7 @@ This plan is a gate for any installation on the user's Windows 10 22H2 system. A
 - Use a spare/test Windows installation or a restorable system image; do not begin on the user's primary Windows installation.
 - Keep the ASUS package and a verified recovery route available locally.
 - Record the PCI hardware ID, resource list, Windows build, ASUS driver version and firmware/BIOS settings.
-- Install only an explicitly unsigned test package using an approved test-signing environment. Do not disable Secure Boot or signature enforcement on the primary system.
+- Install only the explicitly test-signed laboratory package using an approved test-signing environment. Do not disable Secure Boot or signature enforcement on the primary system.
 - Capture kernel dumps and enable Driver Verifier only for a controlled test system with a recovery path.
 
 ## Test matrix
@@ -42,4 +42,13 @@ A test passes only when the expected audio result and stability result are both 
 
 ## Current status
 
-No physical DGX tests have been run. The adapter power interface and software D0/Dx restoration path are implemented but unverified; P11 remains a mandatory hardware test, including CS4361/output mute behavior. The current driver must remain uninstalled on the primary machine.
+### 2026-12-06 — first physical DGX trials
+
+Operator reports from Windows 10 22H2 x64, PCI VEN_13F6 DEV_8788 SUBSYS_85211043:
+
+- Before installation, a reboot after enabling test signing produced bug check 0xA. The experimental DGX driver had not been installed. The cause was not conclusively established.
+- v0.1.1: parent oem66.inf, service xonar_dgx_probe running, PnP problem code 0; render and capture endpoints and DGX Binaural SFX software component present. The installer reported a false binding failure. No audible playback at the front-panel jack; speaker setup offered mono/stereo only.
+- v0.1.1 rollback: parent and APO removed using corrected recovery utility, original oem22.inf / ASUS 8.1.8.1823 rebound. Initially silent; operator confirmed sound returned after reboot. P13 has one successful manual recovery observation, not a fully automated or offline recovery proof.
+- v0.1.2: signed laboratory artifact 15984569436, run 47643164152, SHA256 b6cfc7d8d4329f3c315c52aaa73c9f950975fbcb9c8f6c46fcc8f1cf157806b7. Installation completed with "Experimental package is bound"; operator confirmed audible sound from front-panel headphones. Actual format, both-channel fidelity, sustained playback, virtual 7.1 selection and DSP execution remain unverified.
+
+These observations are partial evidence, not full passes of P01/P03/P13. Do not mark the device stable or release-ready. The virtual headphone build is currently limited to 48 kHz; baseline physical speaker/capture tests remain separate. P11 and all stress tests remain outstanding. Modern WHQL validation remains blocked. Only use the signed laboratory build on an isolated, recoverable test OS.
