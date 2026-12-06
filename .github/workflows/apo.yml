@@ -104,8 +104,24 @@ jobs:
           foreach ($item in @(@{Folder=$base;Inf="xonar_dgx.inf";Cat="xonar_dgx_apo_probe.cat"},@{Folder=$apo;Inf="dgx_apo.inf";Cat="dgx_apo.cat"})) {
             # Windows 10 uses SoftwareComponent for APOs; validate against the
             # targeted OS's WHQL requirements rather than current Win11 rules.
-            & $verifier.FullName /h /rulever 10.0...19045 /osver NTAMD64.10.0...19045 /v (Join-Path $item.Folder $item.Inf)
-            if ($LASTEXITCODE -ne 0) { throw "INF validation failed: $($item.Inf)" }
+            $result = & $verifier.FullName /h /rulever 10.0.19045 /osver NTAMD64.10.0...19045 /v (Join-Path $item.Folder $item.Inf) 2>&1
+            $exitCode = $LASTEXITCODE
+            $result | Write-Host
+            $report = $result -join "`n"
+            if ($exitCode -ne 0 -or $report -notmatch '(?im)^\s*INF is VALID\s*
+            & $cat.FullName "/driver:$($item.Folder)" /os:10_X64 /verbose
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $item.Folder $item.Cat))) { throw "Catalog generation failed: $($item.Inf)" }
+          }
+          Copy-Item artifacts/apo-validated/LICENSE-SADIE.txt,artifacts/apo-validated/NOTICE.txt artifacts/integrated/
+          'UNSIGNED EXPERIMENTAL PACKAGE. Do not install on daily-use Windows. Separate signed driver and APO catalogs, physical tests and rollback validation are required. The baseline ASUS driver and original probe INF are unchanged.' | Set-Content artifacts/integrated/README.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dgx-integrated-unsigned-do-not-install
+          path: artifacts/integrated/
+          if-no-files-found: error
+ -or $report -notmatch 'Using rules from OS build:\s*10\.0\.19045\b' -or $report -match '(?im)^\s*(Invalid build string|ERROR\()') {
+              throw "Windows 10 INF validation did not explicitly pass: $($item.Inf)"
+            }
             & $cat.FullName "/driver:$($item.Folder)" /os:10_X64 /verbose
             if ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $item.Folder $item.Cat))) { throw "Catalog generation failed: $($item.Inf)" }
           }
