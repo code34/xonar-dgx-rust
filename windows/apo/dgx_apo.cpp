@@ -16,6 +16,7 @@
 namespace {
 const GUID kClass = {0x87a9fa55, 0x136b, 0x4e77, {0x93,0x33,0x27,0xd3,0x97,0xaa,0x61,0x06}};
 const GUID kFloat = {3,0,0x0010,{0x80,0,0,0xaa,0,0x38,0x9b,0x71}};
+const GUID kPcm = {1,0,0x0010,{0x80,0,0,0xaa,0,0x38,0x9b,0x71}};
 volatile LONG g_objects = 0;
 volatile LONG g_locks = 0;
 
@@ -63,6 +64,8 @@ class DgxApo final : public IAudioProcessingObject,
     bool locked_ = false;
     bool discovery_only_ = false;
     bool raw_mode_ = false;
+    UINT32 processed_blocks_ = 0;
+    UINT32 processing_errors_ = 0;
 
     void clear() noexcept {
         dgx_apo_destroy(context_);
@@ -78,10 +81,24 @@ class DgxApo final : public IAudioProcessingObject,
         if (!supported) return E_POINTER;
         *supported = nullptr;
         UNCOMPRESSEDAUDIOFORMAT a{}, b{};
-        if (!format(requested, a, input) ||
-            (opposite && !format(opposite, b, !input)))
-            return diagnostic(input ? L"InputFormat" : L"OutputFormat", APOERR_FORMAT_NOT_SUPPORTED,
-                              a.dwSamplesPerFrame, b.dwSamplesPerFrame);
+        const wchar_t* stage = input ? L"InputFormat" : L"OutputFormat";
+        if (opposite && !format(opposite, b, !input))
+            return diagnostic(stage, APOERR_FORMAT_NOT_SUPPORTED, a.dwSamplesPerFrame, b.dwSamplesPerFrame);
+        if (!format(requested, a, input)) {
+            // Return a closest supported format when the engine already offers
+            // one on the opposite connection with exactly the same layout.
+            // Never silently reduce a 5.1/7.1 request to a stereo suggestion.
+            UNCOMPRESSEDAUDIOFORMAT offered{};
+            if (requested && opposite && SUCCEEDED(requested->GetUncompressedAudioFormat(&a)) &&
+                (a.guidFormatType == kFloat || a.guidFormatType == kPcm) &&
+                a.dwSamplesPerFrame == b.dwSamplesPerFrame && a.dwChannelMask == b.dwChannelMask &&
+                format(opposite, offered, input)) {
+                opposite->AddRef();
+                *supported = opposite;
+                return diagnostic(stage, S_FALSE, a.dwSamplesPerFrame, b.dwSamplesPerFrame);
+            }
+            return diagnostic(stage, APOERR_FORMAT_NOT_SUPPORTED, a.dwSamplesPerFrame, b.dwSamplesPerFrame);
+        }
         requested->AddRef();
         *supported = requested;
         return diagnostic(input ? L"InputFormat" : L"OutputFormat", S_OK,
@@ -226,11 +243,14 @@ public:
         channels_ = ch;
         output_channels_ = outputCh;
         capacity_ = cap;
+        processed_blocks_ = processing_errors_ = 0;
         locked_ = true;
         return diagnostic(L"LockForProcess", S_OK, ch, outputCh);
     }
     HRESULT STDMETHODCALLTYPE UnlockForProcess() override {
         if (!locked_) return E_UNEXPECTED;
+        // Lock/Unlock are control calls; the engine has stopped APOProcess.
+        diagnostic(L"ProcessedBlocks", S_OK, processed_blocks_, processing_errors_);
         clear();
         return diagnostic(L"UnlockForProcess", S_OK);
     }
@@ -241,10 +261,13 @@ public:
         UINT32 no, APO_CONNECTION_PROPERTY** out) override {
         if (no != 1 || !out || !out[0]) return;
         auto& dst = *out[0];
+        // Snapshot metadata first even if a host supplies the same connection
+        // descriptor on both sides. No allocation, logging or lock here.
+        const bool validInput = locked_ && ni == 1 && in && in[0];
+        const APO_CONNECTION_PROPERTY src = validInput ? *in[0] : APO_CONNECTION_PROPERTY{};
         dst.u32ValidFrameCount = 0;
         dst.u32BufferFlags = BUFFER_INVALID;
-        if (!locked_ || ni != 1 || !in || !in[0]) return;
-        const auto& src = *in[0];
+        if (!validInput) return;
         const UINT32 n = src.u32ValidFrameCount;
         if (n > capacity_ || !dst.pBuffer ||
             (src.u32BufferFlags != BUFFER_VALID && src.u32BufferFlags != BUFFER_SILENT)) return;
@@ -262,6 +285,7 @@ public:
         } else {
             if (src.u32BufferFlags == BUFFER_SILENT) input = silence_.get();
             if (dgx_apo_process(context_, input, binaural, n) < 0) {
+                if (processing_errors_ != UINT32_MAX) ++processing_errors_;
                 dst.u32ValidFrameCount = n;
                 dst.u32BufferFlags = BUFFER_SILENT;
                 return;
@@ -276,6 +300,7 @@ public:
                 for (UINT32 j = 2; j < 8; ++j) output[i * 8 + j] = 0.0f;
             }
         }
+        if (processed_blocks_ != UINT32_MAX) ++processed_blocks_;
         dst.u32ValidFrameCount = n;
         dst.u32BufferFlags = BUFFER_VALID;
     }
