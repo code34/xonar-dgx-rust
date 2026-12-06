@@ -62,6 +62,14 @@ impl PreparedHeadphone {
         Some(Self { layout, engine })
     }
 
+    pub fn reset(&mut self) {
+        match &mut self.engine {
+            Engine::Short(dsp) => dsp.reset(),
+            Engine::Medium(dsp) => dsp.reset(),
+            Engine::Long(dsp) => dsp.reset(),
+        }
+    }
+
     pub fn taps(&self) -> usize {
         match &self.engine {
             Engine::Short(_) => 128,
