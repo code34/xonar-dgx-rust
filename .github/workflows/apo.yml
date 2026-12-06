@@ -54,18 +54,30 @@ jobs:
           if errorlevel 1 exit /b 1
           cl /nologo /std:c++17 /EHsc /O2 /MD windows\apo\smoke.cpp /link /OUT:artifacts\apo\DgxApoSmoke.exe ole32.lib
           if errorlevel 1 exit /b 1
+          cl /nologo /std:c++17 /EHsc /O2 /MD windows\apo\live.cpp /link /OUT:artifacts\apo\DgxLive.exe ole32.lib avrt.lib propsys.lib uuid.lib
+          if errorlevel 1 exit /b 1
           cd artifacts\apo
           DgxApoSmoke.exe
+          if errorlevel 1 exit /b 1
+          DgxLive.exe --self-test
           if errorlevel 1 exit /b 1
       - name: Prepare test package
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force apo-package | Out-Null
-          Copy-Item artifacts/apo/DgxApo.dll,artifacts/apo/DgxApoSmoke.exe apo-package/
+          Copy-Item artifacts/apo/DgxApo.dll,artifacts/apo/DgxApoSmoke.exe,artifacts/apo/DgxLive.exe apo-package/
           curl.exe --fail --location https://www.apache.org/licenses/LICENSE-2.0.txt -o apo-package/LICENSE-SADIE.txt
           if ($LASTEXITCODE -ne 0) { throw "License download failed" }
           'SADIE II D1, University of York Audio Lab. Apache 2.0. Derived by selecting directions, adding LFE routing and padding. https://doi.org/10.5281/zenodo.10886409' | Set-Content apo-package/NOTICE.txt
-          'Experimental COM component: do not register or install on a Windows endpoint. DgxApoSmoke.exe exercises the DLL locally without changing audio settings.' | Set-Content apo-package/README.txt
+          @'
+          No driver installation or registration. DgxLive.exe --list enumerates existing outputs.
+          Select a distinct 5.1/7.1 float 48 kHz source and stereo float 48 kHz DGX output.
+          Set the game's output to the source before starting; do not use DGX as both endpoints.
+          Source can also play audibly; start at low volume and disable source/output enhancements manually.
+          Run DgxLive.exe SOURCE_INDEX OUTPUT_INDEX 60 (Ctrl+C to stop).
+          Separate device clocks and buffering make this a functional test, not a driver latency benchmark.
+          No usable multichannel source means this test cannot be performed without a suitable second endpoint.
+          '@ | Set-Content apo-package/README.txt
           Get-ChildItem apo-package -File | Get-FileHash -Algorithm SHA256 | ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } | Set-Content apo-package/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
