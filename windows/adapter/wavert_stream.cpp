@@ -621,11 +621,16 @@ VOID DgxWaveRtStream::StopDma()
 
     UCHAR flush = 0;
     if (DgxPortRead8(m_Context->PortBase, m_Context->PortLength,
-                     kDmaFlushRegister, &flush)) {
-        (void)DgxPortWrite8(m_Context->PortBase, m_Context->PortLength,
-                            kDmaFlushRegister, static_cast<UCHAR>(flush | dmaMask));
-        (void)DgxPortWrite8(m_Context->PortBase, m_Context->PortLength,
-                            kDmaFlushRegister, static_cast<UCHAR>(flush & ~dmaMask));
+                     kDmaFlushRegister, &flush) &&
+        DgxPortWrite8(m_Context->PortBase, m_Context->PortLength,
+                      kDmaFlushRegister, static_cast<UCHAR>(flush | dmaMask))) {
+        UCHAR currentFlush = 0;
+        if (DgxPortRead8(m_Context->PortBase, m_Context->PortLength,
+                         kDmaFlushRegister, &currentFlush)) {
+            (void)DgxPortWrite8(
+                m_Context->PortBase, m_Context->PortLength,
+                kDmaFlushRegister, static_cast<UCHAR>(currentFlush & ~dmaMask));
+        }
     }
 
     KeReleaseMutex(&m_Context->StreamStateMutex, FALSE);
