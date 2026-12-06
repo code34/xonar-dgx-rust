@@ -37,10 +37,46 @@ constexpr UCHAR kPlayChannelsRegister = 0x43;
 constexpr UCHAR kInterruptMaskRegister = 0x44;
 constexpr UCHAR kGpioDataRegister = 0xA6;
 constexpr USHORT kGpioOutputEnable = 0x0100;
+constexpr USHORT kGpioHeadphoneRear = 0x0080;
 constexpr UCHAR kPlayFormatRegister = 0x4B;
 constexpr UCHAR kI2sMultichannelFormatRegister = 0x60;
 constexpr UCHAR kPlayRoutingRegister = 0xC0;
 constexpr UCHAR kDmaFlushRegister = 0xE1;
+
+// Caller holds StreamStateMutex and the playback DMA is stopped.
+// Board routing follows the DG/DGX codec/relay wiring. Physical anti-pop
+// timing is not yet validated; never increase gain in this routine.
+BOOLEAN SelectRearOutput(PDGX_ADAPTER_CONTEXT Context, BOOLEAN Headphone)
+{
+    USHORT gpio = 0;
+    if (!DgxPortRead16(Context->PortBase, Context->PortLength, kGpioDataRegister, &gpio)) {
+        return FALSE;
+    }
+    const USHORT muted = static_cast<USHORT>(gpio & ~kGpioOutputEnable);
+    const USHORT target = Headphone
+        ? static_cast<USHORT>(muted | kGpioHeadphoneRear)
+        : static_cast<USHORT>(muted & ~kGpioHeadphoneRear);
+    const BOOLEAN changed = (gpio & kGpioHeadphoneRear) != (target & kGpioHeadphoneRear);
+    if (changed) {
+        if (!DgxPortWrite16(Context->PortBase, Context->PortLength, kGpioDataRegister, muted)) {
+            return FALSE;
+        }
+        LARGE_INTEGER delay;
+        delay.QuadPart = -1000000; // 100 ms conservative relay settling interval.
+        (void)KeDelayExecutionThread(KernelMode, FALSE, &delay);
+        if (!DgxPortWrite16(Context->PortBase, Context->PortLength, kGpioDataRegister, target)) {
+            return FALSE;
+        }
+        if (dgx_oxygen_select_rear_output(DgxBuildRegisterIo(Context)) == 0) {
+            return FALSE; // output remains disabled
+        }
+        (void)KeDelayExecutionThread(KernelMode, FALSE, &delay);
+        return DgxPortWrite16(
+            Context->PortBase, Context->PortLength, kGpioDataRegister,
+            static_cast<USHORT>(target | (gpio & kGpioOutputEnable)));
+    }
+    return dgx_oxygen_select_rear_output(DgxBuildRegisterIo(Context)) != 0;
+}
 
 ULONG RateRegisterValue(ULONG Rate)
 {
@@ -366,7 +402,8 @@ STDMETHODIMP_(NTSTATUS) DgxWaveRtStream::SetFormat(PKSDATAFORMAT DataFormat)
             DgxPortWrite16(m_Context->PortBase, m_Context->PortLength,
                            kI2sMultichannelFormatRegister, i2sFormat) &&
             DgxPortWrite16(m_Context->PortBase, m_Context->PortLength,
-                           kPlayRoutingRegister, playRouting);
+                           kPlayRoutingRegister, playRouting) &&
+            SelectRearOutput(m_Context, channels != 6);
     }
 
     if (!configured) {
@@ -728,7 +765,8 @@ NTSTATUS DgxWaveRtStream::RestoreHardware()
             DgxPortWrite16(m_Context->PortBase, m_Context->PortLength,
                            kI2sMultichannelFormatRegister, i2sFormat) &&
             DgxPortWrite16(m_Context->PortBase, m_Context->PortLength,
-                           kPlayRoutingRegister, routing);
+                           kPlayRoutingRegister, routing) &&
+            SelectRearOutput(m_Context, m_Channels != 6);
     }
     if (!configured) {
         return STATUS_DEVICE_CONFIGURATION_ERROR;
