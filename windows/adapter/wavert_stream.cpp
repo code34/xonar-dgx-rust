@@ -228,8 +228,13 @@ BOOLEAN DgxWaveRtStream::ValidateFormat(
     auto* waveFormat = &reinterpret_cast<PKSDATAFORMAT_WAVEFORMATEX>(DataFormat)->WaveFormatEx;
     const ULONG channels = waveFormat->nChannels;
     if ((m_Capture && channels != 2) ||
-        (!m_Capture && channels != 2 && channels != 6) ||
-        (channels == 6 && waveFormat->wFormatTag != WAVE_FORMAT_EXTENSIBLE) ||
+        (!m_Capture && channels != 2 && channels != 6
+#ifdef DGX_VIRTUAL_HEADPHONE
+         && channels != 8
+#endif
+        ) ||
+        (channels == 8 && waveFormat->nSamplesPerSec != 48000) ||
+        (channels > 2 && waveFormat->wFormatTag != WAVE_FORMAT_EXTENSIBLE) ||
         static_cast<ULONGLONG>(waveFormat->nAvgBytesPerSec) !=
             static_cast<ULONGLONG>(waveFormat->nSamplesPerSec) * waveFormat->nBlockAlign ||
         (waveFormat->wFormatTag != WAVE_FORMAT_PCM &&
@@ -256,8 +261,8 @@ BOOLEAN DgxWaveRtStream::ValidateFormat(
         if (!IsEqualGUIDAligned(extensible->SubFormat, KSDATAFORMAT_SUBTYPE_PCM)) {
             return FALSE;
         }
-        if (channels == 6 &&
-            extensible->dwChannelMask != KSAUDIO_SPEAKER_5POINT1) {
+        if ((channels == 6 && extensible->dwChannelMask != KSAUDIO_SPEAKER_5POINT1) ||
+            (channels == 8 && extensible->dwChannelMask != KSAUDIO_SPEAKER_7POINT1_SURROUND)) {
             return FALSE;
         }
         if (waveFormat->wBitsPerSample == 16 &&
@@ -344,10 +349,11 @@ STDMETHODIMP_(NTSTATUS) DgxWaveRtStream::SetFormat(PKSDATAFORMAT DataFormat)
     } else {
         // Stereo output uses the multichannel playback DMA engine. The DGX
         // headphone DAC is the first I2S pair; the remaining DAC pairs mute.
-        const UCHAR playChannels = channels == 6 ? 0x02 : 0x00;
+        const UCHAR playChannels = channels == 8 ? 0x03 : (channels == 6 ? 0x02 : 0x00);
         // Windows 5.1 order is FL, FR, FC, LFE, BL, BR. The DGX board
         // wires I2S2 to center/LFE, I2S3 to surround, and I2S4 to front;
-        // 0x24E5 routes those Windows channel pairs to the matching DACs.
+        // Six-channel mode routes physical speakers. Eight-channel virtual
+        // mode uses DMA width 8 but only the first DAC pair is audible.
         const USHORT playRouting = channels == 6
             ? kDgxMultichannelRouting
             : kDgxHeadphoneRouting;
@@ -708,7 +714,7 @@ NTSTATUS DgxWaveRtStream::RestoreHardware()
             DgxPortWrite8(m_Context->PortBase, m_Context->PortLength,
                           kRecordRoutingRegister, 0x00);
     } else {
-        const UCHAR playChannels = m_Channels == 6 ? 0x02 : 0x00;
+        const UCHAR playChannels = m_Channels == 8 ? 0x03 : (m_Channels == 6 ? 0x02 : 0x00);
         const USHORT routing = m_Channels == 6
             ? kDgxMultichannelRouting
             : kDgxHeadphoneRouting;
