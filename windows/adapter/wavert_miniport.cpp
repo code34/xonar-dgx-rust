@@ -571,18 +571,67 @@ STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::DataRangeIntersection(
     PULONG ResultantFormatLength)
 {
     PAGED_CODE();
-    UNREFERENCED_PARAMETER(PinId);
-    UNREFERENCED_PARAMETER(ResultantFormat);
 
-    if (DataRange == nullptr || MatchingDataRange == nullptr ||
+    if (PinId != 0 || DataRange == nullptr || MatchingDataRange == nullptr ||
         ResultantFormatLength == nullptr ||
         DataRange->FormatSize < sizeof(KSDATARANGE_AUDIO) ||
-        MatchingDataRange->FormatSize < sizeof(KSDATARANGE_AUDIO) ||
-        !IsEqualGUIDAligned(DataRange->Specifier, KSDATAFORMAT_SPECIFIER_WAVEFORMATEX)) {
+        MatchingDataRange->FormatSize < sizeof(KSDATARANGE_AUDIO)) {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if (!IsEqualGUIDAligned(DataRange->MajorFormat, KSDATAFORMAT_TYPE_AUDIO) ||
+        !IsEqualGUIDAligned(DataRange->SubFormat, KSDATAFORMAT_SUBTYPE_PCM) ||
+        !IsEqualGUIDAligned(DataRange->Specifier, KSDATAFORMAT_SPECIFIER_WAVEFORMATEX) ||
+        !IsEqualGUIDAligned(MatchingDataRange->MajorFormat, KSDATAFORMAT_TYPE_AUDIO) ||
+        !IsEqualGUIDAligned(MatchingDataRange->SubFormat, KSDATAFORMAT_SUBTYPE_PCM) ||
+        !IsEqualGUIDAligned(MatchingDataRange->Specifier, KSDATAFORMAT_SPECIFIER_WAVEFORMATEX)) {
+        return STATUS_NO_MATCH;
+    }
+
+    const auto* client = reinterpret_cast<const KSDATARANGE_AUDIO*>(DataRange);
+    const auto* supported = reinterpret_cast<const KSDATARANGE_AUDIO*>(MatchingDataRange);
+
+    const ULONG minimumChannels = max(
+        client->MinimumChannels, supported->MinimumChannels);
+    const ULONG maximumChannels = min(
+        client->MaximumChannels, supported->MaximumChannels);
+
+    // Stereo is intentionally delegated to PortCls' default PCM handler.
+    // PortCls' default handler does not support multichannel formats, so the
+    // DGX 5.1 pin must return a complete WAVEFORMATEXTENSIBLE intersection.
+    if (minimumChannels > 6 || maximumChannels < 6) {
         return STATUS_NOT_IMPLEMENTED;
     }
 
-    const ULONG requiredSize = sizeof(KSDATAFORMAT_WAVEFORMATEX);
+    const ULONG minimumRate = max(
+        client->MinimumSampleFrequency, supported->MinimumSampleFrequency);
+    const ULONG maximumRate = min(
+        client->MaximumSampleFrequency, supported->MaximumSampleFrequency);
+    if (minimumRate > maximumRate) {
+        return STATUS_NO_MATCH;
+    }
+
+    const ULONG minimumBits = max(
+        client->MinimumBitsPerSample, supported->MinimumBitsPerSample);
+    const ULONG maximumBits = min(
+        client->MaximumBitsPerSample, supported->MaximumBitsPerSample);
+
+    // Prefer 16-bit PCM when both formats intersect; otherwise use the
+    // hardware's 24-valid-bit samples in a 32-bit transport container.
+    const ULONG bits = (minimumBits <= 16 && maximumBits >= 16) ? 16 :
+        ((minimumBits <= 32 && maximumBits >= 32) ? 32 : 0);
+    if (bits == 0) {
+        return STATUS_NO_MATCH;
+    }
+
+    // Each advertised DGX range is discrete (minimum == maximum). Keep that
+    // exact hardware rate rather than inventing a rate inside a broad range.
+    const ULONG rate = supported->MinimumSampleFrequency;
+    if (rate < minimumRate || rate > maximumRate) {
+        return STATUS_NO_MATCH;
+    }
+
+    const ULONG requiredSize = sizeof(KSDATAFORMAT_WAVEFORMATEXTENSIBLE);
     if (OutputBufferLength == 0) {
         *ResultantFormatLength = requiredSize;
         return STATUS_BUFFER_OVERFLOW;
@@ -590,14 +639,38 @@ STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::DataRangeIntersection(
     if (OutputBufferLength < requiredSize) {
         return STATUS_BUFFER_TOO_SMALL;
     }
-
-    if (((PKSDATARANGE_AUDIO)DataRange)->MaximumChannels !=
-        ((PKSDATARANGE_AUDIO)MatchingDataRange)->MaximumChannels) {
-        return STATUS_NO_MATCH;
+    if (ResultantFormat == nullptr) {
+        return STATUS_INVALID_PARAMETER;
     }
 
-    // PortCls performs the final PCM intersection after channel validation.
-    return STATUS_NOT_IMPLEMENTED;
+    auto* result = static_cast<PKSDATAFORMAT_WAVEFORMATEXTENSIBLE>(ResultantFormat);
+    RtlZeroMemory(result, requiredSize);
+
+    result->DataFormat.FormatSize = requiredSize;
+    result->DataFormat.Flags = 0;
+    result->DataFormat.SampleSize = 0;
+    result->DataFormat.Reserved = 0;
+    result->DataFormat.MajorFormat = KSDATAFORMAT_TYPE_AUDIO;
+    result->DataFormat.SubFormat = KSDATAFORMAT_SUBTYPE_PCM;
+    result->DataFormat.Specifier = KSDATAFORMAT_SPECIFIER_WAVEFORMATEX;
+
+    result->WaveFormatExt.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+    result->WaveFormatExt.Format.nChannels = 6;
+    result->WaveFormatExt.Format.nSamplesPerSec = rate;
+    result->WaveFormatExt.Format.wBitsPerSample = static_cast<WORD>(bits);
+    result->WaveFormatExt.Format.nBlockAlign =
+        static_cast<WORD>(6 * (bits / 8));
+    result->WaveFormatExt.Format.nAvgBytesPerSec =
+        rate * result->WaveFormatExt.Format.nBlockAlign;
+    result->WaveFormatExt.Format.cbSize =
+        sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
+    result->WaveFormatExt.Samples.wValidBitsPerSample =
+        static_cast<WORD>(bits == 32 ? 24 : 16);
+    result->WaveFormatExt.dwChannelMask = KSAUDIO_SPEAKER_5POINT1;
+    result->WaveFormatExt.SubFormat = KSDATAFORMAT_SUBTYPE_PCM;
+
+    *ResultantFormatLength = requiredSize;
+    return STATUS_SUCCESS;
 }
 
 STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::Init(
