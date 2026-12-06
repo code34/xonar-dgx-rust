@@ -39,7 +39,7 @@ NTSTATUS DgxUpdateInterruptState(
 )
 {
     if (InterruptSync == nullptr || State == nullptr ||
-        State->PortBase == nullptr ||
+        State->PortBase == nullptr || !State->HardwareAccessible ||
         (RunningChannels & ~0x003F) != 0) {
         return STATUS_INVALID_PARAMETER;
     }
@@ -112,7 +112,8 @@ static NTSTATUS NTAPI DgxOxygenInterruptServiceRoutine(
     UNREFERENCED_PARAMETER(InterruptSync);
 
     auto* state = static_cast<PDGX_INTERRUPT_STATE>(DynamicContext);
-    if (state == nullptr || state->PortBase == nullptr) {
+    if (state == nullptr || state->PortBase == nullptr ||
+        !state->HardwareAccessible) {
         return STATUS_UNSUCCESSFUL;
     }
 
@@ -234,6 +235,7 @@ NTSTATUS DgxConnectInterruptSync(
     // enabled until a miniport has installed its consumer path.
     State->InterruptMask = 0;
     State->RunningChannels = 0;
+    State->HardwareAccessible = TRUE;
     InterlockedExchange(&State->PendingStatus, 0);
     InterlockedExchange(&State->PendingElapsedChannels, 0);
     InterlockedExchange(&State->DeferredDpcActive, 0);
@@ -297,9 +299,11 @@ VOID DgxDisconnectInterruptSync(
     }
 
     if (State != nullptr) {
-        // Stop DMA before calling this routine; then mask all Oxygen sources
-        // while synchronized against the ISR.
-        (void)DgxUpdateInterruptState(*InterruptSync, State, 0, 0);
+        // Stop DMA before calling this routine. Do not touch the controller
+        // after a D-state transition has made its registers inaccessible.
+        if (State->HardwareAccessible) {
+            (void)DgxUpdateInterruptState(*InterruptSync, State, 0, 0);
+        }
     }
 
     (*InterruptSync)->Disconnect();
