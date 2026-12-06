@@ -1,12 +1,13 @@
 # Roadmap
 
-## Current verified state (2026-12-06)
+## Current verified state (2026-12-07)
 
 - Physical Windows 10 22H2: experimental driver loaded, stereo headphone playback and Windows volume reported working; manual ASUS restoration recovered audio after reboot.
 - Virtual headphone endpoint: 8-channel float32 / 48 kHz / mask 0x63f negotiated, 768000 frames submitted in shared MEDIA mode; only front left/right audible.
 - Installed DLL passed standalone COM initialization and per-channel DSP tests; kernel image-load ETW did not observe DgxApo.dll in audiodg.exe. PnP binding and ordinary Authenticode are not evidence of protected APO activation.
 - Current branch contains IMiniportAudioSignalProcessing and Default/Media/Movie support; verify runtime enumeration rather than reimplementing the interface.
 - Development version 0.1.7 adds non-realtime activation/format tracing, processing-block counters emitted at unlock, and a closest-format suggestion only when the offered format preserves the exact channel layout. Smoke regressions cover matching and differing layouts. CI and physical tests for the new version are outstanding.
+- v0.1.7 physical diagnostics confirmed standalone processing (244 blocks, zero DSP errors). Temporary global COM registration exposed CLASS_E_NOAGGREGATION on shared-mode format queries, with successful class factory lookup. v0.1.8 implements proper COM aggregation and adds identity/lifetime regressions; CI and hardware retest outstanding.
 - PETrust and Microsoft signing remain open. No modification of protected audio, BCD or anti-cheat policy; no production release. The working hardware routing and rollback safeguards are retained.
 - See [PHYSICAL-TEST-PLAN.md](PHYSICAL-TEST-PLAN.md) for precise evidence and limitations. No complete physical test matrix or latency improvement is established.
 
