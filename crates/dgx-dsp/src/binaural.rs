@@ -100,19 +100,29 @@ impl<const TAPS: usize> Binaural<TAPS> {
             } else {
                 0.0
             };
-            let mut index = self.cursor;
-            for tap in 0..TAPS {
-                let x = self.history[ch][index];
-                for (ear, acc) in sum.iter_mut().enumerate() {
-                    *acc += x * self.kernels[ch][ear][tap];
-                }
-                index = if index == 0 { TAPS - 1 } else { index - 1 };
-            }
+            // The ring has two contiguous spans in newest-to-oldest order.
+            // Split once per channel instead of branching at every FIR tap.
+            let (newest, oldest) = self.history[ch].split_at(self.cursor + 1);
+            let (left_new, left_old) = self.kernels[ch][0].split_at(newest.len());
+            let (right_new, right_old) = self.kernels[ch][1].split_at(newest.len());
+            accumulate(&mut sum, newest, left_new, right_new);
+            accumulate(&mut sum, oldest, left_old, right_old);
         }
         for (sample, value) in stereo.iter_mut().zip(sum) {
             *sample = value.clamp(-f64::from(f32::MAX), f64::from(f32::MAX)) as f32;
         }
         self.cursor = (self.cursor + 1) % TAPS;
+    }
+}
+
+
+// Preserve the original accumulation order for each ear, including across
+// the wrap point. No allocation, extra audio block or change to HRTF taps.
+#[inline]
+fn accumulate(sum: &mut [f64; 2], history: &[f64], left: &[f64], right: &[f64]) {
+    for ((x, l), r) in history.iter().rev().zip(left).zip(right) {
+        sum[0] += x * l;
+        sum[1] += x * r;
     }
 }
 
@@ -163,5 +173,63 @@ mod tests {
         let mut output = [[0.0; 2]];
         assert!(dsp.process(&[[1.0; 8]], &mut output));
         assert_eq!(output, [[6.0; 2]]);
+    }
+    fn compare_reference<const N: usize>(channels: usize) {
+        let kernels = core::array::from_fn(|ch| {
+            core::array::from_fn(|ear| {
+                core::array::from_fn(|tap| {
+                    ((ch * 13 + ear * 7 + tap * 3) as f64 % 17.0 - 8.0) / 64.0
+                })
+            })
+        });
+        let mut dsp = Binaural::<N>::new(kernels, channels).unwrap();
+        let frames = N * 3 + 7;
+        let mut input = vec![0.0_f32; frames * channels];
+        for (i, sample) in input.iter_mut().enumerate() {
+            *sample = ((i * 19 % 31) as f32 - 15.0) / 32.0;
+        }
+        input[channels] = f32::NAN;
+        let mut expected = vec![[0.0_f32; 2]; frames];
+        for (i, frame) in expected.iter_mut().enumerate() {
+            let mut sums = [0.0_f64; 2];
+            for (ch, kernel) in kernels.iter().take(channels).enumerate() {
+                for tap in 0..N {
+                    let x = if tap <= i {
+                        let sample = input[(i - tap) * channels + ch];
+                        if sample.is_finite() {
+                            f64::from(sample)
+                        } else {
+                            0.0
+                        }
+                    } else {
+                        0.0
+                    };
+                    sums[0] += x * kernel[0][tap];
+                    sums[1] += x * kernel[1][tap];
+                }
+            }
+            *frame = sums.map(|x| x as f32);
+        }
+        let mut actual = vec![[0.0_f32; 2]; frames];
+        for (i, block) in actual.chunks_mut(7).enumerate() {
+            let start = i * 7 * channels;
+            let end = start + block.len() * channels;
+            assert!(dsp.process_interleaved(&input[start..end], block));
+        }
+        assert_eq!(actual, expected);
+        dsp.reset();
+        assert!(dsp.process_interleaved(&input, &mut actual));
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn ring_split_matches_direct_convolution_across_blocks_and_reset() {
+        for channels in [6, 8] {
+            compare_reference::<1>(channels);
+            compare_reference::<7>(channels);
+            compare_reference::<128>(channels);
+            compare_reference::<256>(channels);
+            compare_reference::<512>(channels);
+        }
     }
 }
