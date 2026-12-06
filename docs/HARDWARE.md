@@ -25,7 +25,7 @@ The upstream Linux Oxygen driver matches ASUS subsystem `1043:8521` to the Xonar
 - CS4361 multichannel DAC outputs.
 - I2S playback routes to CS4245 and CS4361; capture returns from CS4245.
 - GPIO 4 is headphone detect; GPIO 5/6 enable the ADC analog circuit; GPIO 7 switches the rear green jack; GPIO 8 enables speaker output.
-- The Linux CS4245 shadow covers register addresses 1 through 16. Our initialization validates the Chip ID part nibble (0Ch) before reading configuration. Our initialization reads the identification/configuration registers but deliberately skips Interrupt Status (0Dh), whose flags are cleared on read according to the Cirrus datasheet; it writes only writable configuration registers and skips read-only Chip ID (01h).
+- The Linux CS4245 shadow covers register addresses 1 through 16. Our initialization validates the Chip ID part nibble (0Ch) before reading configuration, skips Interrupt Status (0Dh) because it is read-to-clear, and skips read-only Chip ID (01h) on write-back. It asserts global PDN before writing configuration and clears PDN only in the final register write, as required by Cirrus DS656F5 §4.1.
 - DGX initialization sets GPIO direction, waits 2.5 seconds for anti-pop, then enables speaker output.
 
 Sources:
@@ -44,7 +44,7 @@ The upstream DG/DGX model explicitly identifies the audio processor as CMI8786. 
 - CS4245 register addresses and 16-register shadow range;
 - SPI payload byte order and control bits;
 - a platform-neutral `RegisterIo` contract and Oxygen SPI transaction engine, including 200 µs timeout handling;
-- CS4245 register reads, writes and shadow initialization (read existing configuration, apply DGX overrides, skip the read-to-clear Interrupt Status register and read-only Chip ID on write-back);
+- CS4245 register reads, writes and shadow initialization (validate the part ID, skip the read-to-clear Interrupt Status register, skip read-only Chip ID on write-back, assert PDN during configuration and clear it last);
 - only the CS4245 register values explicitly overwritten by the Linux initialization (other values are retained from the codec's initial read);
 - separate DAC and ADC speed/MCLK calculations, including the 50 kHz and 100 kHz boundaries;
 - the DGX anti-pop GPIO plan;
