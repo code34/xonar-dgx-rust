@@ -80,7 +80,13 @@ DgxWaveRtStream::DgxWaveRtStream(
 DgxWaveRtStream::~DgxWaveRtStream()
 {
     PAGED_CODE();
-    const NTSTATUS stopStatus = StopDma();
+    const NTSTATUS stopStatus =
+        (m_Context != nullptr &&
+         m_Context->PowerState != PowerDeviceD0 &&
+         !m_Context->InterruptState.HardwareAccessible &&
+         m_Context->RunningChannels == 0)
+            ? STATUS_SUCCESS
+            : StopDma();
 
     // Never release pages that the controller might still be reading or
     // writing. A failed hardware stop is a deliberate leak rather than DMA
@@ -273,6 +279,10 @@ STDMETHODIMP_(NTSTATUS) DgxWaveRtStream::SetFormat(PKSDATAFORMAT DataFormat)
     if (!ValidateFormat(DataFormat, &sampleRate, &channels, &blockAlign, &playFormat, &i2sBits)) {
         return STATUS_NO_MATCH;
     }
+    if (m_Context == nullptr || m_Context->PowerState != PowerDeviceD0 ||
+        !m_Context->HardwareReady || !m_Context->InterruptState.HardwareAccessible) {
+        return STATUS_DEVICE_NOT_READY;
+    }
 
     (void)KeWaitForSingleObject(
         &m_Context->StreamStateMutex, Executive, KernelMode, FALSE, nullptr);
@@ -351,6 +361,8 @@ NTSTATUS DgxWaveRtStream::AllocateDmaBuffer(
     PAGED_CODE();
 
     if (m_PortStream == nullptr || m_Context == nullptr ||
+        m_Context->PowerState != PowerDeviceD0 || !m_Context->HardwareReady ||
+        !m_Context->InterruptState.HardwareAccessible ||
         AudioBufferMdl == nullptr || ActualSize == nullptr ||
         OffsetFromFirstPage == nullptr || CacheType == nullptr ||
         RequestedSize == 0 || m_BlockAlign == 0 ||
@@ -499,6 +511,14 @@ STDMETHODIMP_(VOID) DgxWaveRtStream::FreeAudioBuffer(PMDL AudioBufferMdl, ULONG 
     if (AudioBufferMdl == nullptr || m_DmaBuffer.Mdl != AudioBufferMdl) {
         return;
     }
+    if (m_Context != nullptr &&
+        m_Context->PowerState != PowerDeviceD0 &&
+        !m_Context->InterruptState.HardwareAccessible &&
+        m_Context->RunningChannels == 0) {
+        DgxFreeContiguousDmaBuffer(m_PortStream, &m_DmaBuffer);
+        m_NotificationCount = 0;
+        return;
+    }
     if (!NT_SUCCESS(StopDma())) {
         // Keep the MDL alive if the hardware could not be proven stopped.
         return;
@@ -603,6 +623,8 @@ VOID DgxWaveRtStream::OnDmaInterrupt(ULONG ElapsedChannels)
 NTSTATUS DgxWaveRtStream::StopDma()
 {
     if (m_Context == nullptr || m_Context->PortBase == nullptr ||
+        m_Context->PowerState != PowerDeviceD0 || !m_Context->HardwareReady ||
+        !m_Context->InterruptState.HardwareAccessible ||
         m_Context->InterruptSync == nullptr) {
         return STATUS_DEVICE_NOT_READY;
     }
@@ -667,8 +689,19 @@ NTSTATUS DgxWaveRtStream::StopDma()
 STDMETHODIMP_(NTSTATUS) DgxWaveRtStream::SetState(KSSTATE State)
 {
     PAGED_CODE();
-    if (State > KSSTATE_RUN || m_Context == nullptr || m_Context->InterruptSync == nullptr) {
+    if (State > KSSTATE_RUN || m_Context == nullptr) {
         return STATUS_INVALID_PARAMETER;
+    }
+    if (m_Context->PowerState != PowerDeviceD0 ||
+        !m_Context->InterruptState.HardwareAccessible) {
+        if (State == KSSTATE_STOP || State == KSSTATE_ACQUIRE || State == KSSTATE_PAUSE) {
+            m_State = State;
+            return STATUS_SUCCESS;
+        }
+        return STATUS_DEVICE_NOT_READY;
+    }
+    if (!m_Context->HardwareReady || m_Context->InterruptSync == nullptr) {
+        return STATUS_DEVICE_NOT_READY;
     }
     if (State == m_State) {
         return STATUS_SUCCESS;
@@ -775,7 +808,9 @@ STDMETHODIMP_(NTSTATUS) DgxWaveRtStream::SetState(KSSTATE State)
 
 STDMETHODIMP_(NTSTATUS) DgxWaveRtStream::GetPosition(PKSAUDIO_POSITION Position)
 {
-    if (Position == nullptr || m_DmaBuffer.Mdl == nullptr) {
+    if (Position == nullptr || m_DmaBuffer.Mdl == nullptr ||
+        m_Context == nullptr || m_Context->PowerState != PowerDeviceD0 ||
+        !m_Context->HardwareReady || !m_Context->InterruptState.HardwareAccessible) {
         return STATUS_DEVICE_NOT_READY;
     }
 
