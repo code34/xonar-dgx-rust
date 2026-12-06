@@ -14,6 +14,7 @@ DgxContext* dgx_apo_create(uint32_t rate, uint32_t channels, uint32_t mask,
 // Input/output buffers must be distinct and valid for frames * channels.
 int32_t dgx_apo_process(DgxContext* context, const float* input, float* output,
     uint32_t frames);
+int32_t dgx_apo_reset(DgxContext* context);
 void dgx_apo_destroy(DgxContext* context);
 
 #ifdef __cplusplus
