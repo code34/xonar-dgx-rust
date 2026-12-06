@@ -544,7 +544,9 @@ fn backup() -> Result<PathBuf, String> {
         };
         key.trim().eq_ignore_ascii_case("AddService")
             && value.split(',').next().is_some_and(|name| {
-                name.trim().trim_matches('"').eq_ignore_ascii_case("cmudaxp")
+                name.trim()
+                    .trim_matches('"')
+                    .eq_ignore_ascii_case("cmudaxp")
             })
     }) {
         return Err("Exported INF does not declare the original cmudaxp service.".into());
