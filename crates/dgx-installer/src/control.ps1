@@ -256,7 +256,7 @@ $test.Add_Click({
     finally { $test.Enabled = $true }
 })
 $aec = New-Object Windows.Forms.CheckBox
-$aec.Text = 'Annulation d’écho acoustique (AEC)'
+$aec.Text = 'Annulation d''écho acoustique (AEC)'
 $aec.Location = New-Object Drawing.Point(32,391)
 $aec.Size = New-Object Drawing.Size(650,30)
 $aec.ForeColor = $fg
@@ -272,7 +272,7 @@ $page = $pages['Système']
 $sound = Add-Button 'Périphériques audio' 32 226 208
 $sound.Add_Click({ Start-Process -FilePath "$env:SystemRoot\System32\control.exe" -ArgumentList 'mmsys.cpl' })
 [void](Add-Label 'Temps réel' 32 286 650 26 12)
-[void](Add-Label 'Pas de visualiseur permanent, ni de timer de suivi, ni d’accès au registre dans APOProcess. La latence physique reste à mesurer.' 32 318 654 58 10 $muted)
+[void](Add-Label 'Pas de visualiseur permanent, ni de timer de suivi, ni d''accès au registre dans APOProcess. La latence physique reste à mesurer.' 32 318 654 58 10 $muted)
 [void](Add-Label 'Monitoring matériel et réglage DMA : non exposés tant que routage et stabilité ne sont pas validés.' 32 391 654 55 10 $muted)
 
 $page = $form
