@@ -5,6 +5,13 @@
 
 namespace {
 constexpr ULONG kPoolTag = 'wGxD';
+#ifdef DGX_VIRTUAL_HEADPHONE
+constexpr wchar_t kWaveReference[] = L"DgxVirtualWave";
+constexpr wchar_t kTopologyReference[] = L"DgxVirtualTopology";
+#else
+constexpr wchar_t kWaveReference[] = L"Wave";
+constexpr wchar_t kTopologyReference[] = L"Topology";
+#endif
 
 // Advertise the DGX's documented 2-channel headphone and 6-channel speaker
 // modes. Rates are listed separately to avoid unsupported intermediate rates.
@@ -56,7 +63,7 @@ VOID NTAPI DgxRustDelayMs(PVOID Context, ULONG Duration)
     (void)KeDelayExecutionThread(KernelMode, FALSE, &interval);
 }
 
-DGX_REGISTER_IO_CALLBACKS DgxBuildRegisterIo(PDGX_ADAPTER_CONTEXT Context)
+extern "C" DGX_REGISTER_IO_CALLBACKS DgxBuildRegisterIo(PDGX_ADAPTER_CONTEXT Context)
 {
     return { Context, DgxRustRead8, DgxRustRead32, DgxRustWrite8,
              DgxRustWrite16, DgxRustWrite32, DgxRustDelayUs, DgxRustDelayMs };
@@ -82,10 +89,51 @@ static KSDATARANGE_AUDIO g_DgxPcmRanges[] = {
     DGX_PCM_RANGE(6, 32, 44100),
     DGX_PCM_RANGE(6, 32, 48000),
     DGX_PCM_RANGE(6, 32, 96000)
+#ifdef DGX_VIRTUAL_HEADPHONE
+    , DGX_PCM_RANGE(8, 16, 48000)
+    , DGX_PCM_RANGE(8, 32, 48000)
+#endif
 };
 
 #undef DGX_PCM_RANGE
 
+#ifdef DGX_VIRTUAL_HEADPHONE
+// A dedicated headphone endpoint: 48 kHz stereo or virtual 7.1 only.
+// Capture is independent, and the baseline build keeps physical 5.1.
+// Prefer the eight-channel ranges for broad intersection requests. Stereo
+// remains available through the existing PortCls PCM path.
+static KSDATARANGE_AUDIO g_DgxModeRanges[] = {
+    {{sizeof(KSDATARANGE_AUDIO), KSDATARANGE_ATTRIBUTES, 0, 0,
+        STATICGUIDOF(KSDATAFORMAT_TYPE_AUDIO), STATICGUIDOF(KSDATAFORMAT_SUBTYPE_PCM),
+        STATICGUIDOF(KSDATAFORMAT_SPECIFIER_WAVEFORMATEX)}, 8, 32, 32, 48000, 48000},
+    {{sizeof(KSDATARANGE_AUDIO), KSDATARANGE_ATTRIBUTES, 0, 0,
+        STATICGUIDOF(KSDATAFORMAT_TYPE_AUDIO), STATICGUIDOF(KSDATAFORMAT_SUBTYPE_PCM),
+        STATICGUIDOF(KSDATAFORMAT_SPECIFIER_WAVEFORMATEX)}, 8, 16, 16, 48000, 48000},
+    {{sizeof(KSDATARANGE_AUDIO), KSDATARANGE_ATTRIBUTES, 0, 0,
+        STATICGUIDOF(KSDATAFORMAT_TYPE_AUDIO), STATICGUIDOF(KSDATAFORMAT_SUBTYPE_PCM),
+        STATICGUIDOF(KSDATAFORMAT_SPECIFIER_WAVEFORMATEX)}, 2, 32, 32, 48000, 48000},
+    {{sizeof(KSDATARANGE_AUDIO), KSDATARANGE_ATTRIBUTES, 0, 0,
+        STATICGUIDOF(KSDATAFORMAT_TYPE_AUDIO), STATICGUIDOF(KSDATAFORMAT_SUBTYPE_PCM),
+        STATICGUIDOF(KSDATAFORMAT_SPECIFIER_WAVEFORMATEX)}, 2, 16, 16, 48000, 48000}
+};
+static KSATTRIBUTE g_DgxModeAttribute = {
+    sizeof(KSATTRIBUTE), 0, STATICGUIDOF(KSATTRIBUTEID_AUDIOSIGNALPROCESSING_MODE)
+};
+static PKSATTRIBUTE g_DgxModeAttributes[] = { &g_DgxModeAttribute };
+static KSATTRIBUTE_LIST g_DgxModeAttributeList = {
+    RTL_NUMBER_OF(g_DgxModeAttributes), g_DgxModeAttributes
+};
+static PKSDATARANGE g_DgxPcmRangePointers[] = {
+    reinterpret_cast<PKSDATARANGE>(&g_DgxModeRanges[0]),
+    reinterpret_cast<PKSDATARANGE>(&g_DgxModeAttributeList),
+    reinterpret_cast<PKSDATARANGE>(&g_DgxModeRanges[1]),
+    reinterpret_cast<PKSDATARANGE>(&g_DgxModeAttributeList),
+    reinterpret_cast<PKSDATARANGE>(&g_DgxModeRanges[2]),
+    reinterpret_cast<PKSDATARANGE>(&g_DgxModeAttributeList),
+    reinterpret_cast<PKSDATARANGE>(&g_DgxModeRanges[3]),
+    reinterpret_cast<PKSDATARANGE>(&g_DgxModeAttributeList)
+};
+#else
 static PKSDATARANGE g_DgxPcmRangePointers[] = {
     reinterpret_cast<PKSDATARANGE>(&g_DgxPcmRanges[0]),
     reinterpret_cast<PKSDATARANGE>(&g_DgxPcmRanges[1]),
@@ -100,6 +148,7 @@ static PKSDATARANGE g_DgxPcmRangePointers[] = {
     reinterpret_cast<PKSDATARANGE>(&g_DgxPcmRanges[10]),
     reinterpret_cast<PKSDATARANGE>(&g_DgxPcmRanges[11])
 };
+#endif
 
 static PKSDATARANGE g_DgxCapturePcmRangePointers[] = {
     reinterpret_cast<PKSDATARANGE>(&g_DgxPcmRanges[0]),
@@ -235,9 +284,18 @@ static PCCONNECTION_DESCRIPTOR g_DgxTopologyConnections[] = {
     { PCFILTER_NODE, 2, PCFILTER_NODE, 3 }
 };
 
+// Private bounded audio-control property; no raw register addresses exposed.
+static const GUID kDgxLevelsProperty = {0xa3eb9481, 0x31a7, 0x4c58, {0xa7,0x2d,0x8c,0x55,0xd1,0x9a,0xf2,0x60}};
+static NTSTATUS DgxLevelsProperty(PPCPROPERTY_REQUEST Request);
+static PCPROPERTY_ITEM g_DgxLevelProperties[] = {
+    { &kDgxLevelsProperty, 0, PCPROPERTY_ITEM_FLAG_GET | PCPROPERTY_ITEM_FLAG_SET |
+        PCPROPERTY_ITEM_FLAG_BASICSUPPORT, DgxLevelsProperty }
+};
+DEFINE_PCAUTOMATION_TABLE_PROP(g_DgxLevelsAutomation, g_DgxLevelProperties);
+
 static PCFILTER_DESCRIPTOR g_DgxTopologyFilterDescriptor = {
     0,
-    nullptr,
+    &g_DgxLevelsAutomation,
     sizeof(PCPIN_DESCRIPTOR),
     RTL_NUMBER_OF(g_DgxTopologyPins),
     g_DgxTopologyPins,
@@ -251,9 +309,10 @@ static PCFILTER_DESCRIPTOR g_DgxTopologyFilterDescriptor = {
 };
 }
 
-class DgxAdapterUnknown final : public IUnknown {
+class DgxAdapterUnknown final : public IAdapterPowerManagement {
 public:
-    DgxAdapterUnknown() noexcept : m_References(1) {}
+    explicit DgxAdapterUnknown(PDGX_ADAPTER_CONTEXT Context) noexcept
+        : m_References(1), m_Context(Context) {}
 
     static void* operator new(size_t Size, POOL_FLAGS PoolFlags, ULONG Tag) noexcept
     {
@@ -279,10 +338,12 @@ public:
             return STATUS_INVALID_PARAMETER;
         }
         *Object = nullptr;
-        if (!IsEqualGUIDAligned(InterfaceId, IID_IUnknown)) {
+        if (IsEqualGUIDAligned(InterfaceId, IID_IUnknown) ||
+            IsEqualGUIDAligned(InterfaceId, IID_IAdapterPowerManagement)) {
+            *Object = static_cast<IAdapterPowerManagement*>(this);
+        } else {
             return STATUS_NOINTERFACE;
         }
-        *Object = static_cast<IUnknown*>(this);
         AddRef();
         return STATUS_SUCCESS;
     }
@@ -300,13 +361,102 @@ public:
         return static_cast<ULONG>(references);
     }
 
+    STDMETHODIMP_(NTSTATUS) QueryPowerChangeState(POWER_STATE NewStateQuery) override;
+    STDMETHODIMP_(VOID) PowerChangeState(POWER_STATE NewState) override;
+    STDMETHODIMP_(NTSTATUS) QueryDeviceCapabilities(
+        PDEVICE_CAPABILITIES PowerDeviceCaps) override;
+
 private:
     volatile LONG m_References;
+    PDGX_ADAPTER_CONTEXT m_Context;
 };
+
+#pragma code_seg("PAGE")
+STDMETHODIMP_(NTSTATUS) DgxAdapterUnknown::QueryPowerChangeState(POWER_STATE NewStateQuery)
+{
+    PAGED_CODE();
+    if (NewStateQuery.DeviceState < PowerDeviceD0 ||
+        NewStateQuery.DeviceState > PowerDeviceD3) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    return STATUS_SUCCESS;
+}
+
+STDMETHODIMP_(VOID) DgxAdapterUnknown::PowerChangeState(POWER_STATE NewState)
+{
+    PAGED_CODE();
+    if (m_Context != nullptr) {
+        (void)DgxAdapterPowerChangeState(m_Context, NewState.DeviceState);
+    }
+}
+
+STDMETHODIMP_(NTSTATUS) DgxAdapterUnknown::QueryDeviceCapabilities(
+    PDEVICE_CAPABILITIES PowerDeviceCaps)
+{
+    PAGED_CODE();
+    return PowerDeviceCaps != nullptr
+        ? STATUS_SUCCESS
+        : STATUS_INVALID_PARAMETER;
+}
+#pragma code_seg()
 
 class DgxTopologyMiniport final : public IMiniportTopology {
 public:
-    DgxTopologyMiniport() noexcept : m_References(1), m_UnknownAdapter(nullptr) {}
+    explicit DgxTopologyMiniport(PDGX_ADAPTER_CONTEXT Context) noexcept
+        : m_References(1), m_UnknownAdapter(nullptr), m_Context(Context) {}
+
+    NTSTATUS Levels(PPCPROPERTY_REQUEST request)
+    {
+        if (KeGetCurrentIrql() != PASSIVE_LEVEL || !m_Context)
+            return STATUS_INVALID_DEVICE_STATE;
+        if (request->Verb & KSPROPERTY_TYPE_BASICSUPPORT) {
+            if (request->ValueSize == 0) {
+                request->ValueSize = sizeof(ULONG);
+                return STATUS_BUFFER_OVERFLOW;
+            }
+            if (!request->Value || request->ValueSize < sizeof(ULONG))
+                return STATUS_BUFFER_TOO_SMALL;
+            const ULONG flags = KSPROPERTY_TYPE_GET | KSPROPERTY_TYPE_SET | KSPROPERTY_TYPE_BASICSUPPORT;
+            RtlCopyMemory(request->Value, &flags, sizeof(flags));
+            request->ValueSize = sizeof(flags);
+            return STATUS_SUCCESS;
+        }
+        const bool set = (request->Verb & KSPROPERTY_TYPE_SET) != 0;
+        const bool get = (request->Verb & KSPROPERTY_TYPE_GET) != 0;
+        if (set == get) return STATUS_INVALID_DEVICE_REQUEST;
+        const ULONG needed = set ? 3 * sizeof(ULONG) : sizeof(ULONG);
+        if (!request->ValueSize) { request->ValueSize = needed; return STATUS_BUFFER_OVERFLOW; }
+        if (!request->Value || request->ValueSize < needed) return STATUS_BUFFER_TOO_SMALL;
+        ULONG values[3] = {};
+        if (set) {
+            RtlCopyMemory(values, request->Value, needed);
+            if (values[0] > 3 || values[1] > 48 || values[2] > 48)
+                return STATUS_INVALID_PARAMETER;
+        }
+        auto* context = m_Context;
+        KeWaitForSingleObject(&context->StreamStateMutex, Executive, KernelMode, FALSE, nullptr);
+        NTSTATUS status = STATUS_DEVICE_NOT_READY;
+        if (context->ResourcesValidated && context->HardwareReady &&
+            context->PowerState == PowerDeviceD0 && context->InterruptState.HardwareAccessible) {
+            if (set) {
+                if (dgx_oxygen_set_levels(DgxBuildRegisterIo(context), values[0], values[1], values[2]) == 1) {
+                    context->HeadphoneMode = values[0];
+                    context->DacBalance = values[1];
+                    context->MicGain = values[2];
+                    status = STATUS_SUCCESS;
+                } else status = STATUS_IO_DEVICE_ERROR;
+            } else {
+                const ULONG levels = dgx_oxygen_read_levels(DgxBuildRegisterIo(context));
+                if (levels != MAXULONG) {
+                    RtlCopyMemory(request->Value, &levels, sizeof(levels));
+                    request->ValueSize = sizeof(levels);
+                    status = STATUS_SUCCESS;
+                } else status = STATUS_IO_DEVICE_ERROR;
+            }
+        }
+        KeReleaseMutex(&context->StreamStateMutex, FALSE);
+        return status;
+    }
 
     virtual ~DgxTopologyMiniport()
     {
@@ -411,14 +561,25 @@ public:
 private:
     volatile LONG m_References;
     PUNKNOWN m_UnknownAdapter;
+    PDGX_ADAPTER_CONTEXT m_Context;
 };
+
+namespace {
+static NTSTATUS DgxLevelsProperty(PPCPROPERTY_REQUEST Request)
+{
+    if (!Request || !Request->MajorTarget) return STATUS_INVALID_PARAMETER;
+    return static_cast<DgxTopologyMiniport*>(
+        static_cast<IMiniportTopology*>(Request->MajorTarget))->Levels(Request);
+}
+}
 
 static NTSTATUS DgxInstallTopologyFilter(
     PDEVICE_OBJECT DeviceObject,
     PIRP Irp,
     PRESOURCELIST ResourceList,
     PPORT WavePort,
-    PUNKNOWN AdapterUnknown)
+    PUNKNOWN AdapterUnknown,
+    PDGX_ADAPTER_CONTEXT Context)
 {
     PAGED_CODE();
     if (DeviceObject == nullptr || Irp == nullptr ||
@@ -432,7 +593,7 @@ static NTSTATUS DgxInstallTopologyFilter(
         return status;
     }
 
-    auto* miniport = new (POOL_FLAG_NON_PAGED, kPoolTag) DgxTopologyMiniport();
+    auto* miniport = new (POOL_FLAG_NON_PAGED, kPoolTag) DgxTopologyMiniport(Context);
     if (miniport == nullptr) {
         topologyPort->Release();
         return STATUS_INSUFFICIENT_RESOURCES;
@@ -441,7 +602,7 @@ static NTSTATUS DgxInstallTopologyFilter(
     status = topologyPort->Init(DeviceObject, Irp, miniport, AdapterUnknown, ResourceList);
     if (NT_SUCCESS(status)) {
         status = PcRegisterSubdevice(
-            DeviceObject, const_cast<PWSTR>(L"Topology"), topologyPort);
+            DeviceObject, const_cast<PWSTR>(kTopologyReference), topologyPort);
     }
     if (NT_SUCCESS(status)) {
         status = PcRegisterPhysicalConnection(
@@ -507,9 +668,20 @@ DgxWaveMiniport::DgxWaveMiniport(PDGX_ADAPTER_CONTEXT Context) noexcept
 DgxWaveMiniport::~DgxWaveMiniport()
 {
     if (m_Context != nullptr) {
-        (void)DgxPortWrite8(m_Context->PortBase, m_Context->PortLength, 0x40, 0);
-        (void)DgxPortWrite8(m_Context->PortBase, m_Context->PortLength, 0x41, 0);
+        if (m_Context->PowerManagementRegistered && m_Context->DeviceObject != nullptr) {
+            (void)PcUnregisterAdapterPowerManagement(m_Context->DeviceObject);
+            m_Context->PowerManagementRegistered = FALSE;
+        }
+        if (m_Context->PowerState == PowerDeviceD0 && m_Context->HardwareReady &&
+            m_Context->InterruptState.HardwareAccessible) {
+            (void)DgxPortWrite8(
+                m_Context->PortBase, m_Context->PortLength, 0x40, 0);
+            (void)DgxPortWrite8(
+                m_Context->PortBase, m_Context->PortLength, 0x41, 0x11);
+        }
         DgxDisconnectInterruptSync(&m_Context->InterruptSync, &m_Context->InterruptState);
+        m_Context->HardwareReady = FALSE;
+        m_Context->InterruptState.HardwareAccessible = FALSE;
         m_Context->ResourcesValidated = FALSE;
     }
     if (m_UnknownAdapter != nullptr) {
@@ -533,8 +705,49 @@ STDMETHODIMP DgxWaveMiniport::QueryInterface(REFIID InterfaceId, PVOID* Object)
         return STATUS_SUCCESS;
     }
 
+#ifdef DGX_VIRTUAL_HEADPHONE
+    if (IsEqualGUIDAligned(InterfaceId, IID_IMiniportAudioSignalProcessing)) {
+        *Object = static_cast<IMiniportAudioSignalProcessing*>(this);
+        AddRef();
+        return STATUS_SUCCESS;
+    }
+#endif
+
     return STATUS_NOINTERFACE;
 }
+
+#ifdef DGX_VIRTUAL_HEADPHONE
+// PortCls calls this interface for KSPROPERTY_AUDIOSIGNALPROCESSING_MODES.
+// These software processing categories share the same PCM hardware path.
+// Capture and bridge pins remain non-mode-aware; no hardware effects claimed.
+STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::GetModes(
+    ULONG Pin, GUID* SignalProcessingModes, ULONG* NumSignalProcessingModes)
+{
+    PAGED_CODE();
+    if (NumSignalProcessingModes == nullptr || Pin >= RTL_NUMBER_OF(g_DgxWavePins)) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    if (Pin != 0) {
+        *NumSignalProcessingModes = 0;
+        return STATUS_NOT_SUPPORTED;
+    }
+    const GUID modes[] = {
+        AUDIO_SIGNALPROCESSINGMODE_DEFAULT,
+        AUDIO_SIGNALPROCESSINGMODE_MEDIA,
+        AUDIO_SIGNALPROCESSINGMODE_MOVIE
+    };
+    constexpr ULONG count = RTL_NUMBER_OF(modes);
+    if (SignalProcessingModes != nullptr && *NumSignalProcessingModes < count) {
+        *NumSignalProcessingModes = count;
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+    if (SignalProcessingModes != nullptr) {
+        RtlCopyMemory(SignalProcessingModes, modes, sizeof(modes));
+    }
+    *NumSignalProcessingModes = count;
+    return STATUS_SUCCESS;
+}
+#endif
 
 STDMETHODIMP_(ULONG) DgxWaveMiniport::AddRef()
 {
@@ -571,18 +784,81 @@ STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::DataRangeIntersection(
     PULONG ResultantFormatLength)
 {
     PAGED_CODE();
-    UNREFERENCED_PARAMETER(PinId);
-    UNREFERENCED_PARAMETER(ResultantFormat);
 
     if (DataRange == nullptr || MatchingDataRange == nullptr ||
         ResultantFormatLength == nullptr ||
         DataRange->FormatSize < sizeof(KSDATARANGE_AUDIO) ||
-        MatchingDataRange->FormatSize < sizeof(KSDATARANGE_AUDIO) ||
-        !IsEqualGUIDAligned(DataRange->Specifier, KSDATAFORMAT_SPECIFIER_WAVEFORMATEX)) {
+        MatchingDataRange->FormatSize < sizeof(KSDATARANGE_AUDIO)) {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    // Capture remains stereo and is handled by PortCls' default PCM handler.
+    if (PinId == 2) {
+        return STATUS_NOT_IMPLEMENTED;
+    }
+    if (PinId != 0) {
         return STATUS_NOT_IMPLEMENTED;
     }
 
-    const ULONG requiredSize = sizeof(KSDATAFORMAT_WAVEFORMATEX);
+    if (!IsEqualGUIDAligned(DataRange->MajorFormat, KSDATAFORMAT_TYPE_AUDIO) ||
+        !IsEqualGUIDAligned(DataRange->SubFormat, KSDATAFORMAT_SUBTYPE_PCM) ||
+        !IsEqualGUIDAligned(DataRange->Specifier, KSDATAFORMAT_SPECIFIER_WAVEFORMATEX) ||
+        !IsEqualGUIDAligned(MatchingDataRange->MajorFormat, KSDATAFORMAT_TYPE_AUDIO) ||
+        !IsEqualGUIDAligned(MatchingDataRange->SubFormat, KSDATAFORMAT_SUBTYPE_PCM) ||
+        !IsEqualGUIDAligned(MatchingDataRange->Specifier, KSDATAFORMAT_SPECIFIER_WAVEFORMATEX)) {
+        return STATUS_NO_MATCH;
+    }
+
+    const auto* client = reinterpret_cast<const KSDATARANGE_AUDIO*>(DataRange);
+    const auto* supported = reinterpret_cast<const KSDATARANGE_AUDIO*>(MatchingDataRange);
+
+    // KSDATARANGE_AUDIO exposes MaximumChannels only. For multichannel
+    // ranges negotiate the actual discrete channel count; no eight-channel
+    // hardware speaker mode is advertised in the baseline build.
+    const ULONG channels = supported->MaximumChannels;
+    if (channels == 2) {
+        return STATUS_NOT_IMPLEMENTED;
+    }
+    if (channels != 6
+#ifdef DGX_VIRTUAL_HEADPHONE
+        && channels != 8
+#endif
+    ) {
+        return STATUS_NO_MATCH;
+    }
+    if (client->MaximumChannels < channels) {
+        return STATUS_NO_MATCH;
+    }
+
+    const ULONG minimumRate = max(
+        client->MinimumSampleFrequency, supported->MinimumSampleFrequency);
+    const ULONG maximumRate = min(
+        client->MaximumSampleFrequency, supported->MaximumSampleFrequency);
+    if (minimumRate > maximumRate) {
+        return STATUS_NO_MATCH;
+    }
+
+    const ULONG minimumBits = max(
+        client->MinimumBitsPerSample, supported->MinimumBitsPerSample);
+    const ULONG maximumBits = min(
+        client->MaximumBitsPerSample, supported->MaximumBitsPerSample);
+
+    // Prefer 16-bit PCM when both formats intersect; otherwise use the
+    // hardware's 24-valid-bit samples in a 32-bit transport container.
+    const ULONG bits = (minimumBits <= 16 && maximumBits >= 16) ? 16 :
+        ((minimumBits <= 32 && maximumBits >= 32) ? 32 : 0);
+    if (bits == 0) {
+        return STATUS_NO_MATCH;
+    }
+
+    // Each advertised DGX range is discrete (minimum == maximum). Keep that
+    // exact hardware rate rather than inventing a rate inside a broad range.
+    const ULONG rate = supported->MinimumSampleFrequency;
+    if (rate < minimumRate || rate > maximumRate) {
+        return STATUS_NO_MATCH;
+    }
+
+    const ULONG requiredSize = sizeof(KSDATAFORMAT_WAVEFORMATEXTENSIBLE);
     if (OutputBufferLength == 0) {
         *ResultantFormatLength = requiredSize;
         return STATUS_BUFFER_OVERFLOW;
@@ -590,14 +866,38 @@ STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::DataRangeIntersection(
     if (OutputBufferLength < requiredSize) {
         return STATUS_BUFFER_TOO_SMALL;
     }
-
-    if (((PKSDATARANGE_AUDIO)DataRange)->MaximumChannels !=
-        ((PKSDATARANGE_AUDIO)MatchingDataRange)->MaximumChannels) {
-        return STATUS_NO_MATCH;
+    if (ResultantFormat == nullptr) {
+        return STATUS_INVALID_PARAMETER;
     }
 
-    // PortCls performs the final PCM intersection after channel validation.
-    return STATUS_NOT_IMPLEMENTED;
+    auto* result = static_cast<PKSDATAFORMAT_WAVEFORMATEXTENSIBLE>(ResultantFormat);
+    RtlZeroMemory(result, requiredSize);
+
+    result->DataFormat.FormatSize = requiredSize;
+    result->DataFormat.Flags = 0;
+    result->DataFormat.SampleSize = 0;
+    result->DataFormat.Reserved = 0;
+    result->DataFormat.MajorFormat = KSDATAFORMAT_TYPE_AUDIO;
+    result->DataFormat.SubFormat = KSDATAFORMAT_SUBTYPE_PCM;
+    result->DataFormat.Specifier = KSDATAFORMAT_SPECIFIER_WAVEFORMATEX;
+
+    result->WaveFormatExt.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+    result->WaveFormatExt.Format.nChannels = static_cast<WORD>(channels);
+    result->WaveFormatExt.Format.nSamplesPerSec = rate;
+    result->WaveFormatExt.Format.wBitsPerSample = static_cast<WORD>(bits);
+    result->WaveFormatExt.Format.nBlockAlign =
+        static_cast<WORD>(channels * (bits / 8));
+    result->WaveFormatExt.Format.nAvgBytesPerSec =
+        rate * result->WaveFormatExt.Format.nBlockAlign;
+    result->WaveFormatExt.Format.cbSize =
+        sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
+    result->WaveFormatExt.Samples.wValidBitsPerSample =
+        static_cast<WORD>(bits == 32 ? 24 : 16);
+    result->WaveFormatExt.dwChannelMask = channels == 8 ? KSAUDIO_SPEAKER_7POINT1_SURROUND : KSAUDIO_SPEAKER_5POINT1;
+    result->WaveFormatExt.SubFormat = KSDATAFORMAT_SUBTYPE_PCM;
+
+    *ResultantFormatLength = requiredSize;
+    return STATUS_SUCCESS;
 }
 
 STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::Init(
@@ -628,13 +928,20 @@ STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::Init(
         return status;
     }
 
-    if (dgx_oxygen_initialize(DgxBuildRegisterIo(m_Context)) == 0) {
+    const ULONG initializeResult =
+        dgx_oxygen_initialize(DgxBuildRegisterIo(m_Context), m_Context->HeadphoneMode,
+                              m_Context->DacBalance, m_Context->MicGain);
+    if (initializeResult != 1) {
         DgxDisconnectInterruptSync(&m_Context->InterruptSync, &m_Context->InterruptState);
         m_UnknownAdapter->Release();
         m_UnknownAdapter = nullptr;
-        return STATUS_IO_TIMEOUT;
+        return initializeResult == 2
+            ? STATUS_DEVICE_NOT_CONNECTED
+            : STATUS_IO_TIMEOUT;
     }
 
+    m_Context->PowerState = PowerDeviceD0;
+    m_Context->HardwareReady = TRUE;
     return STATUS_SUCCESS;
 }
 
@@ -724,7 +1031,7 @@ NTSTATUS DgxInstallWaveFilter(
         return status;
     }
 
-    auto* adapterUnknown = new (POOL_FLAG_NON_PAGED, kPoolTag) DgxAdapterUnknown();
+    auto* adapterUnknown = new (POOL_FLAG_NON_PAGED, kPoolTag) DgxAdapterUnknown(Context);
     if (adapterUnknown == nullptr) {
         port->Release();
         return STATUS_INSUFFICIENT_RESOURCES;
@@ -736,13 +1043,20 @@ NTSTATUS DgxInstallWaveFilter(
         port->Release();
         return STATUS_INSUFFICIENT_RESOURCES;
     }
-    status = port->Init(DeviceObject, Irp, miniport, adapterUnknown, ResourceList);
+
+    status = port->Init(DeviceObject, Irp, static_cast<IMiniportWaveRT*>(miniport), adapterUnknown, ResourceList);
     if (NT_SUCCESS(status)) {
-        status = PcRegisterSubdevice(DeviceObject, const_cast<PWSTR>(L"Wave"), port);
+        status = PcRegisterAdapterPowerManagement(adapterUnknown, DeviceObject);
+        if (NT_SUCCESS(status)) {
+            Context->PowerManagementRegistered = TRUE;
+        }
+    }
+    if (NT_SUCCESS(status)) {
+        status = PcRegisterSubdevice(DeviceObject, const_cast<PWSTR>(kWaveReference), port);
     }
     if (NT_SUCCESS(status)) {
         status = DgxInstallTopologyFilter(
-            DeviceObject, Irp, ResourceList, port, adapterUnknown);
+            DeviceObject, Irp, ResourceList, port, adapterUnknown, Context);
     }
 
     miniport->Release();

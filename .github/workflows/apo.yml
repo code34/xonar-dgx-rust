@@ -1,0 +1,236 @@
+name: Windows native APO
+on:
+  pull_request:
+    paths:
+      - 'windows/apo/**'
+      - 'crates/dgx-apo-ffi/**'
+      - 'crates/dgx-dsp/**'
+      - 'tools/import_hrtf.py'
+      - 'tools/audio_measure.py'
+      - 'tools/sign_lab.ps1'
+      - 'tools/install_lab_cert.ps1'
+      - 'tools/uninstall_lab.ps1'
+      - 'tools/trace_apo.ps1'
+      - 'tools/test_eq_presets.ps1'
+      - 'tools/test_cleanup_residues.ps1'
+      - 'tools/test_meter_ui.ps1'
+      - 'tools/prepare_attestation.ps1'
+      - 'crates/dgx-installer/**'
+      - 'docs/LAB-TEST.md'
+      - 'windows/adapter/**'
+      - 'crates/dgx-kernel-ffi/**'
+      - 'crates/dgx-hw/**'
+      - '.github/workflows/apo.yml'
+      - 'Cargo.toml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  apo:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install numpy h5py
+      - run: python tools/audio_measure.py self-test
+      - name: Prepare embedded measured HRTFs
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force artifacts/apo/generated | Out-Null
+          curl.exe --fail --location --retry 3 https://sofacoustics.org/data/database/sadie/D1_48K_24bit_256tap_FIR_SOFA.sofa -o D1.sofa
+          if ($LASTEXITCODE -ne 0) { throw "Download failed" }
+          if ((Get-FileHash D1.sofa -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'e6c72a84dd947b5ef75438ab96a9c2a32ed10f033472b9c4c11a49aff00a8a31') { throw "Unexpected source checksum" }
+          python tools/import_hrtf.py D1.sofa artifacts/apo/generated/51.raw --layout 5.1 --raw
+          if ($LASTEXITCODE -ne 0) { throw "Import 5.1 failed" }
+          python tools/import_hrtf.py D1.sofa artifacts/apo/generated/71.raw --layout 7.1 --raw
+          if ($LASTEXITCODE -ne 0) { throw "Import 7.1 failed" }
+          $lines = @('#pragma once','#include <stdint.h>')
+          foreach ($n in '51','71') {
+            $bytes = [IO.File]::ReadAllBytes("$PWD/artifacts/apo/generated/$n.raw")
+            if ($bytes.Length -ne 65536) { throw "Bad profile size" }
+            $lines += "static const uint8_t kProfile$n[] = {"
+            for ($i=0; $i -lt $bytes.Length; $i+=32) {
+              $lines += (($bytes[$i..($i+31)] | ForEach-Object { $_.ToString() }) -join ',') + ','
+            }
+            $lines += '};'
+          }
+          $lines | Set-Content -Encoding ascii artifacts/apo/generated/dgx_profiles.h
+      - name: Validate embedded control panel and package version
+        shell: powershell
+        run: |
+          $tokens = $null
+          $errors = $null
+          $source = Get-Content -Raw -Encoding UTF8 crates/dgx-installer/src/control.ps1
+          [void][System.Management.Automation.Language.Parser]::ParseInput($source, [ref]$tokens, [ref]$errors)
+          if ($errors.Count -ne 0) {
+            $errors | ForEach-Object { Write-Host ("Line {0}: {1}" -f $_.Extent.StartLineNumber,$_.Message) }
+            throw 'Audio control script parsing failed'
+          }
+          $manifest = Get-Content -Raw crates/dgx-installer/Cargo.toml
+          $version = [regex]::Match($manifest, '(?m)^version = "(\d+\.\d+\.\d+)"').Groups[1].Value
+          if (-not $version) { throw 'Missing installer package version' }
+          foreach ($inf in @('windows/apo/package/xonar_dgx.inf','windows/apo/package/dgx_apo.inf')) {
+            if ((Get-Content -Raw $inf) -notmatch ('(?m)^DriverVer=.*,' + [regex]::Escape($version) + '\.0\s*$')) { throw "Version mismatch: $inf" }
+          }
+      - name: Exercise actual EQ preset controls without a DGX
+        shell: powershell
+        run: powershell.exe -NoProfile -STA -File tools/test_eq_presets.ps1
+      - name: Validate residue cleanup selection
+        shell: powershell
+        run: powershell.exe -NoProfile -File tools/test_cleanup_residues.ps1
+      - name: Compile and exercise meter controls without audio hardware
+        shell: powershell
+        run: powershell.exe -NoProfile -STA -File tools/test_meter_ui.ps1
+      - name: Test live DSP with checksum-verified measured HRTF
+        shell: pwsh
+        run: |
+          $env:DGX_MEASURED_PROFILE = "$PWD/artifacts/apo/generated/71.raw"
+          cargo test --release -p dgx-apo-ffi -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - run: cargo build --release -p dgx-apo-ffi
+      - name: Build native DLL and COM test
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
+          if errorlevel 1 exit /b 1
+          cl /nologo /std:c++17 /EHsc /O2 /MD /Zi /Fd:artifacts\apo\DgxApo-compile.pdb /LD /Iartifacts\apo\generated windows\apo\dgx_apo.cpp /link /DEBUG:FULL /OPT:REF /OPT:ICF /PDB:artifacts\apo\DgxApo.pdb /MANIFEST:NO /OUT:artifacts\apo\DgxApo.dll target\release\dgx_apo_ffi.lib ole32.lib advapi32.lib userenv.lib ws2_32.lib bcrypt.lib ntdll.lib kernel32.lib synchronization.lib
+          if errorlevel 1 exit /b 1
+          cl /nologo /std:c++17 /EHsc /O2 /MD windows\apo\smoke.cpp /link /OUT:artifacts\apo\DgxApoSmoke.exe ole32.lib
+          if errorlevel 1 exit /b 1
+          cl /nologo /std:c++17 /EHsc /O2 /MD windows\apo\live.cpp /link /OUT:artifacts\apo\DgxLive.exe ole32.lib avrt.lib propsys.lib uuid.lib
+          if errorlevel 1 exit /b 1
+          dumpbin /dependents /imports artifacts\apo\DgxApo.dll > artifacts\apo\DgxApo-imports.txt
+          if errorlevel 1 exit /b 1
+          type artifacts\apo\DgxApo-imports.txt
+          cd artifacts\apo
+          DgxApoSmoke.exe
+          if errorlevel 1 exit /b 1
+          DgxLive.exe --self-test
+          if errorlevel 1 exit /b 1
+      - name: Prepare test package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force apo-package | Out-Null
+          Copy-Item artifacts/apo/DgxApo.dll,artifacts/apo/DgxApoSmoke.exe,artifacts/apo/DgxLive.exe,artifacts/apo/DgxApo-imports.txt,artifacts/apo/DgxApo.pdb apo-package/
+          curl.exe --fail --location https://www.apache.org/licenses/LICENSE-2.0.txt -o apo-package/LICENSE-SADIE.txt
+          if ($LASTEXITCODE -ne 0) { throw "License download failed" }
+          'SADIE II D1, University of York Audio Lab. Apache 2.0. Derived by selecting directions, adding LFE routing and padding. https://doi.org/10.5281/zenodo.10886409' | Set-Content apo-package/NOTICE.txt
+          @'
+          No driver installation or registration. DgxLive.exe --list enumerates existing outputs.
+          DgxLive.exe --test-71 INDEX plays quiet non-RAW identification tones on a single configured DGX endpoint.
+          DgxApoSmoke.exe accepts the exact installed DLL path and tests each input channel outside the audio engine.
+          DgxApo-imports.txt lists the native binary imports; standalone success does not prove audiodg activation.
+          Select a distinct 5.1/7.1 float 48 kHz source and stereo float 48 kHz DGX output.
+          Set the game's output to the source before starting; do not use DGX as both endpoints.
+          Source can also play audibly; start at low volume and disable source/output enhancements manually.
+          Run DgxLive.exe SOURCE_INDEX OUTPUT_INDEX 60 (Ctrl+C to stop).
+          Separate device clocks and buffering make this a functional test, not a driver latency benchmark.
+          No usable multichannel source means this test cannot be performed without a suitable second endpoint.
+          '@ | Set-Content apo-package/README.txt
+          Get-ChildItem apo-package -File | Get-FileHash -Algorithm SHA256 | ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } | Set-Content apo-package/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dgx-apo-com-smoke-windows-x64
+          path: apo-package/
+          if-no-files-found: error
+
+  historical-inf:
+    uses: ./.github/workflows/win10-inf.yml
+
+  integrated-package:
+    needs: [apo, historical-inf]
+    runs-on: windows-2025-vs2026
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: microsoft/setup-msbuild@v2
+      - uses: actions/download-artifact@v4
+        with:
+          name: dgx-apo-com-smoke-windows-x64
+          path: artifacts/apo-validated
+      - run: cargo build -p dgx-kernel-ffi --target x86_64-pc-windows-msvc --release
+      - run: msbuild windows/adapter/adapter.vcxproj -restore -p:Configuration=Release -p:Platform=x64 -p:SignMode=Off -p:ApiValidator_Enable=false -p:DgxVirtualHeadphone=true -verbosity:minimal
+      - name: Validate virtual-headphone kernel API surface
+        shell: pwsh
+        run: |
+          $wdk = Join-Path $env:USERPROFILE '.nuget\packages\microsoft.windows.wdk.x64\10.0.28000.2526\c'
+          $toolDir = Join-Path $wdk 'bin\10.0.28000.0\x64'
+          $ddis = Join-Path $wdk 'build\10.0.28000.0\universalDDIs\x64'
+          $tool = Join-Path $toolDir 'ApiValidator.exe'
+          if (-not (Test-Path $tool)) { throw 'ApiValidator missing' }
+          & $tool '-DriverPackagePath:artifacts/wdk/Release/xonar_dgx_probe.sys' "-SupportedApiXmlFiles:$(Join-Path $ddis 'UniversalDDIs.xml')" "-ModuleWhiteListXmlFiles:$(Join-Path $ddis 'ModuleWhiteList.xml')" "-ApiExtractorExePath:$toolDir"
+          if ($LASTEXITCODE -ne 0) { throw 'Virtual headphone kernel API validation failed' }
+      - name: Validate component and parent driver INF and create unsigned catalogs
+        shell: pwsh
+        run: |
+          $base = "artifacts/integrated/driver"
+          $apo = "artifacts/integrated/component"
+          New-Item -ItemType Directory -Force $base,$apo | Out-Null
+          Copy-Item windows/apo/package/xonar_dgx.inf,artifacts/wdk/Release/xonar_dgx_probe.sys $base/
+          Copy-Item windows/apo/package/dgx_apo.inf,artifacts/apo-validated/DgxApo.dll $apo/
+          $wdk = Join-Path $env:USERPROFILE '.nuget\packages\microsoft.windows.wdk.x64'
+          $roots = @("${env:ProgramFiles(x86)}\Windows Kits\10", $wdk)
+          $verifier = Get-ChildItem -Path $roots -Filter InfVerif.exe -Recurse -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+          $cat = Get-ChildItem -Path $roots -Filter Inf2Cat.exe -Recurse -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $verifier -or -not $cat) { throw "WDK validation tools missing" }
+          foreach ($item in @(@{Folder=$base;Inf="xonar_dgx.inf";Cat="xonar_dgx_apo_probe.cat"},@{Folder=$apo;Inf="dgx_apo.inf";Cat="dgx_apo.cat"})) {
+            & $cat.FullName "/driver:$($item.Folder)" /os:10_X64 /verbose
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $item.Folder $item.Cat))) { throw "Catalog generation failed: $($item.Inf)" }
+          }
+          Copy-Item artifacts/apo-validated/LICENSE-SADIE.txt,artifacts/apo-validated/NOTICE.txt artifacts/integrated/
+          New-Item -ItemType Directory -Force artifacts/integrated/diagnostics | Out-Null
+          Copy-Item artifacts/apo-validated/DgxApoSmoke.exe,artifacts/apo-validated/DgxLive.exe,artifacts/apo-validated/DgxApo-imports.txt,tools/trace_apo.ps1,tools/audio_measure.py artifacts/integrated/diagnostics/
+          'UNSIGNED LAB BUILD - DO NOT INSTALL. Historical Windows 10 universal INF validation passed; modern WHQL gate runs separately below and may fail. Physical tests, test-signing in an isolated environment, and rollback validation are outstanding.' | Set-Content artifacts/integrated/README.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dgx-virtual-headphone-lab-unsigned-do-not-install
+          path: artifacts/integrated/
+          if-no-files-found: error
+      - name: Sign isolated laboratory package and verify all catalog members
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $roots = @("${env:ProgramFiles(x86)}\Windows Kits\10", (Join-Path $env:USERPROFILE '.nuget\packages\microsoft.windows.wdk.x64'))
+          $cat = Get-ChildItem -Path $roots -Filter Inf2Cat.exe -Recurse -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+          $sign = Get-ChildItem -Path $roots -Filter signtool.exe -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match '\\x64\\' } | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $cat -or -not $sign) { throw 'Signing tools missing' }
+          & tools/sign_lab.ps1 -Source artifacts/integrated -Destination artifacts/lab-signed -Inf2Cat $cat.FullName -SignTool $sign.FullName
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dgx-virtual-headphone-test-signed-isolated-lab-only
+          path: artifacts/lab-signed/
+          if-no-files-found: error
+      - name: Build unsigned Microsoft submission candidate (not a release)
+        shell: pwsh
+        run: |
+          & tools/prepare_attestation.ps1 -Package artifacts/integrated -KernelPdb artifacts/wdk/Release/xonar_dgx_probe.pdb -ApoPdb artifacts/apo-validated/DgxApo.pdb -Destination artifacts/attestation
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dgx-attestation-candidate-unsigned-do-not-install
+          path: artifacts/attestation/
+          if-no-files-found: error
+      - name: Modern WHQL release gate (must pass before release)
+        shell: pwsh
+        run: |
+          $base = "artifacts/integrated/driver"
+          $apo = "artifacts/integrated/component"
+          $wdk = Join-Path $env:USERPROFILE '.nuget\packages\microsoft.windows.wdk.x64'
+          $roots = @("${env:ProgramFiles(x86)}\Windows Kits\10", $wdk)
+          $verifier = Get-ChildItem -Path $roots -Filter InfVerif.exe -Recurse -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $verifier) { throw 'InfVerif missing' }
+          foreach ($item in @(@{Folder=$base;Inf="xonar_dgx.inf";Cat="xonar_dgx_apo_probe.cat"},@{Folder=$apo;Inf="dgx_apo.inf";Cat="dgx_apo.cat"})) {
+            # Windows 10 uses SoftwareComponent for APOs; validate against the
+            # targeted OS's WHQL requirements rather than current Win11 rules.
+            $result = & $verifier.FullName /h /rulever 10.0.19045 /osver NTAMD64.10.0...19045 /v (Join-Path $item.Folder $item.Inf) 2>&1
+            $exitCode = $LASTEXITCODE
+            $result | Write-Host
+            $report = $result -join "`n"
+            if ($exitCode -ne 0 -or $report -notmatch '(?im)^\s*INF is VALID\s*$' -or $report -notmatch 'Using rules from OS build:\s*10\.0\.19045\b' -or $report -match '(?im)^\s*(Invalid build string|ERROR\()') {
+              throw "Windows 10 INF validation did not explicitly pass: $($item.Inf)"
+            }
+          }

@@ -1,0 +1,1046 @@
+//! User-mode ABI for the Windows APO. No kernel dependencies.
+#![allow(unsafe_code)]
+
+use dgx_dsp::{
+    eq::{Band, EqPresetBank, SmoothEq, StereoEq},
+    pipeline::SurroundLayout,
+    prepared::{PreparedHeadphone, PROFILE_BYTES},
+    OutputStage,
+};
+use std::{mem, ptr, slice};
+
+pub struct DgxContext {
+    dsp: Option<PreparedHeadphone>,
+    channels: usize,
+    stereo_output: OutputStage,
+    eq: Option<Box<StereoEq>>,
+    max_frames: usize,
+    makeup: Option<StereoMakeup>,
+    live: Option<Box<LiveDsp>>,
+}
+
+// Linked sample-peak protection, no lookahead or processing allocations.
+struct StereoMakeup {
+    gain: f32,
+    envelope: f32,
+    hold: u32,
+    limited_frames: u32,
+}
+
+impl StereoMakeup {
+    const CEILING: f32 = 0.95;
+    const RELEASE: f32 = 0.00010416; // 200 ms at 48 kHz
+    const HOLD_FRAMES: u32 = 1440; // 30 ms; avoid tracking individual waveform peaks
+
+    fn new(db: f32) -> Option<Self> {
+        if !(0.0..=24.0).contains(&db) {
+            return None;
+        }
+        let gain = 10.0_f32.powf(db / 20.0);
+        Some(Self {
+            gain,
+            envelope: gain,
+            hold: 0,
+            limited_frames: 0,
+        })
+    }
+
+    fn reset(&mut self) {
+        self.envelope = self.gain;
+        self.hold = 0;
+        self.limited_frames = 0;
+    }
+
+    fn process(&mut self, frames: &mut [[f32; 2]]) {
+        for frame in frames {
+            if !frame[0].is_finite() || !frame[1].is_finite() {
+                *frame = [0.0; 2];
+                continue;
+            }
+            let peak = frame[0].abs().max(frame[1].abs());
+            let target = if peak * self.gain > Self::CEILING {
+                Self::CEILING / peak
+            } else {
+                self.gain
+            };
+            if target < self.gain && target <= self.envelope {
+                self.envelope = target;
+                self.hold = Self::HOLD_FRAMES;
+            } else if self.hold != 0 {
+                self.hold -= 1;
+            } else {
+                self.envelope += (target - self.envelope) * Self::RELEASE;
+            }
+            if self.envelope < self.gain {
+                self.limited_frames = self.limited_frames.saturating_add(1);
+            }
+            for sample in frame {
+                *sample = (*sample * self.envelope).clamp(-Self::CEILING, Self::CEILING);
+            }
+        }
+    }
+}
+
+const EQ_FREQUENCIES: [f32; 10] = [
+    31.5, 63.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0,
+];
+const TRANSITION_FRAMES: u32 = 480; // 10 ms at 48 kHz, no lookahead
+
+#[derive(Clone, Copy)]
+struct LiveSettings {
+    bands: [i8; 10],
+    db: usize,
+    strength: f32,
+}
+
+fn decode_live(packed: u64, _channels: usize) -> Option<LiveSettings> {
+    // 0 is the legacy full-HRTF setting; 1..101 encode 0..100%.
+    let spatial = packed >> 56;
+    if spatial > 101 {
+        return None;
+    }
+    let strength = if spatial == 0 {
+        1.0
+    } else {
+        (spatial - 1) as f32 * 0.01
+    };
+    let mut bands = [0; 10];
+    for (i, band) in bands.iter_mut().enumerate() {
+        let code = ((packed >> (5 * i)) & 31) as i8;
+        if code > 24 {
+            return None;
+        }
+        *band = code - 12;
+    }
+    let db = ((packed >> 50) & 31) as usize;
+    if db > 24 {
+        return None;
+    }
+    if packed & (1 << 55) != 0 {
+        return Some(LiveSettings {
+            bands: [0; 10],
+            db: 0,
+            strength: 0.0,
+        });
+    }
+    Some(LiveSettings {
+        bands,
+        db,
+        strength,
+    })
+}
+
+struct LiveDsp {
+    bank: EqPresetBank,
+    eq: SmoothEq,
+    packed: u64,
+    bands: [i8; 10],
+    gain_table: [f32; 145],
+    front_reference_gain: f32,
+    gain: f32,
+    target_gain: f32,
+    ceiling: f32,
+    target_ceiling: f32,
+    ramp: u32,
+    limiter: f32,
+    hold: u32,
+    direct_mix: f32,
+    target_direct_mix: f32,
+    active: bool,
+    limited_frames: u32,
+}
+
+impl LiveDsp {
+    fn new(channels: usize, packed: u64, front_reference_gain: f32) -> Option<Self> {
+        let config = decode_live(packed, channels)?;
+        let bank = EqPresetBank::new(48000.0, EQ_FREQUENCIES, 1.4)?;
+        let eq = SmoothEq::new(bank.select(config.bands)?);
+        let gain_table = core::array::from_fn(|i| 10.0_f32.powf((i as f32 - 120.0) / 20.0));
+        let active = config.db != 0
+            || config.bands != [0; 10]
+            || (channels > 2 && packed & (1 << 55) == 0 && front_reference_gain > 1.0);
+        let gain = gain_table[120 + config.db - bank.headroom_db(config.bands)?];
+        let ceiling = if active { StereoMakeup::CEILING } else { 1.0 };
+        Some(Self {
+            bank,
+            eq,
+            packed,
+            bands: config.bands,
+            gain_table,
+            front_reference_gain,
+            gain,
+            target_gain: gain,
+            ceiling,
+            target_ceiling: ceiling,
+            ramp: 0,
+            limiter: 1.0,
+            hold: 0,
+            direct_mix: 1.0 - config.strength,
+            target_direct_mix: 1.0 - config.strength,
+            active,
+            limited_frames: 0,
+        })
+    }
+
+    // Audio-thread only; an overlapping EQ transition is retried next buffer.
+    // All coefficient and gain calculations were completed at preparation.
+    fn update(&mut self, channels: usize, packed: u64) -> bool {
+        if self.packed == packed {
+            return true;
+        }
+        let Some(config) = decode_live(packed, channels) else {
+            return false;
+        };
+        if self.eq.is_transitioning() {
+            return true;
+        }
+        if config.bands != self.bands {
+            let Some(target) = self.bank.select(config.bands) else {
+                return false;
+            };
+            if !self.eq.transition(target, TRANSITION_FRAMES) {
+                return true;
+            }
+            self.bands = config.bands;
+        }
+        self.active = config.db != 0
+            || config.bands != [0; 10]
+            || (channels > 2 && packed & (1 << 55) == 0 && self.front_reference_gain > 1.0);
+        let Some(headroom) = self.bank.headroom_db(config.bands) else {
+            return false;
+        };
+        self.target_gain = self.gain_table[120 + config.db - headroom];
+        self.target_ceiling = if self.active {
+            StereoMakeup::CEILING
+        } else {
+            1.0
+        };
+        self.target_direct_mix = 1.0 - config.strength;
+        self.ramp = TRANSITION_FRAMES;
+        self.packed = packed;
+        true
+    }
+
+    fn bypass(&self) -> bool {
+        !self.active && !self.eq.is_transitioning() && self.ramp == 0 && self.limiter >= 0.99999
+    }
+
+    fn reset(&mut self) {
+        self.eq.reset();
+        self.gain = self.target_gain;
+        self.ceiling = self.target_ceiling;
+        self.ramp = 0;
+        self.limiter = 1.0;
+        self.hold = 0;
+        self.direct_mix = self.target_direct_mix;
+        self.limited_frames = 0;
+    }
+
+    // Mix in a conventional non-spatial downmix, keeping the binaural history
+    // running. The same 10 ms control ramp is used in both paths.
+    fn mix_direct(&mut self, input: &[f32], output: &mut [[f32; 2]], channels: usize) {
+        // Restore measured frontal reference level with one fixed scalar.
+        // Direct remains independent; no per-ear or per-content normalization.
+        for frame in output.iter_mut() {
+            for sample in frame {
+                *sample *= self.front_reference_gain;
+            }
+        }
+        if self.direct_mix == 0.0 && self.target_direct_mix == 0.0 {
+            return;
+        }
+        let mut left = self.ramp;
+        for (frame, stereo) in input.chunks_exact(channels).zip(output.iter_mut()) {
+            if left != 0 {
+                self.direct_mix += (self.target_direct_mix - self.direct_mix) / left as f32;
+                left -= 1;
+            }
+            let direct = downmix(frame);
+            for (sample, dry) in stereo.iter_mut().zip(direct) {
+                *sample += (dry - *sample) * self.direct_mix;
+            }
+        }
+    }
+
+    fn process(&mut self, frames: &mut [[f32; 2]]) {
+        if self.bypass() {
+            return;
+        }
+        if self.bands != [0; 10] || self.eq.is_transitioning() {
+            self.eq.process(frames);
+        }
+        for frame in frames {
+            let transitioning = self.ramp != 0;
+            if transitioning {
+                let left = self.ramp as f32;
+                self.gain += (self.target_gain - self.gain) / left;
+                self.ceiling += (self.target_ceiling - self.ceiling) / left;
+                self.ramp -= 1;
+            }
+            if !frame[0].is_finite() || !frame[1].is_finite() {
+                *frame = [0.0; 2];
+                continue;
+            }
+            let protect = self.active || transitioning;
+            let peak = frame[0].abs().max(frame[1].abs()) * self.gain;
+            let target = if protect && peak > self.ceiling {
+                self.ceiling / peak
+            } else {
+                1.0
+            };
+            if target < 1.0 && target <= self.limiter {
+                self.limiter = target;
+                self.hold = StereoMakeup::HOLD_FRAMES;
+            } else if self.hold != 0 {
+                self.hold -= 1;
+            } else {
+                self.limiter += (target - self.limiter) * StereoMakeup::RELEASE;
+            }
+            if self.limiter < 0.99999 {
+                self.limited_frames = self.limited_frames.saturating_add(1);
+            } else if target == 1.0 {
+                self.limiter = 1.0;
+            }
+            for sample in frame {
+                let value = *sample * self.gain * self.limiter;
+                *sample = if protect {
+                    value.clamp(-self.ceiling, self.ceiling)
+                } else {
+                    value
+                };
+            }
+        }
+    }
+}
+
+// WAVEFORMATEXTENSIBLE canonical order: FL FR FC LFE BL BR [SL SR].
+// Normalize both channels by their common worst-case sum, retaining all
+// input channels without clipping or changing the stereo image.
+fn downmix(frame: &[f32]) -> [f32; 2] {
+    const SURROUND: f32 = core::f32::consts::FRAC_1_SQRT_2;
+    let clean = |i: usize| {
+        let v = frame[i];
+        if v.is_finite() {
+            v.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        }
+    };
+    let center = SURROUND * clean(2) + 0.5 * clean(3);
+    let mut left = clean(0) + center + SURROUND * clean(4);
+    let mut right = clean(1) + center + SURROUND * clean(5);
+    let mut bound = 1.5 + 2.0 * SURROUND;
+    if frame.len() == 8 {
+        left += SURROUND * clean(6);
+        right += SURROUND * clean(7);
+        bound += SURROUND;
+    }
+    [left / bound, right / bound]
+}
+
+fn aligned<T>(p: *const T) -> bool {
+    !p.is_null() && p.is_aligned()
+}
+
+/// Prepare outside the audio callback. Copies profile and EQ settings.
+/// # Safety
+/// Profile must be readable for profile_len bytes; gains for ten f32 values.
+/// All pointers must remain valid during this call.
+#[no_mangle]
+pub unsafe extern "C" fn dgx_apo_create(
+    rate: u32,
+    channels: u32,
+    mask: u32,
+    max_frames: u32,
+    profile: *const u8,
+    profile_len: usize,
+    gains: *const f32,
+    headroom_db: f32,
+) -> *mut DgxContext {
+    if rate != 48000 || !aligned(gains) || !(1..=16384).contains(&max_frames) {
+        return ptr::null_mut();
+    }
+    let gains = unsafe { slice::from_raw_parts(gains, 10) };
+    let frequencies = [
+        31.5, 63.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0,
+    ];
+    let bands = core::array::from_fn(|i| Band {
+        hz: frequencies[i],
+        q: 1.4,
+        db: gains[i],
+    });
+    let Some(stereo_output) = OutputStage::new(headroom_db) else {
+        return ptr::null_mut();
+    };
+    let Some(eq) = StereoEq::new(rate as f32, bands) else {
+        return ptr::null_mut();
+    };
+    let eq = gains.iter().any(|&db| db != 0.0).then(|| Box::new(eq));
+    let dsp = if channels == 2 && mask == 3 {
+        None
+    } else {
+        if profile_len != PROFILE_BYTES || profile.is_null() {
+            return ptr::null_mut();
+        }
+        let Some(layout) = SurroundLayout::from_windows_mask(channels as usize, mask) else {
+            return ptr::null_mut();
+        };
+        let profile = unsafe { slice::from_raw_parts(profile, profile_len) };
+        let flat = bands.map(|band| Band { db: 0.0, ..band });
+        let Some(dsp) = PreparedHeadphone::new(rate, layout, profile, flat, headroom_db) else {
+            return ptr::null_mut();
+        };
+        Some(dsp)
+    };
+    let makeup = eq.as_ref().and_then(|_| StereoMakeup::new(0.0));
+    Box::into_raw(Box::new(DgxContext {
+        dsp,
+        channels: channels as usize,
+        stereo_output,
+        eq,
+        max_frames: max_frames as usize,
+        makeup,
+        live: None,
+    }))
+}
+
+/// Enable a bounded gain stage after DSP, before streaming only.
+/// # Safety
+/// Context must be a live, exclusively owned handle. No concurrent processing.
+#[no_mangle]
+pub unsafe extern "C" fn dgx_apo_set_makeup_gain(context: *mut DgxContext, db: f32) -> i32 {
+    if !aligned(context) {
+        return -1;
+    }
+    let ctx = unsafe { &mut *context };
+    if db == 0.0 && ctx.eq.is_none() {
+        ctx.makeup = None;
+        return 0;
+    }
+    let Some(makeup) = StereoMakeup::new(db) else {
+        return -1;
+    };
+    ctx.makeup = Some(makeup);
+    0
+}
+
+/// Prepare live EQ/gain/bypass controls at graph lock, outside the audio thread.
+/// # Safety
+/// Exclusively owned valid context; no concurrent calls.
+#[no_mangle]
+pub unsafe extern "C" fn dgx_apo_enable_live(context: *mut DgxContext, packed: u64) -> i32 {
+    if !aligned(context) {
+        return -1;
+    }
+    let ctx = unsafe { &mut *context };
+    let reference = ctx
+        .dsp
+        .as_ref()
+        .map_or(1.0, PreparedHeadphone::front_reference_gain);
+    let Some(live) = LiveDsp::new(ctx.channels, packed, reference) else {
+        return -1;
+    };
+    ctx.live = Some(Box::new(live));
+    ctx.eq = None;
+    ctx.makeup = None;
+    0
+}
+
+/// Apply the atomic control snapshot at a block boundary; no I/O, allocation,
+/// locks, or coefficient calculation. Only the processing owner calls this.
+/// # Safety
+/// Exclusively owned valid context; no concurrent calls.
+#[no_mangle]
+pub unsafe extern "C" fn dgx_apo_update_live(context: *mut DgxContext, packed: u64) -> i32 {
+    if !aligned(context) {
+        return -1;
+    }
+    let ctx = unsafe { &mut *context };
+    let Some(live) = &mut ctx.live else {
+        return -1;
+    };
+    if live.update(ctx.channels, packed) {
+        0
+    } else {
+        -1
+    }
+}
+
+/// Return the actual settled snapshot, not merely the requested snapshot.
+/// Call after a successful non-empty audio block, on the processing owner.
+/// # Safety
+/// Exclusively owned valid context; no concurrent calls.
+#[no_mangle]
+pub unsafe extern "C" fn dgx_apo_live_settled(context: *const DgxContext) -> u64 {
+    if !aligned(context) {
+        return u64::MAX;
+    }
+    let ctx = unsafe { &*context };
+    ctx.live.as_ref().map_or(u64::MAX, |live| {
+        if live.ramp == 0 && !live.eq.is_transitioning() {
+            live.packed
+        } else {
+            u64::MAX
+        }
+    })
+}
+
+/// Read gain-reduction telemetry from the processing owner or after streaming has stopped.
+/// # Safety
+/// Context must be a live, exclusively owned handle. No concurrent processing.
+#[no_mangle]
+pub unsafe extern "C" fn dgx_apo_limited_frames(context: *const DgxContext) -> u32 {
+    if !aligned(context) {
+        return 0;
+    }
+    let ctx = unsafe { &*context };
+    if let Some(live) = &ctx.live {
+        live.limited_frames
+    } else {
+        ctx.makeup.as_ref().map_or(0, |stage| stage.limited_frames)
+    }
+}
+
+/// One call per buffer. Returns overload count, or -1 on invalid arguments.
+/// # Safety
+/// Context must be a live handle from create, exclusively owned by caller.
+/// Input must be initialized and readable; output may be uninitialized but
+/// must be writable. Both buffers must be disjoint from context and each
+/// other. No concurrent processing, destruction or mutation of the context.
+#[no_mangle]
+pub unsafe extern "C" fn dgx_apo_process(
+    context: *mut DgxContext,
+    input: *const f32,
+    output: *mut f32,
+    frames: u32,
+) -> i32 {
+    if !aligned(context) {
+        return -1;
+    }
+    if frames == 0 {
+        return 0;
+    }
+    if !aligned(input) || !aligned(output) {
+        return -1;
+    }
+    let ctx = unsafe { &mut *context };
+    let frames = frames as usize;
+    if frames > ctx.max_frames {
+        return -1;
+    }
+    let in_len = frames * ctx.channels;
+    let out_len = frames * 2;
+    let Some(in_end) = (input as usize).checked_add(in_len * mem::size_of::<f32>()) else {
+        return -1;
+    };
+    let Some(out_end) = (output as usize).checked_add(out_len * mem::size_of::<f32>()) else {
+        return -1;
+    };
+    if (input as usize) < out_end && (output as usize) < in_end {
+        return -1;
+    }
+    // The host may supply uninitialized output storage. Initialize it before
+    // forming a Rust reference to f32 values; no allocation or lock is used.
+    unsafe { ptr::write_bytes(output, 0, out_len) };
+    let input = unsafe { slice::from_raw_parts(input, in_len) };
+    let output = unsafe { slice::from_raw_parts_mut(output.cast::<[f32; 2]>(), frames) };
+    let overloads = if let Some(dsp) = &mut ctx.dsp {
+        let Some(overloads) = dsp.process(input, output) else {
+            return -1;
+        };
+        if let Some(live) = &mut ctx.live {
+            live.mix_direct(input, output, ctx.channels);
+        }
+        overloads
+    } else {
+        for (frame, stereo) in input.as_chunks::<2>().0.iter().zip(output.iter_mut()) {
+            *stereo = *frame;
+        }
+        if ctx.live.as_ref().is_some_and(|live| live.bypass()) {
+            0
+        } else {
+            ctx.stereo_output.process(output)
+        }
+    };
+    if let Some(live) = &mut ctx.live {
+        live.process(output);
+    } else {
+        if let Some(eq) = &mut ctx.eq {
+            eq.process(output);
+        }
+        if let Some(stage) = &mut ctx.makeup {
+            stage.process(output);
+        }
+    }
+    overloads as i32
+}
+
+/// Clear history without allocation. The processing thread must be stopped.
+/// # Safety
+/// Context must be a live, exclusively owned handle from create.
+#[no_mangle]
+pub unsafe extern "C" fn dgx_apo_reset(context: *mut DgxContext) -> i32 {
+    if !aligned(context) {
+        return -1;
+    }
+    let ctx = unsafe { &mut *context };
+    if let Some(dsp) = &mut ctx.dsp {
+        dsp.reset();
+    }
+    if let Some(eq) = &mut ctx.eq {
+        eq.reset();
+    }
+    if let Some(stage) = &mut ctx.makeup {
+        stage.reset();
+    }
+    if let Some(live) = &mut ctx.live {
+        live.reset();
+    }
+    0
+}
+
+/// Destroy only after the audio engine has stopped calling process.
+/// # Safety
+/// Non-null handle must come from create and must not have been destroyed.
+#[no_mangle]
+pub unsafe extern "C" fn dgx_apo_destroy(context: *mut DgxContext) {
+    if !context.is_null() {
+        drop(unsafe { Box::from_raw(context) });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn packed(bands: [i8; 10], db: u64, direct: bool) -> u64 {
+        let mut p = db << 50 | u64::from(direct) << 55;
+        for (i, b) in bands.iter().enumerate() {
+            p |= ((*b + 12) as u64) << (5 * i);
+        }
+        p
+    }
+
+    #[test]
+    fn live_controls_change_an_existing_context_and_return_to_bypass() {
+        let flat = packed([0; 10], 0, false);
+        let louder = packed([0; 10], 12, false);
+        let direct = packed([12; 10], 24, true);
+        let mut live = LiveDsp::new(2, flat, 1.0).unwrap();
+        let mut original = [[0.02, -0.01]; 480];
+        live.process(&mut original);
+        assert_eq!(original, [[0.02, -0.01]; 480]);
+        assert!(live.update(2, louder));
+        let mut frames = [[0.02, -0.01]; 480];
+        live.process(&mut frames);
+        assert!(frames[479][0] > 0.07 && frames[479][0] < 0.09);
+        assert!(frames[0][0] < 0.021);
+        assert!(live.update(2, direct));
+        live.process(&mut [[0.02, -0.01]; 480]);
+        assert!(live.bypass());
+        assert!(!live.update(2, u64::MAX));
+        let surround = decode_live(direct, 8).unwrap();
+        assert_eq!(surround.db, 0);
+        assert_eq!(surround.bands, [0; 10]);
+    }
+
+    #[test]
+    fn spatial_strength_interpolates_without_changing_ear_balance() {
+        let base = packed([0; 10], 0, false);
+        assert!(decode_live(base | (102 << 56), 8).is_none());
+        let mut live = LiveDsp::new(8, base | (51 << 56), 2.0).unwrap();
+        let mut output = [[0.1, -0.05]; 480];
+        let input = [0.0; 480 * 8];
+        live.mix_direct(&input, &mut output, 8);
+        live.process(&mut output);
+        assert!((output[0][0] - 0.1).abs() < 1e-6);
+        assert!((output[0][1] + 0.05).abs() < 1e-6);
+        assert!(live.update(8, base | (101 << 56)));
+        output.fill([0.1, -0.05]);
+        live.mix_direct(&input, &mut output, 8);
+        live.process(&mut output);
+        assert!((output[479][0] - 0.2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn reference_gain_restores_binaural_without_changing_direct() {
+        let mut live = LiveDsp::new(8, packed([0; 10], 0, false), 2.0).unwrap();
+        let mut output = [[0.1, -0.05]; 480];
+        let input = [0.0; 480 * 8];
+        live.mix_direct(&input, &mut output, 8);
+        live.process(&mut output);
+        assert_eq!(output[0], [0.2, -0.1]);
+        assert!(live.update(8, packed([0; 10], 0, true)));
+        live.mix_direct(&input, &mut output, 8);
+        live.process(&mut output);
+        assert_eq!(output[479], [0.0, 0.0]);
+    }
+
+    #[test]
+    fn live_equalizer_crossfade_retries_latest_snapshot_without_allocating() {
+        let flat = packed([0; 10], 0, false);
+        let mut bands = [0; 10];
+        bands[5] = 12;
+        let boosted = packed(bands, 0, false);
+        let mut live = LiveDsp::new(2, flat, 1.0).unwrap();
+        assert!(live.update(2, boosted));
+        assert!(live.eq.is_transitioning());
+        assert!(live.update(2, flat)); // must wait for the in-flight fade
+        assert_eq!(live.packed, boosted);
+        live.process(&mut [[0.01, 0.0]; 480]);
+        assert!(live.update(2, flat));
+        live.process(&mut [[0.01, 0.0]; 480]);
+        assert!(live.bypass());
+        assert_eq!(live.packed, flat);
+    }
+
+    #[test]
+    fn live_ack_waits_for_completed_transition_and_latest_snapshot() {
+        let flat = packed([0; 10], 0, false);
+        let mut bands = [0; 10];
+        bands[5] = 6;
+        let boosted = packed(bands, 6, false);
+        let gain = packed([0; 10], 12, false);
+        let gains = [0.0; 10];
+        let input = [0.01; 960];
+        let mut output = [0.0; 960];
+        unsafe {
+            let ctx = dgx_apo_create(48000, 2, 3, 480, ptr::null(), 0, gains.as_ptr(), 0.0);
+            assert!(!ctx.is_null());
+            assert_eq!(dgx_apo_enable_live(ctx, flat), 0);
+            assert_eq!(dgx_apo_update_live(ctx, boosted), 0);
+            assert_eq!(dgx_apo_live_settled(ctx), u64::MAX);
+            assert_eq!(dgx_apo_update_live(ctx, gain), 0); // deferred
+            assert_eq!(
+                dgx_apo_process(ctx, input.as_ptr(), output.as_mut_ptr(), 240),
+                0
+            );
+            assert_eq!(dgx_apo_live_settled(ctx), u64::MAX);
+            assert_eq!(
+                dgx_apo_process(ctx, input.as_ptr(), output.as_mut_ptr(), 240),
+                0
+            );
+            assert_eq!(dgx_apo_live_settled(ctx), boosted);
+            assert_eq!(dgx_apo_update_live(ctx, gain), 0);
+            assert_eq!(dgx_apo_live_settled(ctx), u64::MAX);
+            assert_eq!(
+                dgx_apo_process(ctx, input.as_ptr(), output.as_mut_ptr(), 480),
+                0
+            );
+            assert_eq!(dgx_apo_live_settled(ctx), gain);
+            dgx_apo_destroy(ctx);
+        }
+    }
+
+    #[test]
+    fn makeup_preserves_ear_ratio_and_limits_peaks() {
+        let mut stage = StereoMakeup::new(18.0).unwrap();
+        let mut quiet = [[0.01, -0.005]];
+        stage.process(&mut quiet);
+        assert!((quiet[0][0] - 0.0794328).abs() < 1e-6);
+        assert!((quiet[0][0] + 2.0 * quiet[0][1]).abs() < 1e-6);
+        let mut loud = [[1.0, -0.5], [0.1, -0.05]];
+        stage.process(&mut loud);
+        assert_eq!(loud[0], [0.95, -0.475]);
+        assert!(loud
+            .iter()
+            .flatten()
+            .all(|v| v.abs() <= StereoMakeup::CEILING));
+        assert_eq!(stage.limited_frames, 2);
+        stage.reset();
+        assert_eq!(stage.limited_frames, 0);
+        assert!(StereoMakeup::new(25.0).is_none());
+        assert!(StereoMakeup::new(f32::NAN).is_none());
+    }
+
+    #[test]
+    fn moderate_gain_preserves_amplitude_and_waveform_below_new_ceiling() {
+        for (db, amplitude) in [(5, 0.3_f32), (10, 0.25_f32)] {
+            let gain = 10.0_f32.powf(db as f32 / 20.0);
+            let mut live = LiveDsp::new(2, packed([0; 10], db, false), 1.0).unwrap();
+            let mut frames = [[0.0; 2]; 480];
+            for (i, frame) in frames.iter_mut().enumerate() {
+                let v = amplitude * (core::f32::consts::TAU * i as f32 / 48.0).sin();
+                *frame = [v, -v];
+            }
+            let original = frames;
+            live.process(&mut frames);
+            for (actual, input) in frames.iter().zip(original) {
+                assert!((actual[0] - gain * input[0]).abs() < 1e-6);
+                assert!((actual[1] - gain * input[1]).abs() < 1e-6);
+            }
+            assert_eq!(live.limited_frames, 0);
+        }
+    }
+
+    #[test]
+    fn peak_hold_preserves_steady_loud_sine_shape_after_attack() {
+        let mut live = LiveDsp::new(2, packed([0; 10], 10, false), 1.0).unwrap();
+        let mut frames = [[0.0; 2]; 480];
+        for (i, frame) in frames.iter_mut().enumerate() {
+            let v = 0.8 * (core::f32::consts::TAU * i as f32 / 48.0).sin();
+            *frame = [v, -v];
+        }
+        let original = frames;
+        live.process(&mut frames);
+        let expected_gain = StereoMakeup::CEILING / 0.8;
+        let error = frames[48..]
+            .iter()
+            .zip(&original[48..])
+            .map(|(out, input)| {
+                let residual = out[0] - expected_gain * input[0];
+                residual * residual
+            })
+            .sum::<f32>();
+        let signal = frames[48..].iter().map(|f| f[0] * f[0]).sum::<f32>();
+        assert!((error / signal).sqrt() < 1e-5);
+        assert!(frames
+            .iter()
+            .flatten()
+            .all(|v| v.abs() <= StereoMakeup::CEILING));
+    }
+
+    #[test]
+    fn direct_downmix_retains_each_channel_and_switches_smoothly() {
+        for channels in [6, 8] {
+            for i in 0..channels {
+                let mut frame = vec![0.0; channels];
+                frame[i] = 1.0;
+                let out = downmix(&frame);
+                assert!(out[0] > 0.0 || out[1] > 0.0);
+            }
+            assert!(downmix(&vec![1.0; channels]).iter().all(|v| *v <= 1.000001));
+        }
+        let mut live = LiveDsp::new(8, packed([0; 10], 0, false), 1.0).unwrap();
+        assert!(live.update(8, packed([0; 10], 0, true)));
+        let mut input = [0.0; 480 * 8];
+        for frame in input.as_chunks_mut::<8>().0 {
+            frame[0] = 1.0;
+        }
+        let mut out = [[0.0; 2]; 480];
+        live.mix_direct(&input, &mut out, 8);
+        live.process(&mut out);
+        assert!(out[0][0] < 0.01);
+        assert!((out[479][0] - downmix(&input[..8])[0]).abs() < 1e-6);
+        assert!(live.bypass());
+    }
+
+    #[test]
+    fn stereo_eq_and_makeup_are_applied_without_surround_profile() {
+        let mut gains = [0.0; 10];
+        gains[5] = 6.0;
+        unsafe {
+            let context = dgx_apo_create(48000, 2, 3, 96, ptr::null(), 0, gains.as_ptr(), 0.0);
+            assert!(!context.is_null());
+            assert_eq!(dgx_apo_set_makeup_gain(context, 9.0), 0);
+            let input = [0.02, -0.01];
+            let mut output = [0.0; 2];
+            assert_eq!(
+                dgx_apo_process(context, input.as_ptr(), output.as_mut_ptr(), 1),
+                0
+            );
+            assert!(output[0] > 0.05);
+            assert!((output[0] + 2.0 * output[1]).abs() < 1e-6);
+            assert_eq!(dgx_apo_reset(context), 0);
+            dgx_apo_destroy(context);
+        }
+    }
+
+    #[test]
+    fn measured_profile_level_sweep_and_impulse() {
+        let Some(path) = std::env::var_os("DGX_MEASURED_PROFILE") else {
+            return;
+        };
+        let profile = std::fs::read(path).unwrap();
+        let gains = [0.0; 10];
+        unsafe {
+            let ctx = dgx_apo_create(
+                48000,
+                8,
+                0x63f,
+                480,
+                profile.as_ptr(),
+                profile.len(),
+                gains.as_ptr(),
+                0.0,
+            );
+            assert!(!ctx.is_null());
+            assert_eq!(dgx_apo_enable_live(ctx, packed([0; 10], 0, false)), 0);
+            let mut input = [0.0; 480 * 8];
+            let mut out = [0.0; 480 * 2];
+            input[0] = 0.1;
+            assert_eq!(
+                dgx_apo_process(ctx, input.as_ptr(), out.as_mut_ptr(), 480),
+                0
+            );
+            let peak = out.iter().map(|x| x.abs()).fold(0.0_f32, f32::max);
+            assert!(peak > 0.000001);
+            for (ear, label) in ["L", "R"].iter().enumerate() {
+                let peak_index = (0..480)
+                    .max_by(|a, b| out[a * 2 + ear].abs().total_cmp(&out[b * 2 + ear].abs()))
+                    .unwrap();
+                println!(
+                    "DSP impulse {label}: peak index {} frames ({:.3} ms), peak {:.7}",
+                    peak_index,
+                    peak_index as f64 / 48.0,
+                    out[peak_index * 2 + ear].abs()
+                );
+            }
+            // Coherent 1 kHz stimulus, 10 cycles/block. The first block
+            // settles FIR history; later blocks quantify broadband sine
+            // residual including any limiter modulation (not analog THD+N).
+            for all in [false, true] {
+                for level in [-24.0_f64, -12.0, -6.0, -1.0] {
+                    assert_eq!(dgx_apo_reset(ctx), 0);
+                    let amplitude = 10.0_f64.powf(level / 20.0);
+                    for (i, frame) in input.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+                        let v =
+                            (amplitude * (core::f64::consts::TAU * i as f64 / 48.0).sin()) as f32;
+                        *frame = if all {
+                            [v; 8]
+                        } else {
+                            [v, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+                        };
+                    }
+                    let mut peak = 0.0_f32;
+                    let mut squared = [0.0_f64; 2];
+                    let mut sine = [0.0_f64; 2];
+                    let mut cosine = [0.0_f64; 2];
+                    let mut count = 0;
+                    for block in 0..5 {
+                        let overloads = dgx_apo_process(ctx, input.as_ptr(), out.as_mut_ptr(), 480);
+                        assert_eq!(overloads, 0);
+                        assert!(out.iter().all(|x| x.is_finite() && x.abs() <= 1.0));
+                        peak = peak.max(out.iter().map(|x| x.abs()).fold(0.0_f32, f32::max));
+                        if block == 0 {
+                            continue;
+                        }
+                        for (i, pair) in out.as_chunks::<2>().0.iter().enumerate() {
+                            let (s, c) = (core::f64::consts::TAU * i as f64 / 48.0).sin_cos();
+                            for (ear, x) in pair.iter().map(|x| f64::from(*x)).enumerate() {
+                                squared[ear] += x * x;
+                                sine[ear] += x * s;
+                                cosine[ear] += x * c;
+                            }
+                            count += 1;
+                        }
+                    }
+                    let limited = dgx_apo_limited_frames(ctx);
+                    let residual_db = core::array::from_fn::<_, 2, _>(|ear| {
+                        let fundamental =
+                            2.0 * (sine[ear].powi(2) + cosine[ear].powi(2)) / f64::from(count);
+                        let residual = (squared[ear] - fundamental).max(0.0);
+                        10.0 * (residual / fundamental.max(1e-30)).max(1e-30).log10()
+                    });
+                    println!(
+                        "DSP sweep all={all} input={level:.1} dBFS peak={peak:.6} limited_frames={limited} residual_L/R={:.1}/{:.1} dB",
+                        residual_db[0], residual_db[1]
+                    );
+                    if !all && level == -24.0 {
+                        assert_eq!(limited, 0);
+                        assert!(residual_db.iter().all(|v| *v < -85.0));
+                    }
+                    if !all && level == -1.0 {
+                        assert_eq!(limited, 0);
+                        assert!(peak > 0.25 && peak < 0.95);
+                    }
+                }
+            }
+            dgx_apo_destroy(ctx);
+        }
+    }
+
+    #[test]
+    fn measured_profile_reference_recovery_preserves_quiet_waveforms() {
+        let Some(path) = std::env::var_os("DGX_MEASURED_PROFILE") else {
+            // The Windows APO workflow supplies the checksum-verified SADIE II
+            // profile; ordinary offline workspace tests need no download.
+            return;
+        };
+        let profile = std::fs::read(path).unwrap();
+        let gains = [0.0; 10];
+        unsafe {
+            let ctx = dgx_apo_create(
+                48000,
+                8,
+                0x63f,
+                480,
+                profile.as_ptr(),
+                profile.len(),
+                gains.as_ptr(),
+                0.0,
+            );
+            assert!(!ctx.is_null());
+            let reference = (*ctx).dsp.as_ref().unwrap().front_reference_gain();
+            // Exact checksum-verified D1 7.1 profile: the prior 4x cap
+            // left about 9 dB of usable frontal calibration unused.
+            assert!((10.5..=11.8).contains(&reference), "{reference}");
+            let mut input = [0.0; 480 * 8];
+            let mut baseline = [0.0; 480 * 2];
+            let mut calibrated = [0.0; 480 * 2];
+            for (i, frame) in input.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+                let t = i as f32 / 48000.0;
+                frame[0] = 0.02 * (core::f32::consts::TAU * 997.0 * t).sin();
+                frame[1] = 0.02 * (core::f32::consts::TAU * 1631.0 * t).sin();
+            }
+            assert_eq!(
+                dgx_apo_process(ctx, input.as_ptr(), baseline.as_mut_ptr(), 480),
+                0
+            );
+            assert_eq!(dgx_apo_reset(ctx), 0);
+            assert_eq!(dgx_apo_enable_live(ctx, packed([0; 10], 0, false)), 0);
+            assert_eq!(
+                dgx_apo_process(ctx, input.as_ptr(), calibrated.as_mut_ptr(), 480),
+                0
+            );
+            assert_eq!(dgx_apo_limited_frames(ctx), 0);
+            assert!(baseline.iter().any(|sample| sample.abs() > 0.000001));
+            for (before, after) in baseline.iter().zip(calibrated) {
+                assert!((after - before * reference).abs() < 0.000001);
+            }
+            println!(
+                "SADIE II D1 fixed frontal reference recovery: {:.3} dB; no limiting on quiet test",
+                20.0 * reference.log10()
+            );
+            dgx_apo_destroy(ctx);
+        }
+    }
+
+    #[test]
+    fn native_abi_processes_and_rejects_bad_buffers() {
+        let mut profile = vec![0_u8; PROFILE_BYTES];
+        profile[..8].copy_from_slice(&0.5_f64.to_le_bytes());
+        let gains = [0.0; 10];
+        let context = unsafe {
+            dgx_apo_create(
+                48000,
+                6,
+                0x3f,
+                96,
+                profile.as_ptr(),
+                profile.len(),
+                gains.as_ptr(),
+                0.0,
+            )
+        };
+        assert!(!context.is_null());
+        let input = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let mut output = [mem::MaybeUninit::<f32>::uninit(); 2];
+        unsafe {
+            assert_eq!(
+                dgx_apo_process(context, input.as_ptr(), output.as_mut_ptr().cast(), 97),
+                -1
+            );
+            assert_eq!(
+                dgx_apo_process(context, input.as_ptr(), output.as_mut_ptr().cast(), 1),
+                0
+            );
+            assert_eq!(output.map(|sample| sample.assume_init()), [0.5, 0.0]);
+            assert_eq!(dgx_apo_process(context, ptr::null(), ptr::null_mut(), 0), 0);
+            let mut overlap = [0.0_f32; 6];
+            let buffer = overlap.as_mut_ptr();
+            assert_eq!(dgx_apo_process(context, buffer, buffer, 1), -1);
+            dgx_apo_destroy(context);
+        }
+    }
+}

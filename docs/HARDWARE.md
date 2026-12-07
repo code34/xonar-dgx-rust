@@ -25,7 +25,7 @@ The upstream Linux Oxygen driver matches ASUS subsystem `1043:8521` to the Xonar
 - CS4361 multichannel DAC outputs.
 - I2S playback routes to CS4245 and CS4361; capture returns from CS4245.
 - GPIO 4 is headphone detect; GPIO 5/6 enable the ADC analog circuit; GPIO 7 switches the rear green jack; GPIO 8 enables speaker output.
-- CS4245 shadow storage covers register addresses 1 through 16. The driver reads the existing codec state first, changes selected registers, then writes the shadow back.
+- The Linux CS4245 shadow covers register addresses 1 through 16. Our initialization validates the Chip ID part nibble (0Ch) before reading configuration, skips Interrupt Status (0Dh) because it is read-to-clear, and skips read-only Chip ID (01h) on write-back. It asserts global PDN before writing configuration and clears PDN only in the final register write, as required by Cirrus DS656F5 §4.1.
 - DGX initialization sets GPIO direction, waits 2.5 seconds for anti-pop, then enables speaker output.
 
 Sources:
@@ -44,7 +44,7 @@ The upstream DG/DGX model explicitly identifies the audio processor as CMI8786. 
 - CS4245 register addresses and 16-register shadow range;
 - SPI payload byte order and control bits;
 - a platform-neutral `RegisterIo` contract and Oxygen SPI transaction engine, including 200 µs timeout handling;
-- CS4245 register reads, writes and full shadow initialization (read existing registers, apply DGX overrides, write the resulting shadow);
+- CS4245 register reads, writes and shadow initialization (validate the part ID, skip the read-to-clear Interrupt Status register, skip read-only Chip ID on write-back, assert PDN during configuration and clear it last);
 - only the CS4245 register values explicitly overwritten by the Linux initialization (other values are retained from the codec's initial read);
 - separate DAC and ADC speed/MCLK calculations, including the 50 kHz and 100 kHz boundaries;
 - the DGX anti-pop GPIO plan;
@@ -52,7 +52,7 @@ The upstream DG/DGX model explicitly identifies the audio processor as CMI8786. 
 - DMA prepare/interrupt-mask update, start/stop/pause/resume state transitions and current-address position reporting;
 - unit tests for the calculations.
 
-The SPI and DMA transaction engines can execute against a test/mock `RegisterIo` implementation, but there is not yet a Windows MMIO implementation. The DMA code emits the documented register writes to the abstraction and models position/state transitions; it does not allocate memory or program the physical card. The project still does not access PCI configuration space, map a BAR, perform physical port I/O, initialize the real codec, or start DMA.
+The portable SPI and DMA engines execute against mock RegisterIo in tests. The WDK adapter implements physical I/O-port access (not MMIO) and contiguous DMA allocation, with Rust policies used on the physical DGX. Lab playback on 0.1.14 establishes partial hardware operation, not full register-level validation.
 
 ## Still unknown / requiring physical-card validation
 
@@ -83,3 +83,29 @@ Sources:
 ## PCI register resource: Linux-confirmed, Windows-pending
 
 The upstream Linux PCI probe requires BAR0 to be an I/O-port resource and at least 0x100 bytes; the shared Oxygen header defines OXYGEN_IO_SIZE as 0x100. This confirms the register access model used by the upstream driver: 256 bytes of port I/O, not MMIO. The exact translated resource assignment on the user's Windows 10 machine is still unknown and must be read from its PnP resource list before any port access is attempted. See [PCI-RESOURCES.md](PCI-RESOURCES.md).
+
+## Windows power-management implementation (not yet hardware-validated)
+
+The adapter's shared IUnknown object now implements and registers `IAdapterPowerManagement` with PortCls during StartDevice, and unregisters it during miniport teardown. The callback caches D0/D1/D2/D3 state. Stream format changes, DMA allocation/programming, DMA start and position reads are gated on D0 and a successfully initialized controller.
+
+On a transition out of D0, the adapter disables the DGX speaker-amplifier output-enable GPIO (matching the upstream `dg_suspend` cleanup), masks Oxygen interrupt sources, stops both implemented DMA engines, sets their pause bits, and then marks controller registers inaccessible. On return to D0, it reinitializes the Oxygen controller and CS4245 through the existing Rust initialization path; that path preserves the upstream 2.5-second anti-pop delay before re-enabling the output GPIO. It then restores each extant stream's sample-rate/codec clock, I2S format, routing and DMA base/count/period descriptors, and leaves both engines stopped and paused. Only after successful restoration does it mark the hardware ready; PortCls can then resume the streams. A failed restoration leaves the device not ready and prevents stream start.
+
+This closes the previous missing-interface and missing-stream-descriptor restoration gaps in source code. It does not establish that the board's complete low-power sequence is correct. The current initialization path has no separately verified CS4361 codec state restore or explicit board-level output-mute/anti-pop shutdown sequence. The callback also has not been exercised on the physical DGX. Treat D1/D2/D3 transitions as unvalidated until P11 passes on a disposable Windows 10 22H2 installation.
+
+Required physical validation:
+1. Repeated D0-D3-D0 cycles with no streams, stereo playback, six-channel playback, capture, and simultaneous playback/capture.
+2. Confirm that no register access occurs while the device is outside D0.
+3. Confirm that stream format, routing, DMA descriptors, interrupt notifications and positions resume correctly.
+4. Exercise stream destruction and buffer freeing during power transitions, then run surprise-removal and restart tests.
+5. Listen for output pops/clicks and verify that the analog outputs enter a safe state during power-down.
+
+Microsoft references:
+- https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/implementing-iadapterpowermanagement
+- https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/portcls/nf-portcls-iadapterpowermanagement-powerchangestate
+- https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/power-management-for-audio-devices
+
+## Validation status and remaining gates
+
+The complete WDK pipeline passed on commit `6593bb5d53d064d75abbb5057c9d82fbb024fa35` (workflow [47623467976](https://github.com/code34/xonar-dgx-rust/actions/runs/47623467976)): WDK compile, x64 ApiValidator, InfVerif `/w`, x64 PE verification and unsigned INF/CAT/SYS package generation. Rust tests, Clippy and the recovery utility build also passed. The subsequent DGX amplifier-GPIO shutdown and best-effort D-state quiesce changes, plus a best-effort pause attempt if the DMA run-bit write fails, are in commit `ecbf199c72684bf76dedc5b4996ef130f1e2f9d8`. Its full CI run [47623697579](https://github.com/code34/xonar-dgx-rust/actions/runs/47623697579) is running; workflow [47623588695](https://github.com/code34/xonar-dgx-rust/actions/runs/47623588695) is still validating the preceding GPIO/quiesce commit.
+
+The workflow references above are historical development milestones. 0.1.14 ran on a physical DGX: stereo and virtual 7.1, live DSP acknowledgment and manual EQ were reported working. 0.1.15 failed kernel start (Kernel-PnP 411, `0x15 / 0xC00000BB`, STATUS_NOT_SUPPORTED); the installer restored ASUS but left older APO packages. 0.1.16 restores the 0.1.14 kernel source, retains EQ/limiter/Direct downmix fixes and adds verified cross-version cleanup. Physical startup and full cleanup of 0.1.16 remain unvalidated. Exact Exciter output gain is unresolved. The extended snapshot and 24-bit changes are deferred. See [GAIN-AUDIT-0.1.15.md](GAIN-AUDIT-0.1.15.md) and [PHYSICAL-TEST-PLAN.md](PHYSICAL-TEST-PLAN.md). Compilation is not a guarantee against bugchecks.

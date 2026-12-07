@@ -1,0 +1,44 @@
+name: Windows 10 historical INF compatibility
+on:
+  pull_request:
+    paths:
+      - 'windows/apo/package/**'
+      - '.github/workflows/win10-inf.yml'
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  historical-inf:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Acquire Microsoft Windows 10 19041 WDK
+        shell: pwsh
+        run: |
+          # Official supported/other WDK download table; diagnostic use only.
+          # https://learn.microsoft.com/windows-hardware/drivers/other-wdk-downloads
+          $setup = Join-Path $env:RUNNER_TEMP 'wdk19041setup.exe'
+          Invoke-WebRequest 'https://go.microsoft.com/fwlink/?linkid=2342425' -OutFile $setup
+          $signature = Get-AuthenticodeSignature -LiteralPath $setup
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'Microsoft Corporation') { throw 'Untrusted WDK installer' }
+          $process = Start-Process -FilePath $setup -ArgumentList '/quiet','/norestart' -Wait -PassThru
+          if ($process.ExitCode -notin 0,3010) { throw "WDK setup failed: $($process.ExitCode)" }
+      - name: Verify INF using historical kit
+        shell: pwsh
+        run: |
+          $root = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10'
+          $tool = Get-ChildItem $root -Filter InfVerif.exe -Recurse -ErrorAction SilentlyContinue |
+            Where-Object { $_.VersionInfo.FileMajorPart -eq 10 -and $_.VersionInfo.FileBuildPart -eq 19041 -and $_.FullName -match '\\x64\\' } |
+            Select-Object -First 1
+          if (-not $tool) { throw 'Historical x64 InfVerif not found; no compatibility conclusion' }
+          Write-Host "Historical tool: $($tool.FullName) $($tool.VersionInfo.FileVersion)"
+          foreach ($inf in 'windows/apo/package/xonar_dgx.inf','windows/apo/package/dgx_apo.inf') {
+            $lines = & $tool.FullName /u /v $inf 2>&1
+            $code = $LASTEXITCODE
+            $lines | Write-Host
+            $report = $lines -join "`n"
+            if ($code -ne 0 -or $report -notmatch '(?im)^\s*INF is VALID\s*$' -or $report -match '(?im)^\s*ERROR\(') { throw "Historical universal INF validation did not explicitly pass: $inf" }
+          }
+          Write-Host 'Historical compatibility only; modern WHQL gate and physical test still required.'

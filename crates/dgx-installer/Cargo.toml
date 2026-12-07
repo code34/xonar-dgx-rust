@@ -1,6 +1,6 @@
 [package]
 name = "dgx-installer"
-version.workspace = true
+version = "0.1.18"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -8,6 +8,9 @@ repository.workspace = true
 [[bin]]
 name = "XonarDgxInstaller"
 path = "src/main.rs"
+
+[features]
+lab-install = []
 
 [lints]
 workspace = true

@@ -1,0 +1,54 @@
+# Changelog
+
+Development versions are test-signed laboratory builds, not Microsoft-signed releases. Physical observations and CI results are distinguished below.
+
+## 0.1.18 — development (physical validation pending)
+
+- Refine HRTF common calibration using measured frontal-pair sinusoidal response plus conservative inter-bin derivative bound; D1 7.1 predicted +20.92 dB (prior +12.04). Linked limiter protects actual sample peaks. No hardware gain claim.
+
+- Add read-only PCM precision/container, OEM default, configured endpoint, endpoint gain controls and device period diagnostics. Measured-HRTF digital residual/limiter sweep and impulse peak timing in CI. Add offline 24-bit stimulus, THD/THD+N proxy, calibrated voltage and synchronous relative-delay analysis; synthetic CI validation. No physical measurements claimed.
+
+- Add live HRTF blend 0–100% for multichannel audio; Direct remains independent. Versioned 72-byte live settings, backward-compatible reader for older records.
+- Resolve prior EQ headroom Clippy failure. Kernel implementation unchanged.
+- Optional bounded level-only APO telemetry: eight input channel peaks, stereo output peak and maximal block RMS, limiter activity, near-full-scale flags. Per-stream maxima aggregated, no raw audio exported; no allocation, locks, registry or IPC in audio callback.
+- New Scène page with channel flower and balance orb, output segmented meters, mic health gauge. Windows endpoint peak fallback is not equivalent to post-DSP data; no claim to measure analog clipping.
+- Five-second RAM-only mic capture and replay; 30-second bounded software monitor with stop and capped return level, independent of hardware PGA. No AEC or hardware sidetone.
+- Embedded control script passed via UTF-8 stdin to avoid Windows command-line size limit.
+- See laboratory validation status; not a production release.
+
+## 0.1.17 — development (physical validation pending)
+
+- Original fixed frontal HRTF reference compensation capped at +12.04 dB; subsequently superseded by measured frontal-pair frequency-bound calibration in 0.1.18.
+- Distinct octave-band listening profiles and automatic cascade-aware EQ headroom for live settings, without extra audio buffering. See [EQ-PROFILES.md](docs/EQ-PROFILES.md).
+- 0.1.16 migration cleanup physically removed both residual APOs; the new GUI was reached and preset sliders moved. Complete uninstall of an active 0.1.16 remains to be tested.
+- Exciter remains an unverified analog-output equivalence issue. No undocumented hardware writes.
+
+## 0.1.16 — 2026-12-07 (physical validation pending)
+
+- Restore the 0.1.14 kernel source after 0.1.15 startup failure. Defer 24-bit intersection and extended topology snapshot; retain original four-register readback.
+- Retain ten-profile EQ fix, live DSP transitions, linked sample-peak limiter improvements and Direct multichannel downmix.
+- The 0.1.16 cleanup checks healthy ASUS binding and a verified recovery backup, identifies all recorded DGX parent/APO packages by exact identity, SHA-256 of preserved INF bytes and pinned catalog signer, and removes verified component nodes and packages through PnP without force. Known global APO registry keys are removed only if they match verified local registration and signed DLL; ambiguous remnants stop cleanup. It checks for remaining packages, component nodes, global registrations and the kernel service, clears project audio settings, and removes known unused laboratory certificates on explicit uninstall. Recovery backups and manifests are intentionally preserved. A pending removal returns 3010: reboot and rerun. No blanket registry deletion or boot-policy changes.
+- Add automated package-selection and PowerShell parsing tests. Full real-device install/removal cycle remains pending.
+- Outstanding: analog Exciter gain, physical 24-bit negotiation, objective latency/distortion measurements and Microsoft signing (WHQL INF error 2661).
+
+## 0.1.15 — 2026-12-07 (do not reinstall)
+
+- Fix EQ preset loading and slider/label synchronization; retain manual edits and reset.
+- Set sample ceiling to 0.95, peak hold to 30 ms and release to 200 ms; no additional lookahead buffering.
+- Add Direct multichannel stereo downmix and transition tests.
+- Attempt new PCM intersection handling and expanded read-only codec/Oxygen snapshot.
+- CI produced a signed lab archive, but physical startup failed: Kernel-PnP 411, problem 0x15, NTSTATUS 0xC00000BB. ASUS restored; old and new APO packages remained. Exact failing kernel call unknown.
+
+## 0.1.14 — 2026-12-07
+
+- Live DSP publication and acknowledgment after a processed-stream transition; separate codec register verification.
+- Physical stereo, virtual 7.1, manual EQ and clean sound at 0 dB reported.
+- EQ preset UI defect, weak Exciter versus ASUS, distortion at +5 to +10 dB and 16-bit-only Windows format reported.
+
+## Earlier milestones
+
+- 0.1.13: verified Windows 10 lab global APO registration and live codec level controls.
+- 0.1.12: device-relative APO class migration.
+- 0.1.10: physical virtual 7.1 via temporary lab global registration; HRTF preparation stack fixes.
+
+See [physical test history](docs/PHYSICAL-TEST-PLAN.md) and [laboratory procedure](docs/LAB-TEST.md).

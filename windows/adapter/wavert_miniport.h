@@ -4,7 +4,11 @@
 #include <portcls.h>
 #include "dgx_adapter_context.h"
 
-class DgxWaveMiniport final : public IMiniportWaveRT {
+class DgxWaveMiniport final : public IMiniportWaveRT
+#ifdef DGX_VIRTUAL_HEADPHONE
+    , public IMiniportAudioSignalProcessing
+#endif
+{
 public:
     explicit DgxWaveMiniport(PDGX_ADAPTER_CONTEXT Context) noexcept;
     ~DgxWaveMiniport();
@@ -40,6 +44,11 @@ public:
         ULONG Pin,
         BOOLEAN Capture,
         PKSDATAFORMAT DataFormat) override;
+
+#ifdef DGX_VIRTUAL_HEADPHONE
+    STDMETHODIMP_(NTSTATUS) GetModes(ULONG Pin, GUID* SignalProcessingModes,
+        ULONG* NumSignalProcessingModes) override;
+#endif
 
 private:
     volatile LONG m_References;

@@ -1,0 +1,55 @@
+name: Isolated DGX lab signing retry
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/lab-sign-retry.yml'
+      - 'tools/sign_lab.ps1'
+      - 'tools/install_lab_cert.ps1'
+      - 'tools/uninstall_lab.ps1'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  sign:
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo fmt --all -- --check
+      - run: cargo test -p dgx-installer --features lab-install
+      - run: cargo clippy -p dgx-installer --features lab-install --all-targets -- -D warnings
+      - name: Fetch validated unsigned artifact and verify digest
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $uri = 'https://api.github.com/repos/code34/xonar-dgx-rust/actions/artifacts/15982121004/zip'
+          $headers = @{ Authorization="Bearer $env:GH_TOKEN"; Accept='application/vnd.github+json' }
+          Invoke-WebRequest -Uri $uri -Headers $headers -OutFile unsigned.zip
+          $expected = 'd311aa6d23686c2ed0b9029068dfd4ad47dcda0299f497d8a625ed74bafa8b73'
+          if ((Get-FileHash unsigned.zip -Algorithm SHA256).Hash -ne $expected) { throw 'Unsigned artifact digest mismatch' }
+          Expand-Archive -LiteralPath unsigned.zip -DestinationPath artifacts/integrated
+          git fetch --no-tags --depth=1 origin 89337f8910dca17b3d2c9391b0a23256e01408a7
+          if ($LASTEXITCODE -ne 0) { throw 'Source provenance fetch failed' }
+          git diff --exit-code 89337f8910dca17b3d2c9391b0a23256e01408a7 HEAD -- windows crates/dgx-dsp crates/dgx-apo-ffi crates/dgx-hw crates/dgx-kernel-ffi tools/import_hrtf.py Cargo.toml Cargo.lock
+          if ($LASTEXITCODE -ne 0) { throw 'Driver source changed; rebuild required' }
+          'Driver source: 89337f8910dca17b3d2c9391b0a23256e01408a7; artifact 15982121004; SHA256 d311aa6d23686c2ed0b9029068dfd4ad47dcda0299f497d8a625ed74bafa8b73' | Set-Content artifacts/integrated/PROVENANCE.txt
+      - uses: microsoft/setup-msbuild@v2
+      - name: Restore WDK tools without rebuilding driver
+        run: msbuild windows/adapter/adapter.vcxproj -t:Restore -p:Configuration=Release -p:Platform=x64 -verbosity:minimal
+      - name: Sign and verify laboratory package
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $roots = @("${env:ProgramFiles(x86)}\Windows Kits\10", (Join-Path $env:USERPROFILE '.nuget\packages\microsoft.windows.wdk.x64'))
+          $cat = Get-ChildItem -Path $roots -Filter Inf2Cat.exe -Recurse -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+          $sign = Get-ChildItem -Path $roots -Filter signtool.exe -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match '\\x64\\' } | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $cat -or -not $sign) { throw 'Signing tools missing' }
+          & tools/sign_lab.ps1 -Source artifacts/integrated -Destination artifacts/lab-signed -Inf2Cat $cat.FullName -SignTool $sign.FullName
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dgx-virtual-headphone-test-signed-isolated-lab-only
+          path: artifacts/lab-signed/
+          if-no-files-found: error

@@ -53,6 +53,8 @@ public:
     STDMETHODIMP_(NTSTATUS) UnregisterNotificationEvent(PKEVENT NotificationEvent) override;
 
     VOID OnDmaInterrupt(ULONG ElapsedChannels);
+    BOOLEAN TryAddRef() noexcept;
+    NTSTATUS RestoreHardware();
 
 private:
     struct NotificationEntry {
@@ -68,7 +70,7 @@ private:
         ULONG* ActualSize,
         ULONG* OffsetFromFirstPage,
         MEMORY_CACHING_TYPE* CacheType);
-    VOID StopDma();
+    NTSTATUS StopDma();
     BOOLEAN ValidateFormat(
         PKSDATAFORMAT DataFormat,
         ULONG* SampleRate,

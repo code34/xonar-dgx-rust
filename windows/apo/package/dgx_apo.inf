@@ -1,0 +1,64 @@
+; Windows 10 22H2 experimental software component. Not a signed release.
+[Version]
+Signature="$WINDOWS NT$"
+Class=SoftwareComponent
+ClassGuid={5C4C3332-344D-483C-8739-259E934C9CC8}
+Provider=%Provider%
+DriverVer=12/07/2026,0.1.18.0
+CatalogFile=dgx_apo.cat
+PnpLockdown=1
+
+[Manufacturer]
+%Provider%=Models,NTamd64.10.0...19041
+
+[Models.NTamd64.10.0...19041]
+%Description%=DgxApo_Install,SWC\VEN_CODE34&CID_DGXAPO
+
+[DgxApo_Install.NT]
+CopyFiles=DgxApo_CopyFiles
+AddReg=DgxApo_AddReg
+
+[DgxApo_Install.NT.Services]
+AddService=,2
+
+[DgxApo_CopyFiles]
+DgxApo.dll
+
+[DgxApo_AddReg]
+; Fresh device-relative CLSID, intentionally no global COM registration.
+HKR,Classes\CLSID\%SfxClsid%,,,%Description%
+HKR,Classes\CLSID\%SfxClsid%\InProcServer32,,0x00020000,%13%\DgxApo.dll
+HKR,Classes\CLSID\%SfxClsid%\InProcServer32,ThreadingModel,,"Both"
+HKR,AudioEngine\AudioProcessingObjects\%SfxClsid%,FriendlyName,,%Description%
+HKR,AudioEngine\AudioProcessingObjects\%SfxClsid%,Copyright,,"Xonar DGX Rust project; SADIE II"
+HKR,AudioEngine\AudioProcessingObjects\%SfxClsid%,MajorVersion,0x00010001,1
+HKR,AudioEngine\AudioProcessingObjects\%SfxClsid%,MinorVersion,0x00010001,0
+HKR,AudioEngine\AudioProcessingObjects\%SfxClsid%,Flags,0x00010001,0x0000000c
+HKR,AudioEngine\AudioProcessingObjects\%SfxClsid%,MinInputConnections,0x00010001,1
+HKR,AudioEngine\AudioProcessingObjects\%SfxClsid%,MaxInputConnections,0x00010001,1
+HKR,AudioEngine\AudioProcessingObjects\%SfxClsid%,MinOutputConnections,0x00010001,1
+HKR,AudioEngine\AudioProcessingObjects\%SfxClsid%,MaxOutputConnections,0x00010001,1
+HKR,AudioEngine\AudioProcessingObjects\%SfxClsid%,MaxInstances,0x00010001,0xffffffff
+HKR,AudioEngine\AudioProcessingObjects\%SfxClsid%,NumAPOInterfaces,0x00010001,1
+HKR,AudioEngine\AudioProcessingObjects\%SfxClsid%,APOInterface0,,"{FD7F2B29-24D0-4B5C-B177-592C39F9CA10}"
+
+[DestinationDirs]
+DgxApo_CopyFiles=13
+
+[SourceDisksNames]
+1=%DiskName%
+
+[SourceDisksFiles]
+DgxApo.dll=1
+
+[SignatureAttributes]
+DgxApo.dll=SignatureAttributes.PETrust
+
+[SignatureAttributes.PETrust]
+PETrust=true
+
+[Strings]
+Provider="code34"
+Description="DGX Binaural SFX (experimental)"
+DiskName="DGX APO component package"
+SfxClsid="{B71D4A28-7C95-4B5F-9A2E-D1C60F8843AB}"

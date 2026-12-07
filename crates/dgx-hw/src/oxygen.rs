@@ -127,6 +127,7 @@ pub trait RegisterIo {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpiError {
     Timeout,
+    UnexpectedDeviceId,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -304,7 +305,9 @@ impl<I: RegisterIo> OxygenController<I> {
     }
 }
 
-pub const CS4245_REGISTERS: [Cs4245Register; 16] = [
+// Readable shadow registers, excluding 0Dh: reading Interrupt Status clears
+// its latched event flags, so initialization must not consume diagnostics.
+pub const CS4245_REGISTERS: [Cs4245Register; 15] = [
     Cs4245Register::ChipId,
     Cs4245Register::PowerControl,
     Cs4245Register::DacControl1,
@@ -317,25 +320,59 @@ pub const CS4245_REGISTERS: [Cs4245Register; 16] = [
     Cs4245Register::DacAControl,
     Cs4245Register::DacBControl,
     Cs4245Register::DacControl2,
-    Cs4245Register::InterruptStatus,
     Cs4245Register::InterruptMask,
     Cs4245Register::InterruptModeMsb,
     Cs4245Register::InterruptModeLsb,
 ];
 
-/// Values explicitly overwritten by the Linux DG/DGX CS4245 initialization.
-/// None means the value is first read from the codec and retained in shadow.
+/// CS4245 register profile selected by this driver for the DGX board.
+/// These values are interpreted using Cirrus Logic DS656F5; they are not a
+/// byte-for-byte copy of the Linux defaults. None means read and retain the
+/// codec's current value. The AUX output and input-mux choices need board-level
+/// validation before exposing them as user-selectable controls.
+/// CS4245 DAC attenuation in half-dB steps. Mode 0 retains the tested default.
+pub const fn headphone_dac_attenuation(mode: u32) -> u8 {
+    match mode {
+        1 => 0x20, // VOIP: -16 dB
+        2 => 0x0e, // Pro-gaming: -7 dB
+        3 => 0x00, // Exciter: 0 dB
+        _ => 0x08, // existing -4 dB default
+    }
+}
+
+/// Bounded 0..48 encoding, with 24 representing 0 dB. PGA uses six-bit two's complement.
+pub const fn mic_pga_register(code: u32) -> u8 {
+    if code > 48 {
+        return 0;
+    }
+    ((code as i32 - 24) & 0x3f) as u8
+}
+
+/// Balance attenuates only the opposite channel; never boosts above the selected DAC level.
+pub const fn headphone_dac_pair(mode: u32, balance: u32) -> (u8, u8) {
+    let base = headphone_dac_attenuation(mode);
+    match balance {
+        0..=23 => (base, base + (24 - balance) as u8),
+        25..=48 => (base + (balance - 24) as u8, base),
+        _ => (base, base),
+    }
+}
+
 pub const fn cs4245_initial_overrides() -> [Option<u8>; 17] {
     let mut values = [None; 17];
     values[0x02] = Some(0x00);
     values[0x03] = Some(0x00);
     values[0x04] = Some(0x00);
+    // AUXOUT selects the DAC output; asynchronous ADC/DAC clocks enabled.
     values[0x06] = Some(0x21);
     values[0x07] = Some(0x00);
     values[0x08] = Some(0x00);
+    // PGA soft-ramp + zero-cross; input selector 000 = mic path (+32 dB).
     values[0x09] = Some(0x18);
+    // Both headphone DAC channels attenuated by 4 dB.
     values[0x0A] = Some(0x08);
     values[0x0B] = Some(0x08);
+    // DAC soft-ramp + zero-cross, with DAC output polarity inverted.
     values[0x0C] = Some(0xE0);
     values
 }
@@ -352,7 +389,14 @@ impl Cs4245Shadow {
         controller: &mut OxygenController<I>,
     ) -> Result<Self, SpiError> {
         let mut values = [0; 17];
-        for register in CS4245_REGISTERS {
+        // DS656F5: Chip ID register 01h has PART[3:0] = 0xC and is
+        // read-only. Validate the part before touching any other codec state.
+        let chip_id = controller.read_cs4245_register(Cs4245Register::ChipId)?;
+        if chip_id & 0xF0 != 0xC0 {
+            return Err(SpiError::UnexpectedDeviceId);
+        }
+        values[Cs4245Register::ChipId as usize] = chip_id;
+        for register in CS4245_REGISTERS.iter().copied().skip(1) {
             values[register as usize] = controller.read_cs4245_register(register)?;
         }
         Ok(Self { values })
@@ -371,9 +415,28 @@ impl Cs4245Shadow {
         &self,
         controller: &mut OxygenController<I>,
     ) -> Result<(), SpiError> {
+        // DS656F5 §4.1: program the codec while global PDN is set, then
+        // clear PDN only after every configuration register is ready.
+        let power_control = self.values[Cs4245Register::PowerControl as usize];
+        controller.write_cs4245_register(Cs4245Register::PowerControl, power_control | 0x01)?;
+
         for register in CS4245_REGISTERS {
+            // Chip ID (01h) is read-only; Power Control (02h) is sequenced
+            // separately; Interrupt Status (0Dh) is read-to-clear and must
+            // not be read into or written back from the configuration shadow.
+            if matches!(
+                register,
+                Cs4245Register::ChipId
+                    | Cs4245Register::PowerControl
+                    | Cs4245Register::InterruptStatus
+            ) {
+                continue;
+            }
             controller.write_cs4245_register(register, self.values[register as usize])?;
         }
+
+        // Power-up is deliberately the final codec register write.
+        controller.write_cs4245_register(Cs4245Register::PowerControl, power_control & !0x01)?;
         Ok(())
     }
 
@@ -384,8 +447,23 @@ impl Cs4245Shadow {
 
 impl<I: RegisterIo> OxygenController<I> {
     pub fn initialize_dgx_cs4245(&mut self) -> Result<Cs4245Shadow, SpiError> {
+        self.initialize_dgx_cs4245_with_settings(0, 24, 24)
+    }
+
+    fn initialize_dgx_cs4245_with_settings(
+        &mut self,
+        mode: u32,
+        balance: u32,
+        mic_gain: u32,
+    ) -> Result<Cs4245Shadow, SpiError> {
         let mut shadow = Cs4245Shadow::read_from(self)?;
         shadow.apply_dgx_defaults();
+        let (left, right) = headphone_dac_pair(mode, balance);
+        shadow.values[Cs4245Register::DacAControl as usize] = left;
+        shadow.values[Cs4245Register::DacBControl as usize] = right;
+        let pga = mic_pga_register(mic_gain);
+        shadow.values[Cs4245Register::PgaAControl as usize] = pga;
+        shadow.values[Cs4245Register::PgaBControl as usize] = pga;
         shadow.write_to(self)?;
         Ok(shadow)
     }
@@ -393,10 +471,26 @@ impl<I: RegisterIo> OxygenController<I> {
     /// Run the documented DGX codec and anti-pop GPIO startup sequence.
     /// The caller must invoke this at a context where a millisecond sleep is legal.
     pub fn initialize_dgx(&mut self) -> Result<Cs4245Shadow, SpiError> {
+        self.initialize_dgx_with_mode(0)
+    }
+
+    pub fn initialize_dgx_with_mode(&mut self, mode: u32) -> Result<Cs4245Shadow, SpiError> {
+        self.initialize_dgx_with_settings(mode, 24, 24)
+    }
+
+    pub fn initialize_dgx_with_settings(
+        &mut self,
+        mode: u32,
+        balance: u32,
+        mic_gain: u32,
+    ) -> Result<Cs4245Shadow, SpiError> {
         // Put the Oxygen controller into the same quiescent baseline used by
         // the upstream Linux driver before touching the board codecs.
         let function = self.io.read8(reg::FUNCTION);
-        self.io.write8(reg::FUNCTION, (function & !0xC2) | 0x82);
+        // Match the DGX model's Oxygen setup: select SPI mode, keep the
+        // codec-reset control asserted as in the upstream initialization,
+        // and leave SPI chip-selects 4/5 disabled (EEPROM pins).
+        self.io.write8(reg::FUNCTION, (function & !0xC2) | 0x02);
         self.io.write8(reg::DMA_STATUS, 0);
         self.io.write8(reg::DMA_PAUSE, 0);
         self.io.write8(reg::PLAY_CHANNELS, 0);
@@ -413,12 +507,14 @@ impl<I: RegisterIo> OxygenController<I> {
         self.io.write16(reg::I2S_A_FORMAT, I2S_DEFAULT_48K_16BIT);
         // Four DAC source pairs are wired in order; the DGX headphone path
         // later mutes unused DAC pairs while retaining this routing map.
-        self.io.write16(reg::PLAY_ROUTING, 0x00E4);
+        // Generic Oxygen DAC source order: DAC0=0, DAC1=1, DAC2=2, DAC3=3.
+        // Board-specific DGX permutation is applied when a stream format is set.
+        self.io.write16(reg::PLAY_ROUTING, 0xE400);
         self.io.write8(reg::REC_ROUTING, 0x00); // DMA A <- I2S ADC 1
         self.io.write8(reg::ADC_MONITOR, 0x00);
         self.io.write8(reg::A_MONITOR_ROUTING, 0xE4);
 
-        let shadow = self.initialize_dgx_cs4245()?;
+        let shadow = self.initialize_dgx_cs4245_with_settings(mode, balance, mic_gain)?;
         self.io
             .write16(reg::GPIO_CONTROL, DGX_POWER_ON_PLAN.gpio_direction);
         self.io
@@ -458,7 +554,8 @@ const fn speed_bits(speed: CodecSpeed) -> u8 {
     }
 }
 
-/// Update DAC speed bits (0xC0) and MCLK1 selector (0x70).
+/// Update DAC speed bits (0xC0) and MCLK2 selector (0x07).
+/// DS656F5 maps the DAC input serial port to MCLK2 (register 05h bits 2:0).
 pub const fn configure_dac_clock(
     current_dac_control: u8,
     current_mclk: u8,
@@ -468,14 +565,15 @@ pub const fn configure_dac_clock(
         Some(speed) => speed,
         None => return None,
     };
-    let mclk1 = if rate_hz <= 100_000 { 0x00 } else { 0x20 };
+    let mclk2 = if rate_hz <= 100_000 { 0x00 } else { 0x02 };
     Some((
         (current_dac_control & !0xC0) | speed_bits(speed),
-        (current_mclk & !0x70) | mclk1,
+        (current_mclk & !0x07) | mclk2,
     ))
 }
 
-/// Update ADC speed bits (0xC0) and MCLK2 selector (0x07).
+/// Update ADC speed bits (0xC0) and MCLK1 selector (0x70).
+/// DS656F5 maps the ADC output serial port to MCLK1 (register 05h bits 6:4).
 pub const fn configure_adc_clock(
     current_adc_control: u8,
     current_mclk: u8,
@@ -485,10 +583,10 @@ pub const fn configure_adc_clock(
         Some(speed) => speed,
         None => return None,
     };
-    let mclk2 = if rate_hz <= 100_000 { 0x00 } else { 0x02 };
+    let mclk1 = if rate_hz <= 100_000 { 0x00 } else { 0x20 };
     Some((
         (current_adc_control & !0xC0) | speed_bits(speed),
-        (current_mclk & !0x07) | mclk2,
+        (current_mclk & !0x70) | mclk1,
     ))
 }
 
@@ -847,39 +945,72 @@ mod tests {
     }
 
     #[test]
-    fn dgx_codec_initialization_reads_then_overrides_then_writes_shadow() {
+    fn cs4245_shadow_rejects_wrong_part_id_before_reading_configuration() {
         let mut controller = OxygenController::new(MockIo {
             spi_data1: 0x5A,
+            ..MockIo::default()
+        });
+        assert_eq!(
+            Cs4245Shadow::read_from(&mut controller),
+            Err(SpiError::UnexpectedDeviceId)
+        );
+        let io = controller.into_inner();
+        // Only the two SPI read transactions for register 01h occurred.
+        assert_eq!(io.writes.len(), 6);
+        assert_eq!(io.delays_us.len(), 2);
+    }
+
+    #[test]
+    fn dgx_codec_initialization_reads_then_overrides_then_writes_shadow() {
+        let mut controller = OxygenController::new(MockIo {
+            spi_data1: 0xC1,
             ..MockIo::default()
         });
         let shadow = controller
             .initialize_dgx_cs4245()
             .expect("codec initialization sequence");
-        assert_eq!(shadow.value(Cs4245Register::ChipId), 0x5A);
+        assert_eq!(shadow.value(Cs4245Register::ChipId), 0xC1);
         assert_eq!(shadow.value(Cs4245Register::PowerControl), 0x00);
         assert_eq!(shadow.value(Cs4245Register::SignalSelect), 0x21);
-        assert_eq!(shadow.value(Cs4245Register::MclkFrequency), 0x5A);
+        assert_eq!(shadow.value(Cs4245Register::MclkFrequency), 0xC1);
         assert_eq!(shadow.value(Cs4245Register::DacControl2), 0xE0);
         let io = controller.into_inner();
-        assert_eq!(io.writes.len(), 160);
-        assert_eq!(io.delays_us.len(), 48);
+        // 15 readable registers are fetched (30 SPI transactions). The
+        // configuration write sequence contains 13 ordinary registers and
+        // two Power Control writes: PDN set first, PDN cleared last.
+        assert_eq!(io.writes.len(), 150);
+        let write_transactions = &io.writes[90..];
+        let write_chunks = write_transactions.as_chunks::<4>().0;
+        let written_codec_registers: Vec<u8> = write_chunks
+            .iter()
+            .map(|transaction| transaction[1].1)
+            .collect();
+        assert_eq!(written_codec_registers.len(), 15);
+        assert_eq!(written_codec_registers[0], 0x02); // PDN asserted first
+        assert_eq!(write_chunks[0][0].1, 0x01);
+        assert_eq!(written_codec_registers[14], 0x02); // PDN cleared last
+        assert_eq!(write_chunks[14][0].1, 0x00);
+        assert!(!written_codec_registers.contains(&0x01)); // Chip ID
+        assert!(!written_codec_registers.contains(&0x0D)); // Interrupt Status
+        assert_eq!(io.delays_us.len(), 45);
     }
 
     #[test]
     fn dgx_startup_sets_gpio_then_waits_before_enabling_output() {
         let mut controller = OxygenController::new(MockIo {
-            spi_data1: 0x5A,
+            spi_data1: 0xC1,
             ..MockIo::default()
         });
         assert!(controller.initialize_dgx().is_ok());
         let io = controller.into_inner();
+        assert_eq!(io.writes[0], (reg::FUNCTION, 0x02));
         assert_eq!(
             io.writes16,
             vec![
                 (reg::INTERRUPT_MASK, 0),
                 (reg::I2S_MULTICH_FORMAT, 0x011A),
                 (reg::I2S_A_FORMAT, 0x011A),
-                (reg::PLAY_ROUTING, 0x00E4),
+                (reg::PLAY_ROUTING, 0xE400),
                 (reg::GPIO_CONTROL, 0x01E0),
                 (reg::GPIO_DATA, 0x0160),
             ]
@@ -917,18 +1048,18 @@ mod tests {
     }
 
     #[test]
-    fn dac_clock_matches_linux_mode_and_mclk_selection() {
-        assert_eq!(configure_dac_clock(0x13, 0xA5, 44_100), Some((0x13, 0x85)));
-        assert_eq!(configure_dac_clock(0x13, 0xA5, 96_000), Some((0x53, 0x85)));
-        assert_eq!(configure_dac_clock(0x13, 0xA5, 192_000), Some((0x93, 0xA5)));
+    fn dac_clock_uses_datasheet_mclk2_for_playback_port() {
+        assert_eq!(configure_dac_clock(0x13, 0xA5, 44_100), Some((0x13, 0xA0)));
+        assert_eq!(configure_dac_clock(0x13, 0xA5, 96_000), Some((0x53, 0xA0)));
+        assert_eq!(configure_dac_clock(0x13, 0xA5, 192_000), Some((0x93, 0xA2)));
         assert_eq!(configure_dac_clock(0x13, 0xA5, 0), None);
     }
 
     #[test]
-    fn adc_clock_matches_linux_mode_and_mclk_selection() {
-        assert_eq!(configure_adc_clock(0x11, 0xA5, 44_100), Some((0x11, 0xA0)));
-        assert_eq!(configure_adc_clock(0x11, 0xA5, 96_000), Some((0x51, 0xA0)));
-        assert_eq!(configure_adc_clock(0x11, 0xA5, 192_000), Some((0x91, 0xA2)));
+    fn adc_clock_uses_datasheet_mclk1_for_capture_port() {
+        assert_eq!(configure_adc_clock(0x11, 0xA5, 44_100), Some((0x11, 0x85)));
+        assert_eq!(configure_adc_clock(0x11, 0xA5, 96_000), Some((0x51, 0x85)));
+        assert_eq!(configure_adc_clock(0x11, 0xA5, 192_000), Some((0x91, 0xA5)));
         assert_eq!(configure_adc_clock(0x11, 0xA5, 0), None);
     }
 
@@ -1107,4 +1238,23 @@ mod tests {
             Err(DmaConfigError::AddressExceeds32Bit)
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn headphone_presets_are_bounded_and_keep_default() {
+    assert_eq!(
+        [0, 1, 2, 3, 4, u32::MAX].map(headphone_dac_attenuation),
+        [8, 32, 14, 0, 8, 8]
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn codec_gain_encodings_preserve_neutral_and_bounds() {
+    assert_eq!([0, 24, 48, 49].map(mic_pga_register), [40, 0, 24, 0]);
+    assert_eq!(headphone_dac_pair(3, 0), (0, 24));
+    assert_eq!(headphone_dac_pair(3, 48), (24, 0));
+    assert_eq!(headphone_dac_pair(0, 24), (8, 8));
+    assert_eq!(headphone_dac_pair(1, u32::MAX), (32, 32));
 }
