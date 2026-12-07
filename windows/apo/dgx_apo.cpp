@@ -48,6 +48,21 @@ DWORD configured_makeup_db() noexcept {
     return db;
 }
 
+bool configured_eq(float (&gains)[10]) noexcept {
+    LONG values[10]{};
+    DWORD size = sizeof(values);
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\code34\\XonarDgxRust", L"EqBands",
+        RRF_RT_REG_BINARY | RRF_SUBKEY_WOW6464KEY, nullptr, values, &size) != ERROR_SUCCESS ||
+        size != sizeof(values)) return false;
+    for (LONG v : values) if (v < -12 || v > 12) return false;
+    bool active = false;
+    for (unsigned i = 0; i < 10; ++i) {
+        gains[i] = static_cast<float>(values[i]);
+        active |= values[i] != 0;
+    }
+    return active;
+}
+
 bool format(IAudioMediaType* type, UNCOMPRESSEDAUDIOFORMAT& f, bool input) noexcept {
     if (!type || FAILED(type->GetUncompressedAudioFormat(&f)) ||
         f.guidFormatType != kFloat || f.dwBytesPerSampleContainer != 4 ||
@@ -279,28 +294,30 @@ public:
             return diagnostic(L"Lock capacity", E_INVALIDARG, cap, out[0]->u32MaxFrameCount);
         const UINT32 ch = a.dwSamplesPerFrame;
         const UINT32 outputCh = b.dwSamplesPerFrame;
+        const DWORD db = configured_makeup_db();
+        float gains[10]{};
+        const bool eqActive = configured_eq(gains);
+        const bool useDsp = ch != 2 || db != 0 || eqActive;
         std::unique_ptr<float[]> stereo;
-        if (outputCh == 8) {
+        if (outputCh == 8 || (ch == 2 && useDsp)) {
             stereo.reset(new (std::nothrow) float[cap * 2]{});
             if (!stereo) return diagnostic(L"Lock stereo allocation", E_OUTOFMEMORY);
         }
-        if (ch != 2) {
+        if (useDsp) {
             std::unique_ptr<float[]> zero(new (std::nothrow) float[cap * ch]{});
             if (!zero) return diagnostic(L"Lock silence allocation", E_OUTOFMEMORY);
-            const float gains[10]{};
             const auto* profile = ch == 6 ? kProfile51 : kProfile71;
             const size_t size = ch == 6 ? sizeof(kProfile51) : sizeof(kProfile71);
             diagnostic(L"Lock DSP create enter", S_OK, ch, cap);
             context_ = dgx_apo_create(48000, ch, a.dwChannelMask, cap, profile, size, gains, 0.0f);
             diagnostic(L"Lock DSP create return", context_ ? S_OK : E_FAIL, ch, cap);
             if (!context_) return diagnostic(L"Lock DSP creation", E_FAIL, ch, outputCh);
-            const DWORD db = configured_makeup_db();
             if (dgx_apo_set_makeup_gain(context_, static_cast<float>(db)) != 0) {
                 dgx_apo_destroy(context_);
                 context_ = nullptr;
                 return diagnostic(L"Lock gain configuration", E_FAIL, db);
             }
-            diagnostic(L"Lock gain configuration", S_OK, db);
+            diagnostic(L"Lock gain configuration", S_OK, db, eqActive ? 1u : 0u);
             silence_ = std::move(zero);
         }
         stereo_ = std::move(stereo);
@@ -337,10 +354,10 @@ public:
         if (n > capacity_ || !dst.pBuffer ||
             (src.u32BufferFlags != BUFFER_VALID && src.u32BufferFlags != BUFFER_SILENT)) return;
         auto* output = reinterpret_cast<float*>(dst.pBuffer);
-        auto* binaural = output_channels_ == 8 ? stereo_.get() : output;
+        auto* binaural = stereo_ ? stereo_.get() : output;
         if (src.u32BufferFlags == BUFFER_VALID && !src.pBuffer) return;
         const auto* input = reinterpret_cast<const float*>(src.pBuffer);
-        if (channels_ == 2) {
+        if (!context_) {
             if (src.u32BufferFlags == BUFFER_SILENT) {
                 dst.u32BufferFlags = BUFFER_SILENT;
                 dst.u32ValidFrameCount = n;
@@ -364,6 +381,9 @@ public:
                 output[i * 8 + 1] = binaural[i * 2 + 1];
                 for (UINT32 j = 2; j < 8; ++j) output[i * 8 + j] = 0.0f;
             }
+        }
+        if (output_channels_ == 2 && binaural != output) {
+            std::memmove(output, binaural, n * 2 * sizeof(float));
         }
         if (processed_blocks_ != UINT32_MAX) ++processed_blocks_;
         dst.u32ValidFrameCount = n;
