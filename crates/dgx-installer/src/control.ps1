@@ -650,7 +650,7 @@ $pathDiag.Add_Click({
         [void][Windows.Forms.MessageBox]::Show($form,$report + [Environment]::NewLine + 'Copié dans le presse-papiers.','Lecture matérielle (aucune modification)','OK','Information')
     } catch { [void][Windows.Forms.MessageBox]::Show($form,$_.Exception.Message,'Diagnostic matériel','OK','Error') }
 })
-[void](Add-Label 'Relevé de configuration pendant la lecture. Ne mesure ni la tension analogique ni le gain de l’amplificateur.' 32 513 654 58 10 $muted)
+[void](Add-Label 'Relevé de configuration pendant la lecture. Ne mesure ni la tension analogique ni le gain de l''amplificateur.' 32 513 654 58 10 $muted)
 
 $page = $form
 $notice = Add-Label 'Appliquer en volume Windows bas. Matériel et DSP à chaud (lab).' 204 640 680 46 9 $muted
