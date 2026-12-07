@@ -370,6 +370,25 @@ pub unsafe extern "C" fn dgx_apo_update_live(context: *mut DgxContext, packed: u
     }
 }
 
+/// Return the actual settled snapshot, not merely the requested snapshot.
+/// Call after a successful non-empty audio block, on the processing owner.
+/// # Safety
+/// Exclusively owned valid context; no concurrent calls.
+#[no_mangle]
+pub unsafe extern "C" fn dgx_apo_live_settled(context: *const DgxContext) -> u64 {
+    if !aligned(context) {
+        return u64::MAX;
+    }
+    let ctx = unsafe { &*context };
+    ctx.live.as_ref().map_or(u64::MAX, |live| {
+        if live.ramp == 0 && !live.eq.is_transitioning() {
+            live.packed
+        } else {
+            u64::MAX
+        }
+    })
+}
+
 /// Read gain-reduction telemetry only after streaming has stopped.
 /// # Safety
 /// Context must be a live, exclusively owned handle. No concurrent processing.
@@ -541,6 +560,35 @@ mod tests {
         live.process(&mut [[0.01, 0.0]; 480]);
         assert!(live.bypass());
         assert_eq!(live.packed, flat);
+    }
+
+    #[test]
+    fn live_ack_waits_for_completed_transition_and_latest_snapshot() {
+        let flat = packed([0; 10], 0, false);
+        let mut bands = [0; 10];
+        bands[5] = 6;
+        let boosted = packed(bands, 6, false);
+        let gain = packed([0; 10], 12, false);
+        let gains = [0.0; 10];
+        let input = [0.01; 960];
+        let mut output = [0.0; 960];
+        unsafe {
+            let ctx = dgx_apo_create(48000, 2, 3, 480, ptr::null(), 0, gains.as_ptr(), 0.0);
+            assert!(!ctx.is_null());
+            assert_eq!(dgx_apo_enable_live(ctx, flat), 0);
+            assert_eq!(dgx_apo_update_live(ctx, boosted), 0);
+            assert_eq!(dgx_apo_live_settled(ctx), u64::MAX);
+            assert_eq!(dgx_apo_update_live(ctx, gain), 0); // deferred
+            assert_eq!(dgx_apo_process(ctx, input.as_ptr(), output.as_mut_ptr(), 240), 0);
+            assert_eq!(dgx_apo_live_settled(ctx), u64::MAX);
+            assert_eq!(dgx_apo_process(ctx, input.as_ptr(), output.as_mut_ptr(), 240), 0);
+            assert_eq!(dgx_apo_live_settled(ctx), boosted);
+            assert_eq!(dgx_apo_update_live(ctx, gain), 0);
+            assert_eq!(dgx_apo_live_settled(ctx), u64::MAX);
+            assert_eq!(dgx_apo_process(ctx, input.as_ptr(), output.as_mut_ptr(), 480), 0);
+            assert_eq!(dgx_apo_live_settled(ctx), gain);
+            dgx_apo_destroy(ctx);
+        }
     }
 
     #[test]

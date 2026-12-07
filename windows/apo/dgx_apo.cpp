@@ -86,13 +86,65 @@ class LiveSettings {
     HANDLE event_ = nullptr;
     PTP_WAIT wait_ = nullptr;
     bool closing_ = true;
+    alignas(8) volatile LONG64 settled_ = -1;
+    alignas(8) volatile LONG64 completed_ = 0;
+    PTP_TIMER ack_timer_ = nullptr;
+    HANDLE ack_event_ = nullptr;
+    uint64_t ack_target_ = 0;
+    LONG64 ack_baseline_ = 0;
+    ULONGLONG ack_deadline_ = 0;
+
+    // Control thread only: no kernel calls or logging in APOProcess.
+    void cancel_ack() noexcept {
+        if (ack_timer_) SetThreadpoolTimer(ack_timer_, nullptr, 0, 0);
+        if (ack_event_) { CloseHandle(ack_event_); ack_event_ = nullptr; }
+    }
+    static void CALLBACK check_ack(PTP_CALLBACK_INSTANCE, PVOID context, PTP_TIMER) noexcept {
+        auto* self = static_cast<LiveSettings*>(context);
+        AcquireSRWLockExclusive(&self->lock_);
+        if (!self->closing_ && self->ack_event_) {
+            const bool fresh = InterlockedCompareExchange64(&self->completed_, 0, 0) != self->ack_baseline_;
+            const auto actual = static_cast<uint64_t>(InterlockedCompareExchange64(&self->settled_, 0, 0));
+            if (fresh && actual == self->ack_target_) {
+                SetEvent(self->ack_event_);
+                self->cancel_ack();
+            } else if (GetTickCount64() >= self->ack_deadline_) {
+                self->cancel_ack();
+            }
+        }
+        ReleaseSRWLockExclusive(&self->lock_);
+    }
+    void request_ack(const BYTE* token, uint64_t target) noexcept {
+        cancel_ack();
+        if (!ack_timer_) return;
+        wchar_t name[64] = L"Global\\DgxDspAck-";
+        const wchar_t digits[] = L"0123456789abcdef";
+        constexpr size_t prefix = 17;
+        static_assert(sizeof(L"Global\\DgxDspAck-") / sizeof(wchar_t) - 1 == prefix);
+        for (size_t i = 0; i < 16; ++i) {
+            name[prefix + 2*i] = digits[token[i] >> 4];
+            name[prefix + 2*i + 1] = digits[token[i] & 15];
+        }
+        ack_event_ = OpenEventW(EVENT_MODIFY_STATE, FALSE, name);
+        if (!ack_event_) return;
+        ack_target_ = target;
+        ack_baseline_ = InterlockedCompareExchange64(&completed_, 0, 0);
+        ack_deadline_ = GetTickCount64() + 10000;
+        FILETIME due{};
+        ULARGE_INTEGER relative{};
+        relative.QuadPart = static_cast<ULONGLONG>(-1000000LL);
+        due.dwLowDateTime = relative.LowPart;
+        due.dwHighDateTime = relative.HighPart;
+        SetThreadpoolTimer(ack_timer_, &due, 100, 0);
+    }
 
     void read() noexcept {
-        LONG settings[13]{};
+        LONG settings[17]{};
         DWORD size = sizeof(settings), type = 0;
         if (RegQueryValueExW(key_, L"LiveDspSettings", nullptr, &type,
             reinterpret_cast<BYTE*>(settings), &size) != ERROR_SUCCESS ||
-            type != REG_BINARY || size != sizeof(settings) || settings[0] != 1 ||
+            type != REG_BINARY || !((size == 52 && settings[0] == 1) ||
+                (size == sizeof(settings) && settings[0] == 2)) ||
             settings[1] < 0 || settings[1] > 1 || settings[2] < 0 || settings[2] > 24) return;
         float gains[10]{};
         for (unsigned i = 0; i < 10; ++i) {
@@ -100,6 +152,8 @@ class LiveSettings {
             gains[i] = static_cast<float>(settings[i + 3]);
         }
         const auto value = pack_settings(settings[1] != 0, static_cast<DWORD>(settings[2]), gains);
+        if (settings[0] == 2) request_ack(reinterpret_cast<const BYTE*>(&settings[13]), value);
+        else cancel_ack();
         const auto old = InterlockedExchange64(&published_, static_cast<LONG64>(value));
         if (static_cast<uint64_t>(old) != value)
             diagnostic(L"Live settings published", S_OK, static_cast<UINT32>(value), static_cast<UINT32>(value >> 32));
@@ -122,11 +176,14 @@ public:
     bool start(uint64_t initial) noexcept {
         stop();
         InterlockedExchange64(&published_, static_cast<LONG64>(initial));
+        InterlockedExchange64(&settled_, -1);
+        InterlockedExchange64(&completed_, 0);
         if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\code34\\XonarDgxRust", 0,
             KEY_QUERY_VALUE | KEY_NOTIFY | KEY_WOW64_64KEY, &key_) != ERROR_SUCCESS) return false;
         event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
         wait_ = event_ ? CreateThreadpoolWait(changed, this, nullptr) : nullptr;
         if (!wait_) { read(); stop(); return false; }
+        ack_timer_ = CreateThreadpoolTimer(check_ack, this, nullptr);
         closing_ = false;
         if (!arm()) { read(); stop(); return false; }
         read();
@@ -136,15 +193,25 @@ public:
     uint64_t snapshot() noexcept {
         return static_cast<uint64_t>(InterlockedCompareExchange64(&published_, 0, 0));
     }
+    void mark_processed(uint64_t settled) noexcept {
+        InterlockedExchange64(&settled_, static_cast<LONG64>(settled));
+        InterlockedIncrement64(&completed_);
+    }
     void stop() noexcept {
         AcquireSRWLockExclusive(&lock_);
         closing_ = true;
         if (wait_) SetThreadpoolWait(wait_, nullptr, nullptr);
+        cancel_ack();
         ReleaseSRWLockExclusive(&lock_);
         if (wait_) {
             WaitForThreadpoolWaitCallbacks(wait_, TRUE);
             CloseThreadpoolWait(wait_);
             wait_ = nullptr;
+        }
+        if (ack_timer_) {
+            WaitForThreadpoolTimerCallbacks(ack_timer_, TRUE);
+            CloseThreadpoolTimer(ack_timer_);
+            ack_timer_ = nullptr;
         }
         if (key_) { RegCloseKey(key_); key_ = nullptr; }
         if (event_) { CloseHandle(event_); event_ = nullptr; }
@@ -474,6 +541,7 @@ public:
         if (output_channels_ == 2 && binaural != output) {
             std::memmove(output, binaural, n * 2 * sizeof(float));
         }
+        if (context_ && n != 0) settings_.mark_processed(dgx_apo_live_settled(context_));
         if (processed_blocks_ != UINT32_MAX) ++processed_blocks_;
         dst.u32ValidFrameCount = n;
         dst.u32BufferFlags = BUFFER_VALID;

@@ -1,4 +1,4 @@
-# Embedded in the signed lab installer. No polling, audio thread or boot changes.
+# Embedded in the signed lab installer. Bounded acknowledgment wait, no boot changes.
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -110,6 +110,16 @@ if ($null -ne $key) {
             [Buffer]::BlockCopy($blob,0,$decoded,0,40)
             if (@($decoded | Where-Object { $_ -lt -12 -or $_ -gt 12 }).Count -eq 0) { $currentBands = $decoded }
         }
+        $live = $key.GetValue('LiveDspSettings',$null)
+        if ($live -is [byte[]] -and ($live.Length -eq 52 -or $live.Length -eq 68)) {
+            $decoded = [int[]]::new(13)
+            [Buffer]::BlockCopy($live,0,$decoded,0,52)
+            if ((($live.Length -eq 52 -and $decoded[0] -eq 1) -or ($live.Length -eq 68 -and $decoded[0] -eq 2)) -and $decoded[1] -ge 0 -and $decoded[1] -le 1 -and $decoded[2] -ge 0 -and $decoded[2] -le 24 -and @($decoded[3..12] | Where-Object { $_ -lt -12 -or $_ -gt 12 }).Count -eq 0) {
+                $currentDirect = $decoded[1]
+                $current = $decoded[2]
+                $currentBands = [int[]]$decoded[3..12]
+            }
+        }
     } finally { $key.Dispose() }
 }
 
@@ -210,7 +220,7 @@ for ($i=0; $i -lt $names.Count; $i++) {
         }
     })
 }
-[void](Add-Label '0.1.12 · LAB' 22 546 135 30 9 $muted)
+[void](Add-Label ($env:DGX_CONTROL_VERSION + ' · LAB') 22 546 135 30 9 $muted)
 
 $page = $pages['Écoute']
 [void](Add-Label 'Écoute' 30 23 650 38 25)
@@ -346,11 +356,35 @@ $page = $pages['Système']
 $sound = Add-Button 'Périphériques audio' 32 226 208
 $sound.Add_Click({ Start-Process -FilePath "$env:SystemRoot\System32\control.exe" -ArgumentList 'mmsys.cpl' })
 [void](Add-Label 'Temps réel' 32 286 650 26 12)
-[void](Add-Label 'Pas de visualiseur permanent, ni de timer de suivi, ni d''accès au registre dans APOProcess. La latence physique reste à mesurer.' 32 318 654 58 10 $muted)
+[void](Add-Label 'Pas de visualiseur permanent ni d''accès au registre dans APOProcess. Confirmation DSP limitée à dix secondes. La latence physique reste à mesurer.' 32 318 654 58 10 $muted)
 [void](Add-Label 'Monitoring matériel et réglage DMA : non exposés tant que routage et stabilité ne sont pas validés.' 32 391 654 55 10 $muted)
 
 $page = $form
-$notice = Add-Label 'Appliquer en volume Windows bas. Matériel et DSP à chaud (lab).' 204 515 662 38 10 $muted
+$notice = Add-Label 'Appliquer en volume Windows bas. Matériel et DSP à chaud (lab).' 204 510 680 46 9 $muted
+$script:codecStatus = 'Codec : non vérifié.'
+$script:dspStatus = 'DSP : non vérifié.'
+$script:dspAck = $null
+$script:dspDeadline = [datetime]::MinValue
+$ackTimer = New-Object Windows.Forms.Timer
+$ackTimer.Interval = 100
+function Update-Notice {
+    $notice.Text = $script:codecStatus + [Environment]::NewLine + $script:dspStatus
+}
+function Close-DspAck {
+    $ackTimer.Stop()
+    if ($null -ne $script:dspAck) { $script:dspAck.Dispose(); $script:dspAck = $null }
+}
+$ackTimer.Add_Tick({
+    if ($null -eq $script:dspAck) { Close-DspAck; return }
+    if ($script:dspAck.WaitOne(0)) {
+        $script:dspStatus = 'DSP : confirmé par un flux traité, transition terminée.'
+        Close-DspAck
+    } elseif ([datetime]::UtcNow -ge $script:dspDeadline) {
+        $script:dspStatus = 'DSP : publié, non confirmé (jouer un son puis réappliquer).'
+        Close-DspAck
+    }
+    Update-Notice
+})
 $apply = Add-Button 'Appliquer' 640 556 106 34
 $apply.BackColor = $accent
 $apply.ForeColor = $bg
@@ -361,30 +395,78 @@ $apply.Add_Click({
         $answer = [Windows.Forms.MessageBox]::Show($form,'Le niveau peut augmenter fortement. Baissez le volume Windows avant de continuer.','Réglages audio','OKCancel','Warning')
         if ($answer -ne 'OK') { return }
     }
+    # Independent DSP and codec paths: publish DSP even if codec is unavailable.
+    Close-DspAck
+    $script:dspStatus = 'DSP : publication en cours.'
+    $script:codecStatus = 'Codec : commande en cours.'
+    Update-Notice
+    $notice.Refresh()
+    $bandValues = [int[]]@($sliders | ForEach-Object { $_.Value })
+    $token = [Guid]::NewGuid().ToByteArray()
+    $ackAvailable = $false
     try {
-        $codec = [DgxCodecControl]::Apply($devices[0].InstanceId,$modeBox.SelectedIndex,$balance.Value,$mic.Value)
+        $hex = -join @($token | ForEach-Object { $_.ToString('x2') })
+        $security = New-Object System.Security.AccessControl.EventWaitHandleSecurity
+        $me = [Security.Principal.WindowsIdentity]::GetCurrent().User
+        $security.AddAccessRule([Security.AccessControl.EventWaitHandleAccessRule]::new($me,[Security.AccessControl.EventWaitHandleRights]::FullControl,[Security.AccessControl.AccessControlType]::Allow))
+        foreach ($sid in @('S-1-5-19','S-1-5-18')) {
+            $identity = [Security.Principal.SecurityIdentifier]::new($sid)
+            $security.AddAccessRule([Security.AccessControl.EventWaitHandleAccessRule]::new($identity,[Security.AccessControl.EventWaitHandleRights]::Modify,[Security.AccessControl.AccessControlType]::Allow))
+        }
+        $created = $false
+        $script:dspAck = [Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,('Global\DgxDspAck-' + $hex),[ref]$created,$security)
+        if (-not $created) { throw 'Événement de confirmation déjà présent.' }
+        $ackAvailable = $true
+    } catch { Close-DspAck }
+    try {
         $write = $root.CreateSubKey($keyName)
         try {
+            $protocol = if ($ackAvailable) { 2 } else { 1 }
+            [int[]]$liveValues = @($protocol; $processing.SelectedIndex; $slider.Value; $bandValues)
+            $length = if ($ackAvailable) { 68 } else { 52 }
+            $liveBytes = [byte[]]::new($length)
+            [Buffer]::BlockCopy($liveValues,0,$liveBytes,0,52)
+            if ($ackAvailable) { [Buffer]::BlockCopy($token,0,$liveBytes,52,16) }
+            $write.SetValue('LiveDspSettings',$liveBytes,[Microsoft.Win32.RegistryValueKind]::Binary)
+            $script:current = $slider.Value
+            $script:currentDirect = $processing.SelectedIndex
+            $script:currentBands = $bandValues
+            $script:dspStatus = 'DSP : publié, confirmation indisponible.'
+            if ($ackAvailable) {
+                $script:dspStatus = 'DSP : publié, en attente d''un flux traité.'
+                $script:dspDeadline = [datetime]::UtcNow.AddSeconds(10)
+                $ackTimer.Start()
+            }
             $write.SetValue('MakeupGainDb',[int]$slider.Value,[Microsoft.Win32.RegistryValueKind]::DWord)
-            $write.SetValue('HeadphoneMode',[int]$modeBox.SelectedIndex,[Microsoft.Win32.RegistryValueKind]::DWord)
             $write.SetValue('DirectStereo',[int]$processing.SelectedIndex,[Microsoft.Win32.RegistryValueKind]::DWord)
-            $write.SetValue('DacBalanceCode',[int]$balance.Value,[Microsoft.Win32.RegistryValueKind]::DWord)
-            $write.SetValue('MicGainCode',[int]$mic.Value,[Microsoft.Win32.RegistryValueKind]::DWord)
-            $bandValues = [int[]]@($sliders | ForEach-Object { $_.Value })
             $bytes = [byte[]]::new(40)
             [Buffer]::BlockCopy($bandValues,0,$bytes,0,40)
             $write.SetValue('EqBands',$bytes,[Microsoft.Win32.RegistryValueKind]::Binary)
-            [int[]]$liveValues = @(1; $processing.SelectedIndex; $slider.Value; $bandValues)
-            $liveBytes = [byte[]]::new(52)
-            [Buffer]::BlockCopy($liveValues,0,$liveBytes,0,52)
-            $write.SetValue('LiveDspSettings',$liveBytes,[Microsoft.Win32.RegistryValueKind]::Binary)
         } finally { $write.Dispose() }
-        $script:current = $slider.Value
+    } catch {
+        if ($script:dspStatus -eq 'DSP : publication en cours.') {
+            Close-DspAck
+            $script:dspStatus = 'DSP : échec de publication : ' + $_.Exception.Message
+        } else {
+            $script:dspStatus += ' Sauvegarde legacy incomplète.'
+        }
+    }
+    try {
+        $codec = [DgxCodecControl]::Apply($devices[0].InstanceId,$modeBox.SelectedIndex,$balance.Value,$mic.Value)
         $script:currentMode = $modeBox.SelectedIndex
         $script:currentMic = $mic.Value
         $script:currentBalance = $balance.Value
-        $notice.Text = ('Codec confirmé : DAC A/B {0:X2}/{1:X2}, PGA A/B {2:X2}/{3:X2}. DSP : paramètres publiés.' -f $codec[0],$codec[1],$codec[2],$codec[3])
-    } catch { [void][Windows.Forms.MessageBox]::Show($form,$_.Exception.Message,'Erreur','OK','Error') }
+        $script:codecStatus = ('Codec confirmé : DAC A/B {0:X2}/{1:X2}, PGA A/B {2:X2}/{3:X2}.' -f $codec[0],$codec[1],$codec[2],$codec[3])
+        try {
+            $write = $root.CreateSubKey($keyName)
+            try {
+                $write.SetValue('HeadphoneMode',[int]$currentMode,[Microsoft.Win32.RegistryValueKind]::DWord)
+                $write.SetValue('DacBalanceCode',[int]$currentBalance,[Microsoft.Win32.RegistryValueKind]::DWord)
+                $write.SetValue('MicGainCode',[int]$currentMic,[Microsoft.Win32.RegistryValueKind]::DWord)
+            } finally { $write.Dispose() }
+        } catch { $script:codecStatus += ' Sauvegarde incomplète.' }
+    } catch { $script:codecStatus = 'Codec : non confirmé : ' + $_.Exception.Message }
+    Update-Notice
 })
 $pages['Écoute'].Visible = $true
 $buttons['Écoute'].BackColor = $accent
@@ -392,8 +474,9 @@ $buttons['Écoute'].ForeColor = $bg
 try {
     try {
         $actual = [DgxCodecControl]::Read($devices[0].InstanceId)
-        $notice.Text = ('Codec actuel : DAC A/B {0:X2}/{1:X2}, PGA A/B {2:X2}/{3:X2}.' -f $actual[0],$actual[1],$actual[2],$actual[3])
-    } catch { $notice.Text = 'Lecture codec indisponible : ' + $_.Exception.Message }
+        $script:codecStatus = ('Codec actuel : DAC A/B {0:X2}/{1:X2}, PGA A/B {2:X2}/{3:X2}.' -f $actual[0],$actual[1],$actual[2],$actual[3])
+    } catch { $script:codecStatus = 'Lecture codec indisponible : ' + $_.Exception.Message }
+    Update-Notice
     [void]$form.ShowDialog()
 }
-finally { $form.Dispose(); $root.Dispose() }
+finally { Close-DspAck; $ackTimer.Dispose(); $form.Dispose(); $root.Dispose() }
