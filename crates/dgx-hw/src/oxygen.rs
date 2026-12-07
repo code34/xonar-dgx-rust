@@ -330,6 +330,16 @@ pub const CS4245_REGISTERS: [Cs4245Register; 15] = [
 /// byte-for-byte copy of the Linux defaults. None means read and retain the
 /// codec's current value. The AUX output and input-mux choices need board-level
 /// validation before exposing them as user-selectable controls.
+/// CS4245 DAC attenuation in half-dB steps. Mode 0 retains the tested default.
+pub const fn headphone_dac_attenuation(mode: u32) -> u8 {
+    match mode {
+        1 => 0x20, // VOIP: -16 dB
+        2 => 0x0e, // Pro-gaming: -7 dB
+        3 => 0x00, // Exciter: 0 dB
+        _ => 0x08, // existing -4 dB default
+    }
+}
+
 pub const fn cs4245_initial_overrides() -> [Option<u8>; 17] {
     let mut values = [None; 17];
     values[0x02] = Some(0x00);
@@ -419,8 +429,15 @@ impl Cs4245Shadow {
 
 impl<I: RegisterIo> OxygenController<I> {
     pub fn initialize_dgx_cs4245(&mut self) -> Result<Cs4245Shadow, SpiError> {
+        self.initialize_dgx_cs4245_with_mode(0)
+    }
+
+    fn initialize_dgx_cs4245_with_mode(&mut self, mode: u32) -> Result<Cs4245Shadow, SpiError> {
         let mut shadow = Cs4245Shadow::read_from(self)?;
         shadow.apply_dgx_defaults();
+        let attenuation = headphone_dac_attenuation(mode);
+        shadow.values[Cs4245Register::DacAControl as usize] = attenuation;
+        shadow.values[Cs4245Register::DacBControl as usize] = attenuation;
         shadow.write_to(self)?;
         Ok(shadow)
     }
@@ -428,6 +445,10 @@ impl<I: RegisterIo> OxygenController<I> {
     /// Run the documented DGX codec and anti-pop GPIO startup sequence.
     /// The caller must invoke this at a context where a millisecond sleep is legal.
     pub fn initialize_dgx(&mut self) -> Result<Cs4245Shadow, SpiError> {
+        self.initialize_dgx_with_mode(0)
+    }
+
+    pub fn initialize_dgx_with_mode(&mut self, mode: u32) -> Result<Cs4245Shadow, SpiError> {
         // Put the Oxygen controller into the same quiescent baseline used by
         // the upstream Linux driver before touching the board codecs.
         let function = self.io.read8(reg::FUNCTION);
@@ -458,7 +479,7 @@ impl<I: RegisterIo> OxygenController<I> {
         self.io.write8(reg::ADC_MONITOR, 0x00);
         self.io.write8(reg::A_MONITOR_ROUTING, 0xE4);
 
-        let shadow = self.initialize_dgx_cs4245()?;
+        let shadow = self.initialize_dgx_cs4245_with_mode(mode)?;
         self.io
             .write16(reg::GPIO_CONTROL, DGX_POWER_ON_PLAN.gpio_direction);
         self.io
@@ -1182,4 +1203,13 @@ mod tests {
             Err(DmaConfigError::AddressExceeds32Bit)
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn headphone_presets_are_bounded_and_keep_default() {
+    assert_eq!(
+        [0, 1, 2, 3, 4, u32::MAX].map(headphone_dac_attenuation),
+        [8, 32, 14, 0, 8, 8]
+    );
 }
