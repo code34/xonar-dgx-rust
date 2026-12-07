@@ -123,7 +123,11 @@ fn decode_live(packed: u64, _channels: usize) -> Option<LiveSettings> {
             strength: 0.0,
         });
     }
-    Some(LiveSettings { bands, db, strength })
+    Some(LiveSettings {
+        bands,
+        db,
+        strength,
+    })
 }
 
 struct LiveDsp {

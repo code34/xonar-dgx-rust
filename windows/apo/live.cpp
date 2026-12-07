@@ -689,8 +689,8 @@ int wmain(int argc, wchar_t** argv) {
             if (q.push({})) return 1;
             for (UINT i=0;i<Capacity;++i) if (!q.pop(f)||f[0]!=float(i)||f[1]!=-float(i)) return 1;
             if (q.pop(f)||f!=Frame{}||!q.push({1,2})||!q.pop(f)||f!=Frame{1,2}) return 1;
-            const auto f = stereo_float_format(48000);
-            if (f.Format.nAvgBytesPerSec != 384000 || mask(f.Format) != 3) return 1;
+            const auto format = stereo_float_format(48000);
+            if (format.Format.nAvgBytesPerSec != 384000 || mask(format.Format) != 3) return 1;
             const float mono[] = {0.5f};
             const float stereo[] = {2.0f, -2.0f};
             if (capture_frame(mono,1) != Frame{0.5f,0.5f} ||

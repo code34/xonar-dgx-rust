@@ -1,7 +1,7 @@
 use std::{
     env, fs,
-    path::{Path, PathBuf},
     io::Write,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{SystemTime, UNIX_EPOCH},
 };

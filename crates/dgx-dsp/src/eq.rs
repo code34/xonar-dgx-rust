@@ -170,7 +170,10 @@ impl EqPresetBank {
         }
         let mut totals = [0.0_f32; RESPONSE_INTERVALS];
         for (i, g) in gains.iter().enumerate() {
-            for (total, bound) in totals.iter_mut().zip(&self.bounds[i * 25 + (*g + 12) as usize]) {
+            for (total, bound) in totals
+                .iter_mut()
+                .zip(&self.bounds[i * 25 + (*g + 12) as usize])
+            {
                 *total += *bound;
             }
         }
