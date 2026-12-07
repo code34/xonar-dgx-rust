@@ -885,12 +885,15 @@ STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::DataRangeIntersection(
     // ranges negotiate the actual discrete channel count; no eight-channel
     // hardware speaker mode is advertised in the baseline build.
     const ULONG channels = supported->MaximumChannels;
+#ifndef DGX_VIRTUAL_HEADPHONE
+    // Keep the baseline stereo and capture fallback unchanged.
     if (channels == 2) {
         return STATUS_NOT_IMPLEMENTED;
     }
+#endif
     if (channels != 6
 #ifdef DGX_VIRTUAL_HEADPHONE
-        && channels != 8
+        && channels != 2 && channels != 8
 #endif
     ) {
         return STATUS_NO_MATCH;
