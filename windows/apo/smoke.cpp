@@ -205,6 +205,19 @@ int wmain(int argc, wchar_t** argv) {
         Media input(channels, channels == 2 ? 3 : channels == 6 ? 0x3f : 0x63f);
         Media output(outputChannels, outputChannels == 8 ? 0x63f : 3), bad(2, 3, 44100);
         IAudioMediaType* supported = nullptr;
+        // Exact-support probes need not request an output media-type pointer.
+        CHECK(apo->IsInputFormatSupported(&output, &input, nullptr) == S_OK);
+        CHECK(apo->IsOutputFormatSupported(&input, &output, nullptr) == S_OK);
+        CHECK(apo->IsInputFormatSupported(nullptr, &input, nullptr) == S_OK);
+        CHECK(apo->IsOutputFormatSupported(nullptr, &output, nullptr) == S_OK);
+        IAudioMediaType* unchanged = &input;
+        CHECK(apo->IsInputFormatSupported(&output, nullptr, &unchanged) == APOERR_FORMAT_NOT_SUPPORTED);
+        CHECK(unchanged == &input);
+        APO_REG_PROPERTIES* properties = nullptr;
+        CHECK(apo->GetRegistrationProperties(&properties) == S_OK && properties);
+        CHECK(properties->clsid == clsid && properties->u32NumAPOInterfaces == 1);
+        CHECK(properties->iidAPOInterfaceList[0] == __uuidof(IAudioProcessingObject));
+        CoTaskMemFree(properties);
         CHECK(apo->IsInputFormatSupported(&output, &input, &supported) == S_OK);
         CHECK(supported == &input);
         supported->Release();
