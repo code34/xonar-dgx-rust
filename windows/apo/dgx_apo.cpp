@@ -39,6 +39,15 @@ HRESULT diagnostic(const wchar_t* stage, HRESULT hr, UINT32 a = 0, UINT32 b = 0)
     return hr;
 }
 
+// Read only at graph preparation. No registry I/O in APOProcess.
+DWORD configured_makeup_db() noexcept {
+    DWORD db = 0, size = sizeof(db);
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\code34\\XonarDgxRust", L"MakeupGainDb",
+        RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6464KEY, nullptr, &db, &size) != ERROR_SUCCESS || db > 24)
+        return 0;
+    return db;
+}
+
 bool format(IAudioMediaType* type, UNCOMPRESSEDAUDIOFORMAT& f, bool input) noexcept {
     if (!type || FAILED(type->GetUncompressedAudioFormat(&f)) ||
         f.guidFormatType != kFloat || f.dwBytesPerSampleContainer != 4 ||
@@ -285,6 +294,13 @@ public:
             context_ = dgx_apo_create(48000, ch, a.dwChannelMask, cap, profile, size, gains, 0.0f);
             diagnostic(L"Lock DSP create return", context_ ? S_OK : E_FAIL, ch, cap);
             if (!context_) return diagnostic(L"Lock DSP creation", E_FAIL, ch, outputCh);
+            const DWORD db = configured_makeup_db();
+            if (dgx_apo_set_makeup_gain(context_, static_cast<float>(db)) != 0) {
+                dgx_apo_destroy(context_);
+                context_ = nullptr;
+                return diagnostic(L"Lock gain configuration", E_FAIL, db);
+            }
+            diagnostic(L"Lock gain configuration", S_OK, db);
             silence_ = std::move(zero);
         }
         stereo_ = std::move(stereo);
@@ -299,6 +315,7 @@ public:
         if (!locked_) return E_UNEXPECTED;
         // Lock/Unlock are control calls; the engine has stopped APOProcess.
         diagnostic(L"ProcessedBlocks", S_OK, processed_blocks_, processing_errors_);
+        if (context_) diagnostic(L"GainLimitedFrames", S_OK, dgx_apo_limited_frames(context_));
         clear();
         return diagnostic(L"UnlockForProcess", S_OK);
     }
