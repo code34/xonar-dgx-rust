@@ -5,6 +5,7 @@
 #include <mmdeviceapi.h>
 #include <audioclient.h>
 #include <endpointvolume.h>
+#include <devicetopology.h>
 #include <functiondiscoverykeys_devpkey.h>
 #include <wrl/client.h>
 #include <algorithm>
@@ -16,6 +17,8 @@
 #include <cstdlib>
 #include <stdexcept>
 #include <string>
+#include <set>
+#include <vector>
 using Microsoft::WRL::ComPtr;
 namespace {
 constexpr UINT32 Rate=48000, Frames=Rate*5, Ramp=Rate/100;
@@ -62,6 +65,92 @@ void info(IMMDevice* d) {
     auto c=client(d); auto f=pcm();
     std::wprintf(L"  Exclusive stereo PCM16/48k support: 0x%08lx\n",(unsigned long)c->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE,&f,nullptr));
 }
+// Read only the documented control topology. No vendor IOCTLs, no
+// setting changes, no playback. Only follow the selected render route.
+void topology(IMMDevice* d) {
+    info(d);
+    ComPtr<IDeviceTopology> endpoint;
+    check(d->Activate(__uuidof(IDeviceTopology),CLSCTX_ALL,nullptr,
+        reinterpret_cast<void**>(endpoint.GetAddressOf())),"activate device topology");
+    UINT count=0; check(endpoint->GetConnectorCount(&count),"connector count");
+    std::vector<ComPtr<IPart>> pending;
+    for(UINT i=0;i<count && i<64;++i) {
+        ComPtr<IConnector> connector, peer;
+        if(FAILED(endpoint->GetConnector(i,&connector)) ||
+            FAILED(connector->GetConnectedTo(&peer))) continue;
+        ComPtr<IPart> part;
+        if(SUCCEEDED(peer.As(&part))) pending.push_back(part);
+    }
+    std::set<std::wstring> seen;
+    UINT volumes=0,mutes=0,visited=0;
+    while(!pending.empty() && visited<256) {
+        auto part=pending.back(); pending.pop_back();
+        LPWSTR global=nullptr, label=nullptr;
+        if(FAILED(part->GetGlobalId(&global)) || !global) {
+            CoTaskMemFree(global);
+            continue;
+        }
+        const std::wstring id=global; CoTaskMemFree(global);
+        if(!seen.insert(id).second) continue;
+        ++visited;
+        UINT local=0; GUID subtype{};
+        part->GetLocalId(&local); part->GetSubType(&subtype);
+        part->GetName(&label);
+        wchar_t guid[40]{};
+        StringFromGUID2(subtype,guid,40);
+        std::wprintf(L"  PART local=0x%08x %ls subtype=%ls\n",local,
+            label?label:L"(unnamed)",guid);
+        CoTaskMemFree(label);
+        // Activate only interfaces explicitly advertised by the part.
+        UINT controls=0;
+        if(SUCCEEDED(part->GetControlInterfaceCount(&controls))) {
+            for(UINT i=0;i<controls && i<64;++i) {
+                ComPtr<IControlInterface> control; GUID iid{};
+                if(FAILED(part->GetControlInterface(i,&control)) ||
+                    FAILED(control->GetIID(&iid))) continue;
+                if(iid==__uuidof(IAudioVolumeLevel)) {
+                    ComPtr<IAudioVolumeLevel> v;
+                    HRESULT hr=part->Activate(CLSCTX_ALL,iid,
+                        reinterpret_cast<void**>(v.GetAddressOf()));
+                    if(FAILED(hr)) {
+                        std::wprintf(L"    VOLUME read failed: 0x%08lx\n",(unsigned long)hr);
+                        continue;
+                    }
+                    ++volumes;
+                    UINT ch=0;
+                    if(SUCCEEDED(v->GetChannelCount(&ch))) {
+                        for(UINT j=0;j<ch && j<32;++j) {
+                            float db=0,lo=0,hi=0,step=0;
+                            const HRESULT level=v->GetLevel(j,&db);
+                            const HRESULT range=v->GetLevelRange(j,&lo,&hi,&step);
+                            if(SUCCEEDED(level)&&SUCCEEDED(range))
+                                std::wprintf(L"    VOLUME ch=%u level=%.3f dB range=%.3f..%.3f step=%.3f\n",j,db,lo,hi,step);
+                            else std::wprintf(L"    VOLUME ch=%u read failed: level=0x%08lx range=0x%08lx\n",j,(unsigned long)level,(unsigned long)range);
+                        }
+                    }
+                } else if(iid==__uuidof(IAudioMute)) {
+                    ComPtr<IAudioMute> m; BOOL muted=FALSE;
+                    HRESULT hr=part->Activate(CLSCTX_ALL,iid,
+                        reinterpret_cast<void**>(m.GetAddressOf()));
+                    if(SUCCEEDED(hr)) hr=m->GetMute(&muted);
+                    if(SUCCEEDED(hr)) { ++mutes; std::wprintf(L"    MUTE %ls\n",muted?L"on":L"off"); }
+                    else std::wprintf(L"    MUTE read failed: 0x%08lx\n",(unsigned long)hr);
+                }
+            }
+        }
+        ComPtr<IPartsList> upstream;
+        if(SUCCEEDED(part->EnumPartsIncoming(&upstream))) {
+            UINT n=0;
+            if(SUCCEEDED(upstream->GetCount(&n))) for(UINT i=0;i<n&&i<64&&pending.size()<256;++i) {
+                ComPtr<IPart> p;
+                if(SUCCEEDED(upstream->GetPart(i,&p))) pending.push_back(p);
+            }
+        }
+    }
+    std::wprintf(L"  TOPOLOGY SUMMARY: parts=%u volume_controls=%u mute_controls=%u; %ls\n",
+        visited,volumes,mutes,pending.empty()?L"upstream walk complete":L"bounded walk incomplete");
+    if(!visited) std::wprintf(L"  No connected adapter parts exposed; not evidence of no hardware controls.\n");
+}
 void stats() {
     double sum=0; int pk=0;
     for(UINT32 i=0;i<Frames;i++){int v=sample(i);pk=std::max(pk,std::abs(v));sum+=double(v)*v;}
@@ -69,7 +158,7 @@ void stats() {
     if(pk>520||pk<510||sample(0)!=0||sample(Frames-1)!=0||sample(Frames)!=0) throw std::runtime_error("reference sample self-test failed");
 }
 void play(IMMDevice* d) {
-    std::wstring n=name(d),lower=n;
+    std::wstring lower=name(d);
     for(auto& c:lower)c=static_cast<wchar_t>(towlower(c));
     if(lower.find(L"xonar dgx")==std::wstring::npos) throw std::runtime_error("Refusing non-DGX endpoint");
     info(d); stats(); std::fflush(stdout);
@@ -106,8 +195,14 @@ int wmain(int argc,wchar_t** argv) {
         ComPtr<IMMDeviceCollection> ds;check(en->EnumAudioEndpoints(eRender,DEVICE_STATE_ACTIVE,&ds),"enumerate");
         UINT count=0;check(ds->GetCount(&count),"count");
         if(argc==2&&!wcscmp(argv[1],L"--list")){for(UINT i=0;i<count;++i){std::wprintf(L"[%u] ",i);info(get(ds.Get(),i).Get());}return 0;}
-        if(argc==3&&!wcscmp(argv[1],L"--tone")){wchar_t* end=nullptr;unsigned long i=wcstoul(argv[2],&end,10);if(!end||end==argv[2]||*end||i>=count)throw std::runtime_error("Invalid endpoint index");play(get(ds.Get(),static_cast<UINT>(i)).Get());return 0;}
-        std::puts("Usage: DgxExciterReference.exe --list | --tone INDEX | --self-test. Exclusive mode may bypass Windows software volume; do not wear headphones on the first trial.");
+        if(argc==3&&(!wcscmp(argv[1],L"--tone")||!wcscmp(argv[1],L"--topology"))){
+            wchar_t* end=nullptr;unsigned long i=wcstoul(argv[2],&end,10);
+            if(!end||end==argv[2]||*end||i>=count)throw std::runtime_error("Invalid endpoint index");
+            auto d=get(ds.Get(),static_cast<UINT>(i));
+            if(!wcscmp(argv[1],L"--tone")) play(d.Get()); else topology(d.Get());
+            return 0;
+        }
+        std::puts("Usage: DgxExciterReference.exe --list | --topology INDEX | --tone INDEX | --self-test. Exclusive mode may bypass Windows software volume; do not wear headphones on the first trial.");
         return 2;
     } catch(const std::exception& e){std::fprintf(stderr,"%s\n",e.what());return 1;}
 }
