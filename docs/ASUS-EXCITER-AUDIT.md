@@ -106,3 +106,29 @@ Dump_BM8788 string referenced at 0x32acc3 and value stored at 0x32ad07 (full har
 
 ### Verification
 15 local static anchor checks passed against the exact kernel image, including eight-channel trim dispatch and independent CS4245 generic callback targets. No installation, binary redistribution, hardware writes or gain change. Separate SPI protocol CI for a92443f passed (run 47939693418); Windows native APO run 47939693522 failed, cause not established in this audit.
+
+
+## Continued audit: eight-channel software gain and exclusive path (2026-12-08)
+
+Source: original cmudaxp64.sys, SHA256 29f539a3ce770d9b719fcdf055fccd46353fc2a3752dcae95f3c171cb40d1a44. All addresses below are preferred image VAs. Static disassembly; no code execution on the card.
+
+### Resolving the downstream engine
+
+- The topology interface vtable 0x20df90 slot +0x28 (0x20dfb8 -> 0x301ca8) returns full topology +0x2d0, populated at 0x30236f..0x302376 by factory 0x1c0010. Factory calls constructor 0x1c2600, initializer 0x1c07a0 and queries IID dd8cf725-08d5-45e4-a2e5-36af3aea85e4. QI 0x1c02f0 returns engine full +0x610 (at 0x1c0343..0x1c037e). Constructor 0x1c263b installs vtable 0x1ea790 at that offset.
+- Consequently the call at 0x312fe9 (slot +0x50) resolves via 0x1ea7e0 to 0x1c0b60. It stores eight Q16.16 dB values at offsets +0x520..0x53c of engine's subordinate object (engine full +0x68), and marks +0x508 dirty. The object is allocated via 0x40120 at 0x1c07dc and stored at 0x1c07e8.
+- 0x40b60 returns the volume array and clears dirty flags. 0x1c7d60 converts eight levels to coefficients stored at stream processor +0x244..0x260; call at 0x1c82ed to 0x38c10 copies them to processing state +0x90.
+- 0x44510 also reads front L/R +0x520/+0x524, calls 0x1c5bd0 at 0x44561/0x44586, converts with scale 1/1024, multiplies by other channel gains (+0x80/+0x88 initially unity), then applies signed PCM16 multiplication at 0x44726. The examined conversion truncates and writes the low word; do not assume saturation or absence of upstream clipping.
+- Conversion routine 0x1c5bd0 uses table 0x222390, clamps <= -100 dB to zero and >= +23 dB to 0x3880. Integer dB lookup results are shifted right by eight and normalized by 1024 (double constant at 0x212588, float at 0x2127c8). Extracted values: -20 dB table 26214 -> 102/1024; -7 dB 117095 -> 457/1024; 0 dB 262144 -> 1024/1024; +6 dB 523046 -> 2043/1024; +12 dB 1043614 -> 4076/1024. This proves a positive software gain capability, not its use on the DGX exclusive path.
+
+### Master attenuation mask and numerical limitation
+
+- Hardware QI for IID at 0x1f6e78 returns full hardware +0x10. Its vtable 0x2113a0 slot +0x30 resolves to capability function 0x32b79c. Topology initialization at 0x2f72be..0x2f72d5 passes output pointer topology interface +0x440 (full +0x448) and selector. Both selector 0 and 1 branches store 0xff at output +4 (0x32b81e and 0x32b990). At 0x302640 full topology +0x44c is read into r9d for constructor 0x3128ec; this saves the mask at +0x38. This supports initialized mask 0xff; later indirect mutation not excluded.
+- Routine 0x312e48 tests mask bits and adds master L/R to corresponding channel trims. The +12 dB trim ceiling is not a guaranteed default. No WaveOutVolL/R default was found in the inspected archive INF/INI/REG/XML files. Registry values on the live PC remain unknown.
+- Conditional prediction: if the observed Windows ASUS master level (-16.796 dB) equals the internal master used by this class, and the mask remains 0xff, maximum trim yields -4.796 dB (~0.576 amplitude). That cannot, by itself, explain ASUS sounding louder than Rust at unity using otherwise identical electrical output. Actual live master mapping, trims, path selection and electrical output remain unverified.
+
+### Exclusive buffering
+
+- Exclusive object allocates a circular system buffer via 0x32890b..0x32890f -> 0x314c98 (out pointer object +0x60). Constructor 0x314d70 installs primary vtable 0x20f710 and secondary 0x20f750 at +8; QI 0x1e3b4 returns primary interface for IID at 0x1f6e28.
+- Primary vtable +0x18 -> 0x1e414 (returns raw buffer), +0x28 -> 0x1e438 (updates cursor at buffer +4, no sample math). These resolve virtual calls 0x336f7/0x3379d in the previously inspected exclusive copy routine. That routine uses 0x38520 for copying and 0x33594 for width conversion; equal PCM widths take the no-conversion branch.
+- Final transfer at 0x33932/0x3396d is via exclusive object's +0x58 interface (obtained by QI at 0x3287d1..0x3287d8 using IID at 0x1f6d28), slot +0x68. Actual concrete DMA implementation not yet resolved. No evidence that this specific exclusive copy path invokes the identified software gain engine; neither all exclusive path selection nor end-to-end bit transparency is established.
+- No changes to stable driver, no added DSP compensation, no installation or electrical measurement in this pass.
