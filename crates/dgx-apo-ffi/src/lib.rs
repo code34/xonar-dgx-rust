@@ -11,6 +11,62 @@ use std::{mem, ptr, slice};
 pub struct DgxContext {
     dsp: PreparedHeadphone,
     max_frames: usize,
+    makeup: Option<StereoMakeup>,
+}
+
+// Linked sample-peak protection, no lookahead or processing allocations.
+struct StereoMakeup {
+    gain: f32,
+    envelope: f32,
+    limited_frames: u32,
+}
+
+impl StereoMakeup {
+    const CEILING: f32 = 0.5;
+    const RELEASE: f32 = 0.00041658; // 50 ms at 48 kHz
+
+    fn new(db: f32) -> Option<Self> {
+        if !(0.0..=24.0).contains(&db) {
+            return None;
+        }
+        let gain = 10.0_f32.powf(db / 20.0);
+        Some(Self {
+            gain,
+            envelope: gain,
+            limited_frames: 0,
+        })
+    }
+
+    fn reset(&mut self) {
+        self.envelope = self.gain;
+        self.limited_frames = 0;
+    }
+
+    fn process(&mut self, frames: &mut [[f32; 2]]) {
+        for frame in frames {
+            if !frame[0].is_finite() || !frame[1].is_finite() {
+                *frame = [0.0; 2];
+                continue;
+            }
+            let peak = frame[0].abs().max(frame[1].abs());
+            let target = if peak * self.gain > Self::CEILING {
+                Self::CEILING / peak
+            } else {
+                self.gain
+            };
+            self.envelope = if target < self.envelope {
+                target
+            } else {
+                self.envelope + (target - self.envelope) * Self::RELEASE
+            };
+            if self.envelope < self.gain {
+                self.limited_frames = self.limited_frames.saturating_add(1);
+            }
+            for sample in frame {
+                *sample = (*sample * self.envelope).clamp(-Self::CEILING, Self::CEILING);
+            }
+        }
+    }
 }
 
 fn aligned<T>(p: *const T) -> bool {
@@ -58,7 +114,42 @@ pub unsafe extern "C" fn dgx_apo_create(
     Box::into_raw(Box::new(DgxContext {
         dsp,
         max_frames: max_frames as usize,
+        makeup: None,
     }))
+}
+
+/// Enable a bounded gain stage after DSP, before streaming only.
+/// # Safety
+/// Context must be a live, exclusively owned handle. No concurrent processing.
+#[no_mangle]
+pub unsafe extern "C" fn dgx_apo_set_makeup_gain(context: *mut DgxContext, db: f32) -> i32 {
+    if !aligned(context) {
+        return -1;
+    }
+    let ctx = unsafe { &mut *context };
+    if db == 0.0 {
+        ctx.makeup = None;
+        return 0;
+    }
+    let Some(makeup) = StereoMakeup::new(db) else {
+        return -1;
+    };
+    ctx.makeup = Some(makeup);
+    0
+}
+
+/// Read gain-reduction telemetry only after streaming has stopped.
+/// # Safety
+/// Context must be a live, exclusively owned handle. No concurrent processing.
+#[no_mangle]
+pub unsafe extern "C" fn dgx_apo_limited_frames(context: *const DgxContext) -> u32 {
+    if !aligned(context) {
+        return 0;
+    }
+    unsafe { &*context }
+        .makeup
+        .as_ref()
+        .map_or(0, |stage| stage.limited_frames)
 }
 
 /// One call per buffer. Returns overload count, or -1 on invalid arguments.
@@ -104,7 +195,13 @@ pub unsafe extern "C" fn dgx_apo_process(
     unsafe { ptr::write_bytes(output, 0, out_len) };
     let input = unsafe { slice::from_raw_parts(input, in_len) };
     let output = unsafe { slice::from_raw_parts_mut(output.cast::<[f32; 2]>(), frames) };
-    ctx.dsp.process(input, output).map_or(-1, |n| n as i32)
+    let Some(overloads) = ctx.dsp.process(input, output) else {
+        return -1;
+    };
+    if let Some(stage) = &mut ctx.makeup {
+        stage.process(output);
+    }
+    overloads as i32
 }
 
 /// Clear history without allocation. The processing thread must be stopped.
@@ -115,7 +212,11 @@ pub unsafe extern "C" fn dgx_apo_reset(context: *mut DgxContext) -> i32 {
     if !aligned(context) {
         return -1;
     }
-    unsafe { &mut *context }.dsp.reset();
+    let ctx = unsafe { &mut *context };
+    ctx.dsp.reset();
+    if let Some(stage) = &mut ctx.makeup {
+        stage.reset();
+    }
     0
 }
 
@@ -132,6 +233,24 @@ pub unsafe extern "C" fn dgx_apo_destroy(context: *mut DgxContext) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn makeup_preserves_ear_ratio_and_limits_peaks() {
+        let mut stage = StereoMakeup::new(18.0).unwrap();
+        let mut quiet = [[0.01, -0.005]];
+        stage.process(&mut quiet);
+        assert!((quiet[0][0] - 0.0794328).abs() < 1e-6);
+        assert!((quiet[0][0] + 2.0 * quiet[0][1]).abs() < 1e-6);
+        let mut loud = [[1.0, -0.5], [0.1, -0.05]];
+        stage.process(&mut loud);
+        assert_eq!(loud[0], [0.5, -0.25]);
+        assert!(loud.iter().flatten().all(|v| v.abs() <= 0.5));
+        assert_eq!(stage.limited_frames, 2);
+        stage.reset();
+        assert_eq!(stage.limited_frames, 0);
+        assert!(StereoMakeup::new(25.0).is_none());
+        assert!(StereoMakeup::new(f32::NAN).is_none());
+    }
 
     #[test]
     fn native_abi_processes_and_rejects_bad_buffers() {
