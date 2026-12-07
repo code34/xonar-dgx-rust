@@ -50,8 +50,16 @@ impl EchoCanceller {
             return false;
         }
         for ((&r, &m), out) in reference.iter().zip(microphone).zip(output) {
-            let r = if r.is_finite() { r.clamp(-1.0, 1.0) } else { 0.0 };
-            let m = if m.is_finite() { m.clamp(-1.0, 1.0) } else { 0.0 };
+            let r = if r.is_finite() {
+                r.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            };
+            let m = if m.is_finite() {
+                m.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            };
             let old = self.history[self.cursor];
             self.history[self.cursor] = r;
             self.energy = (self.energy + r * r - old * old).max(0.0);
@@ -70,7 +78,11 @@ impl EchoCanceller {
                     *w = (*w + step * x).clamp(-2.0, 2.0);
                 }
             }
-            *out = if error.is_finite() { error.clamp(-1.0, 1.0) } else { m };
+            *out = if error.is_finite() {
+                error.clamp(-1.0, 1.0)
+            } else {
+                m
+            };
             self.cursor += 1;
             if self.cursor == self.history.len() {
                 self.cursor = 0;
@@ -95,12 +107,23 @@ mod tests {
             })
             .collect();
         let echo: Vec<f32> = (0..n)
-            .map(|i| if i >= 23 { reference[i - 23] * 0.6 } else { 0.0 })
+            .map(|i| {
+                if i >= 23 {
+                    reference[i - 23] * 0.6
+                } else {
+                    0.0
+                }
+            })
             .collect();
         let mut aec = EchoCanceller::new(64).unwrap();
         let mut output = vec![0.0; n];
         let split = 12000;
-        assert!(aec.process(&reference[..split], &echo[..split], &mut output[..split], true));
+        assert!(aec.process(
+            &reference[..split],
+            &echo[..split],
+            &mut output[..split],
+            true
+        ));
         let residual: f32 = output[split - 1000..split].iter().map(|x| x * x).sum();
         let original: f32 = echo[split - 1000..split].iter().map(|x| x * x).sum();
         assert!(residual < original * 0.01);
