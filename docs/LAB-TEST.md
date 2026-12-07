@@ -145,3 +145,6 @@ The first command verifies registry state only; the native trace must show succe
     .\XonarDgxInstaller.exe cleanup-legacy-apo
 
 Then use the previous package's verified uninstall script to restore ASUS and remove its certificate before installing the new package. Do not copy them to the new class. A fresh CLSID is a testable mitigation, not proof of the root cause or Microsoft PETrust signing.
+
+## Pending PnP operations
+The installer treats PnPUtil exit codes 3010 and 1641 as a pending reboot, not a rejected package. It does not initiate a competing rollback after a pending install. Reboot manually, then check status and apo-status before using the experimental audio path. For pending removal, reboot and rerun the same package's uninstall_lab.ps1; certificate trust and boot policy are retained until ASUS binding and package removal are verified. No automatic reboot. This behavior applies to builds containing the correction, not the earlier v0.1.12 archive.
