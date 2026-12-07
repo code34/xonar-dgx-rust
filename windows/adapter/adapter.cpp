@@ -17,24 +17,25 @@ PDGX_ADAPTER_CONTEXT GetDeviceContext(PDEVICE_OBJECT DeviceObject)
 }
 
 // Read the bounded project-owned setting during device start only.
-ULONG DgxReadHeadphoneMode()
+ULONG DgxReadSetting(PCWSTR Name, ULONG Default, ULONG Maximum)
 {
-    if (KeGetCurrentIrql() != PASSIVE_LEVEL) return 0;
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL) return Default;
     UNICODE_STRING path = RTL_CONSTANT_STRING(L"\\Registry\\Machine\\SOFTWARE\\code34\\XonarDgxRust");
-    UNICODE_STRING name = RTL_CONSTANT_STRING(L"HeadphoneMode");
+    UNICODE_STRING name;
+    RtlInitUnicodeString(&name, Name);
     OBJECT_ATTRIBUTES attributes;
     InitializeObjectAttributes(&attributes, &path, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, nullptr, nullptr);
     HANDLE key = nullptr;
-    if (!NT_SUCCESS(ZwOpenKey(&key, KEY_QUERY_VALUE, &attributes))) return 0;
+    if (!NT_SUCCESS(ZwOpenKey(&key, KEY_QUERY_VALUE, &attributes))) return Default;
     alignas(KEY_VALUE_PARTIAL_INFORMATION) UCHAR bytes[FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data) + sizeof(ULONG)] = {};
-    ULONG returned = 0, mode = 0;
+    ULONG returned = 0, mode = Default;
     const NTSTATUS status = ZwQueryValueKey(key, &name, KeyValuePartialInformation, bytes, sizeof(bytes), &returned);
     ZwClose(key);
     const auto* value = reinterpret_cast<const KEY_VALUE_PARTIAL_INFORMATION*>(bytes);
     if (NT_SUCCESS(status) && returned >= sizeof(bytes) && value->Type == REG_DWORD && value->DataLength == sizeof(mode)) {
         RtlCopyMemory(&mode, value->Data, sizeof(mode));
     }
-    return mode <= 3 ? mode : 0;
+    return mode <= Maximum ? mode : Default;
 }
 
 NTSTATUS DgxStartDevice(
@@ -72,7 +73,9 @@ NTSTATUS DgxStartDevice(
     auto* context = GetDeviceContext(DeviceObject);
     RtlZeroMemory(context, sizeof(*context));
     context->PortBase = portBase;
-    context->HeadphoneMode = DgxReadHeadphoneMode();
+    context->HeadphoneMode = DgxReadSetting(L"HeadphoneMode", 0, 3);
+    context->DacBalance = DgxReadSetting(L"DacBalanceCode", 24, 48);
+    context->MicGain = DgxReadSetting(L"MicGainCode", 24, 48);
     context->PortLength = portLength;
     context->Interrupt = interruptDescriptor;
     context->DeviceObject = DeviceObject;
