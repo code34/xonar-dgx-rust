@@ -90,12 +90,20 @@ const TRANSITION_FRAMES: u32 = 480; // 10 ms at 48 kHz, no lookahead
 struct LiveSettings {
     bands: [i8; 10],
     db: usize,
+    strength: f32,
 }
 
 fn decode_live(packed: u64, _channels: usize) -> Option<LiveSettings> {
-    if packed >> 56 != 0 {
+    // 0 is the legacy full-HRTF setting; 1..101 encode 0..100%.
+    let spatial = packed >> 56;
+    if spatial > 101 {
         return None;
     }
+    let strength = if spatial == 0 {
+        1.0
+    } else {
+        (spatial - 1) as f32 * 0.01
+    };
     let mut bands = [0; 10];
     for (i, band) in bands.iter_mut().enumerate() {
         let code = ((packed >> (5 * i)) & 31) as i8;
@@ -112,9 +120,10 @@ fn decode_live(packed: u64, _channels: usize) -> Option<LiveSettings> {
         return Some(LiveSettings {
             bands: [0; 10],
             db: 0,
+            strength: 0.0,
         });
     }
-    Some(LiveSettings { bands, db })
+    Some(LiveSettings { bands, db, strength })
 }
 
 struct LiveDsp {
@@ -162,8 +171,8 @@ impl LiveDsp {
             ramp: 0,
             limiter: 1.0,
             hold: 0,
-            direct_mix: if packed & (1 << 55) != 0 { 1.0 } else { 0.0 },
-            target_direct_mix: if packed & (1 << 55) != 0 { 1.0 } else { 0.0 },
+            direct_mix: 1.0 - config.strength,
+            target_direct_mix: 1.0 - config.strength,
             active,
             limited_frames: 0,
         })
@@ -202,7 +211,7 @@ impl LiveDsp {
         } else {
             1.0
         };
-        self.target_direct_mix = if packed & (1 << 55) != 0 { 1.0 } else { 0.0 };
+        self.target_direct_mix = 1.0 - config.strength;
         self.ramp = TRANSITION_FRAMES;
         self.packed = packed;
         true
@@ -629,6 +638,24 @@ mod tests {
         let surround = decode_live(direct, 8).unwrap();
         assert_eq!(surround.db, 0);
         assert_eq!(surround.bands, [0; 10]);
+    }
+
+    #[test]
+    fn spatial_strength_interpolates_without_changing_ear_balance() {
+        let base = packed([0; 10], 0, false);
+        assert!(decode_live(base | (102 << 56), 8).is_none());
+        let mut live = LiveDsp::new(8, base | (51 << 56), 2.0).unwrap();
+        let mut output = [[0.1, -0.05]; 480];
+        let input = [0.0; 480 * 8];
+        live.mix_direct(&input, &mut output, 8);
+        live.process(&mut output);
+        assert!((output[0][0] - 0.1).abs() < 1e-6);
+        assert!((output[0][1] + 0.05).abs() < 1e-6);
+        assert!(live.update(8, base | (101 << 56)));
+        output.fill([0.1, -0.05]);
+        live.mix_direct(&input, &mut output, 8);
+        live.process(&mut output);
+        assert!((output[479][0] - 0.2).abs() < 1e-6);
     }
 
     #[test]

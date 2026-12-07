@@ -2,6 +2,12 @@
 
 Development versions are test-signed laboratory builds, not Microsoft-signed releases. Physical observations and CI results are distinguished below.
 
+## 0.1.18 — development (physical validation pending)
+
+- Add live HRTF blend 0–100% for multichannel audio; Direct remains independent. Versioned 72-byte live settings, backward-compatible reader for older records.
+- Resolve prior EQ headroom Clippy failure. Kernel implementation unchanged.
+- See laboratory validation status; not a production release.
+
 ## 0.1.17 — development (physical validation pending)
 
 - Fixed frontal HRTF reference compensation, capped at +12.04 dB; no per-ear or content-dependent normalization. Physical volume matching and clipping/limiter behavior need verification.

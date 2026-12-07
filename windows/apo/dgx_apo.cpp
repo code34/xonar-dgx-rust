@@ -71,8 +71,9 @@ bool configured_eq(float (&gains)[10]) noexcept {
 }
 
 // One versioned, atomic registry value is published by the control panel.
-uint64_t pack_settings(bool direct, DWORD db, const float (&gains)[10]) noexcept {
-    uint64_t p = (static_cast<uint64_t>(direct) << 55) | (static_cast<uint64_t>(db) << 50);
+uint64_t pack_settings(bool direct, DWORD db, const float (&gains)[10], DWORD strength = 100) noexcept {
+    uint64_t p = (static_cast<uint64_t>(strength + 1) << 56) |
+        (static_cast<uint64_t>(direct) << 55) | (static_cast<uint64_t>(db) << 50);
     for (unsigned i = 0; i < 10; ++i) {
         p |= static_cast<uint64_t>(static_cast<int>(gains[i]) + 12) << (5 * i);
     }
@@ -139,20 +140,22 @@ class LiveSettings {
     }
 
     void read() noexcept {
-        LONG settings[17]{};
+        LONG settings[18]{};
         DWORD size = sizeof(settings), type = 0;
         if (RegQueryValueExW(key_, L"LiveDspSettings", nullptr, &type,
             reinterpret_cast<BYTE*>(settings), &size) != ERROR_SUCCESS ||
             type != REG_BINARY || !((size == 52 && settings[0] == 1) ||
-                (size == sizeof(settings) && settings[0] == 2)) ||
+                (size == 68 && settings[0] == 2) ||
+                (size == sizeof(settings) && settings[0] == 3 && settings[17] >= 0 && settings[17] <= 100)) ||
             settings[1] < 0 || settings[1] > 1 || settings[2] < 0 || settings[2] > 24) return;
         float gains[10]{};
         for (unsigned i = 0; i < 10; ++i) {
             if (settings[i + 3] < -12 || settings[i + 3] > 12) return;
             gains[i] = static_cast<float>(settings[i + 3]);
         }
-        const auto value = pack_settings(settings[1] != 0, static_cast<DWORD>(settings[2]), gains);
-        if (settings[0] == 2) request_ack(reinterpret_cast<const BYTE*>(&settings[13]), value);
+        const DWORD strength = settings[0] == 3 ? static_cast<DWORD>(settings[17]) : 100;
+        const auto value = pack_settings(settings[1] != 0, static_cast<DWORD>(settings[2]), gains, strength);
+        if (settings[0] >= 2) request_ack(reinterpret_cast<const BYTE*>(&settings[13]), value);
         else cancel_ack();
         const auto old = InterlockedExchange64(&published_, static_cast<LONG64>(value));
         if (static_cast<uint64_t>(old) != value)

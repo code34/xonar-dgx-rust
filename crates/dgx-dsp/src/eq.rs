@@ -168,15 +168,13 @@ impl EqPresetBank {
         if gains.iter().all(|g| *g <= 0) {
             return Some(0);
         }
-        let mut max_db = 0.0_f32;
-        for j in 0..RESPONSE_INTERVALS {
-            let total: f32 = gains
-                .iter()
-                .enumerate()
-                .map(|(i, g)| self.bounds[i * 25 + (*g + 12) as usize][j])
-                .sum();
-            max_db = max_db.max(total);
+        let mut totals = [0.0_f32; RESPONSE_INTERVALS];
+        for (i, g) in gains.iter().enumerate() {
+            for (total, bound) in totals.iter_mut().zip(&self.bounds[i * 25 + (*g + 12) as usize]) {
+                *total += *bound;
+            }
         }
+        let max_db = totals.into_iter().fold(0.0_f32, f32::max);
         Some(((max_db + 0.5).ceil() as usize).min(120))
     }
 

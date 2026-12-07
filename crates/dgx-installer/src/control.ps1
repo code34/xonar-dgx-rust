@@ -90,6 +90,7 @@ $currentDirect = 0
 $currentMic = 24
 $currentBalance = 24
 $currentBands = [int[]]::new(10)
+$currentSpatial = 100
 function Read-Setting($key,$name,$default,$maximum) {
     if ($null -eq $key) { return $default }
     $v = $key.GetValue($name,$default)
@@ -111,13 +112,14 @@ if ($null -ne $key) {
             if (@($decoded | Where-Object { $_ -lt -12 -or $_ -gt 12 }).Count -eq 0) { $currentBands = $decoded }
         }
         $live = $key.GetValue('LiveDspSettings',$null)
-        if ($live -is [byte[]] -and ($live.Length -eq 52 -or $live.Length -eq 68)) {
+        if ($live -is [byte[]] -and ($live.Length -eq 52 -or $live.Length -eq 68 -or $live.Length -eq 72)) {
             $decoded = [int[]]::new(13)
             [Buffer]::BlockCopy($live,0,$decoded,0,52)
-            if ((($live.Length -eq 52 -and $decoded[0] -eq 1) -or ($live.Length -eq 68 -and $decoded[0] -eq 2)) -and $decoded[1] -ge 0 -and $decoded[1] -le 1 -and $decoded[2] -ge 0 -and $decoded[2] -le 24 -and @($decoded[3..12] | Where-Object { $_ -lt -12 -or $_ -gt 12 }).Count -eq 0) {
+            if ((($live.Length -eq 52 -and $decoded[0] -eq 1) -or ($live.Length -eq 68 -and $decoded[0] -eq 2) -or ($live.Length -eq 72 -and $decoded[0] -eq 3 -and [BitConverter]::ToInt32($live,68) -ge 0 -and [BitConverter]::ToInt32($live,68) -le 100)) -and $decoded[1] -ge 0 -and $decoded[1] -le 1 -and $decoded[2] -ge 0 -and $decoded[2] -le 24 -and @($decoded[3..12] | Where-Object { $_ -lt -12 -or $_ -gt 12 }).Count -eq 0) {
                 $currentDirect = $decoded[1]
                 $current = $decoded[2]
                 $currentBands = [int[]]$decoded[3..12]
+                if ($decoded[0] -eq 3) { $currentSpatial = [BitConverter]::ToInt32($live,68) }
             }
         }
     } finally { $key.Dispose() }
@@ -196,7 +198,7 @@ $page = $sidebar
 [void](Add-Label 'AUDIO CONTROL' 22 84 135 22 9 $muted)
 $pages = @{}
 $buttons = @{}
-$names = @('Écoute','Égaliseur','Microphone','Système')
+$names = @('Écoute','Égaliseur','Microphone','Scène','Système')
 for ($i=0; $i -lt $names.Count; $i++) {
     $name = $names[$i]
     $b = Add-Button $name 12 (140+48*$i) 150 40
@@ -370,6 +372,15 @@ $aec.Enabled = $false
 $page.Controls.Add($aec)
 [void](Add-Label 'En développement : la référence des enceintes et la synchronisation du flux micro restent à intégrer. Aucun effet de capture actif.' 32 432 655 58 10 $muted)
 
+$page = $pages['Scène']
+[void](Add-Label 'Scène sonore' 30 23 650 38 25)
+[void](Add-Label 'Dosage HRTF mesurée / mixage conventionnel (5.1 / 7.1).' 32 67 655 30 10 $muted)
+[void](Add-Label 'Spatialisation' 32 110 480 25 12)
+$spatialDisplay = Add-Label ($currentSpatial.ToString() + ' %') 550 105 136 32 16 $accent
+$spatial = Add-Track 28 142 658 52 0 100 $currentSpatial 25
+$spatial.Add_ValueChanged({ $spatialDisplay.Text = $spatial.Value.ToString() + ' %' })
+[void](Add-Label '100 % : HRTF SADIE II. 0 % : mixage sans HRTF. Direct ignore ce réglage. Le dosage ne crée pas de nouveaux canaux.' 32 204 655 46 10 $muted)
+
 $page = $pages['Système']
 [void](Add-Label 'Système' 30 23 650 38 25)
 [void](Add-Label 'Options avancées et état de validation.' 32 67 650 25 10 $muted)
@@ -457,12 +468,11 @@ $apply.Add_Click({
     try {
         $write = $root.CreateSubKey($keyName)
         try {
-            $protocol = if ($ackAvailable) { 2 } else { 1 }
-            [int[]]$liveValues = @($protocol; $processing.SelectedIndex; $slider.Value; $bandValues)
-            $length = if ($ackAvailable) { 68 } else { 52 }
-            $liveBytes = [byte[]]::new($length)
+            [int[]]$liveValues = @(3; $processing.SelectedIndex; $slider.Value; $bandValues)
+            $liveBytes = [byte[]]::new(72)
             [Buffer]::BlockCopy($liveValues,0,$liveBytes,0,52)
             if ($ackAvailable) { [Buffer]::BlockCopy($token,0,$liveBytes,52,16) }
+            [Buffer]::BlockCopy([BitConverter]::GetBytes([int]$spatial.Value),0,$liveBytes,68,4)
             $write.SetValue('LiveDspSettings',$liveBytes,[Microsoft.Win32.RegistryValueKind]::Binary)
             $script:current = $slider.Value
             $script:currentDirect = $processing.SelectedIndex
