@@ -97,7 +97,7 @@ impl<const TAPS: usize> Binaural<TAPS> {
         if output.len().checked_mul(self.channels) != Some(input.len()) {
             return false;
         }
-        for (frame, stereo) in input.chunks_exact(self.channels).zip(output) {
+        for (frame, stereo) in input.chunks(self.channels).zip(output) {
             self.process_frame(frame, stereo);
         }
         true
