@@ -12,6 +12,10 @@ $exe = Join-Path $PSScriptRoot 'XonarDgxInstaller.exe'
 $sig = Get-AuthenticodeSignature -LiteralPath $exe
 if ($cert.Thumbprint -ne $thumb -or $cert.Subject -notmatch '^CN=DGX isolated laboratory [0-9]+$' -or $sig.Status -ne 'Valid' -or -not $sig.SignerCertificate -or $sig.SignerCertificate.Thumbprint -ne $thumb) { throw 'Unexpected lab package identity' }
 & $exe uninstall
+if ($LASTEXITCODE -eq 3010) {
+    Write-Host 'Restart required. Certificate and boot policy retained. Rerun this script after reboot.'
+    exit 3010
+}
 if ($LASTEXITCODE -ne 0) { throw 'ASUS restoration failed; certificate and boot policy unchanged' }
 $devices = @(Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -like 'PCI\VEN_13F6&DEV_8788&SUBSYS_85211043*' })
 if ($devices.Count -ne 1) { throw 'Cannot confirm exact DGX device; trust retained' }
