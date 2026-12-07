@@ -876,6 +876,116 @@ mod tests {
         assert!(controller.into_inner().writes.is_empty());
     }
 
+    // Unlike MockIo's constant SPI_DATA1 response, this model tracks the
+    // selected CS4245 address and each independent register. It can emulate a
+    // successful bus transaction that silently fails to update one DAC channel.
+    struct CodecModelIo {
+        bus: MockIo,
+        codec: [u8; 17],
+        address: usize,
+        stuck_register: Option<usize>,
+    }
+
+    impl CodecModelIo {
+        fn new() -> Self {
+            let mut codec = [0; 17];
+            codec[0x0a] = 0x20;
+            codec[0x0b] = 0x20;
+            codec[0x07] = 0x11;
+            codec[0x08] = 0x12;
+            Self {
+                bus: MockIo::default(),
+                codec,
+                address: 0,
+                stuck_register: None,
+            }
+        }
+    }
+
+    impl RegisterIo for CodecModelIo {
+        fn read8(&mut self, register: u8) -> u8 {
+            self.bus.read8(register)
+        }
+
+        fn read32(&mut self, register: u8) -> u32 {
+            self.bus.read32(register)
+        }
+
+        fn write8(&mut self, register: u8, value: u8) {
+            self.bus.write8(register, value);
+            if register != reg::SPI_CONTROL {
+                return;
+            }
+            let data = &self.bus.registers8;
+            let d1 = data[usize::from(reg::SPI_DATA1)];
+            let d2 = data[usize::from(reg::SPI_DATA2)];
+            let d3 = data[usize::from(reg::SPI_DATA3)];
+            if value & SPI_DATA_LENGTH_3 != 0 {
+                assert_eq!(d3, CS4245_SPI_ADDRESS_WRITE);
+                let address = usize::from(d2);
+                assert!(address > 0 && address < self.codec.len());
+                if self.stuck_register != Some(address) {
+                    self.codec[address] = d1;
+                }
+            } else if d2 == CS4245_SPI_ADDRESS_WRITE {
+                self.address = usize::from(d1);
+                assert!(self.address > 0 && self.address < self.codec.len());
+            } else {
+                assert_eq!(d2, CS4245_SPI_ADDRESS_READ);
+                self.bus.spi_data1 = self.codec[self.address];
+            }
+        }
+
+        fn write16(&mut self, register: u8, value: u16) {
+            self.bus.write16(register, value);
+        }
+
+        fn write32(&mut self, register: u8, value: u32) {
+            self.bus.write32(register, value);
+        }
+
+        fn delay_us(&mut self, microseconds: u32) {
+            self.bus.delay_us(microseconds);
+        }
+
+        fn delay_ms(&mut self, milliseconds: u32) {
+            self.bus.delay_ms(milliseconds);
+        }
+    }
+
+    #[test]
+    fn codec_model_reapplies_all_presets_and_asymmetric_balance() {
+        let mut controller = OxygenController::new(CodecModelIo::new());
+        for (mode, balance, expected) in [
+            (3, 24, (0x00, 0x00)),
+            (2, 24, (0x0e, 0x0e)),
+            (1, 24, (0x20, 0x20)),
+            (0, 24, (0x08, 0x08)),
+            (3, 0, (0x00, 0x18)),
+            (3, 48, (0x18, 0x00)),
+            (3, 24, (0x00, 0x00)),
+        ] {
+            assert!(controller.reapply_headphone_dac(mode, balance));
+            assert_eq!(controller.read_cs4245_register(Cs4245Register::DacAControl), Ok(expected.0));
+            assert_eq!(controller.read_cs4245_register(Cs4245Register::DacBControl), Ok(expected.1));
+        }
+        let io = controller.into_inner();
+        assert_eq!((io.codec[0x07], io.codec[0x08]), (0x11, 0x12));
+    }
+
+    #[test]
+    fn codec_model_rejects_a_stuck_dac_channel_independently() {
+        for stuck in [0x0a, 0x0b] {
+            let mut io = CodecModelIo::new();
+            io.stuck_register = Some(stuck);
+            let mut controller = OxygenController::new(io);
+            assert!(!controller.reapply_headphone_dac(3, 24));
+            let io = controller.into_inner();
+            assert_eq!(io.codec[stuck], 0x20);
+            assert_eq!(io.codec[if stuck == 0x0a { 0x0b } else { 0x0a }], 0);
+        }
+    }
+
     impl Default for MockIo {
         fn default() -> Self {
             Self {
