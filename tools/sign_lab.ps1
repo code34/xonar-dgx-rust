@@ -54,7 +54,7 @@ try {
     foreach ($panel in @('crates/dgx-installer/src/gui.ps1','crates/dgx-installer/src/control.ps1','crates/dgx-installer/src/native_apo.ps1','crates/dgx-installer/src/legacy_apo_cleanup.ps1')) {
         $tokens = $null; $errors = $null
         [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD $panel), [ref]$tokens, [ref]$errors) | Out-Null
-        if ($errors.Count -ne 0) { throw "PowerShell parse errors in $panel" }
+        if ($errors.Count -ne 0) { $errors | ForEach-Object { Write-Host "$($_.Extent.StartLineNumber): $($_.Message)" }; throw "PowerShell parse errors in $panel" }
     }
     cargo build --release -p dgx-installer --features lab-install
     if ($LASTEXITCODE -ne 0) { throw 'Lab installer build failed' }
