@@ -82,7 +82,12 @@ jobs:
       - name: Compile and exercise meter controls without audio hardware
         shell: powershell
         run: powershell.exe -NoProfile -STA -File tools/test_meter_ui.ps1
-      - run: cargo test -p dgx-apo-ffi
+      - name: Test live DSP with checksum-verified measured HRTF
+        shell: pwsh
+        run: |
+          $env:DGX_MEASURED_PROFILE = "$PWD/artifacts/apo/generated/71.raw"
+          cargo test -p dgx-apo-ffi -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - run: cargo build --release -p dgx-apo-ffi
       - name: Build native DLL and COM test
         shell: cmd

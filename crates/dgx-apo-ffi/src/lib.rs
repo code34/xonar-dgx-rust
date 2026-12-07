@@ -847,6 +847,60 @@ mod tests {
     }
 
     #[test]
+    fn measured_profile_reference_recovery_preserves_quiet_waveforms() {
+        let Some(path) = std::env::var_os("DGX_MEASURED_PROFILE") else {
+            // The Windows APO workflow supplies the checksum-verified SADIE II
+            // profile; ordinary offline workspace tests need no download.
+            return;
+        };
+        let profile = std::fs::read(path).unwrap();
+        let gains = [0.0; 10];
+        unsafe {
+            let ctx = dgx_apo_create(
+                48000,
+                8,
+                0x63f,
+                480,
+                profile.as_ptr(),
+                profile.len(),
+                gains.as_ptr(),
+                0.0,
+            );
+            assert!(!ctx.is_null());
+            let reference = (*ctx).dsp.as_ref().unwrap().front_reference_gain();
+            assert!((1.0..=4.0).contains(&reference));
+            let mut input = [0.0; 480 * 8];
+            let mut baseline = [0.0; 480 * 2];
+            let mut calibrated = [0.0; 480 * 2];
+            for (i, frame) in input.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+                let t = i as f32 / 48000.0;
+                frame[0] = 0.02 * (core::f32::consts::TAU * 997.0 * t).sin();
+                frame[1] = 0.02 * (core::f32::consts::TAU * 1631.0 * t).sin();
+            }
+            assert_eq!(
+                dgx_apo_process(ctx, input.as_ptr(), baseline.as_mut_ptr(), 480),
+                0
+            );
+            assert_eq!(dgx_apo_reset(ctx), 0);
+            assert_eq!(dgx_apo_enable_live(ctx, packed([0; 10], 0, false)), 0);
+            assert_eq!(
+                dgx_apo_process(ctx, input.as_ptr(), calibrated.as_mut_ptr(), 480),
+                0
+            );
+            assert_eq!(dgx_apo_limited_frames(ctx), 0);
+            assert!(baseline.iter().any(|sample| sample.abs() > 0.000001));
+            for (before, after) in baseline.iter().zip(calibrated) {
+                assert!((after - before * reference).abs() < 0.000001);
+            }
+            println!(
+                "SADIE II D1 fixed frontal reference recovery: {:.3} dB; no limiting on quiet test",
+                20.0 * reference.log10()
+            );
+            dgx_apo_destroy(ctx);
+        }
+    }
+
+    #[test]
     fn native_abi_processes_and_rejects_bad_buffers() {
         let mut profile = vec![0_u8; PROFILE_BYTES];
         profile[..8].copy_from_slice(&0.5_f64.to_le_bytes());

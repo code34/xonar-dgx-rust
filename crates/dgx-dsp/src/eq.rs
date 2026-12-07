@@ -217,7 +217,7 @@ mod tests {
         assert_eq!(bank.headroom_db([-6; 10]), Some(0));
         let gains = [8, 6, 1, -3, -4, -2, 2, 5, 4, 2];
         let bound = bank.headroom_db(gains).unwrap() as f32;
-        assert!(bound >= 8.0 && bound <= 16.0);
+        assert!((8.0..=16.0).contains(&bound));
         let eq = bank.select(gains).unwrap();
         for i in 0..10001 {
             let hz = 24000.0 * f64::from(i) / 10000.0;
