@@ -483,7 +483,9 @@ fn native_apo_status() -> Result<(), String> {
         return Err(format!("Native registration not verified: {result}"));
     }
     println!("{result}");
-    println!("Local registration verified. Actual audio-graph activation requires playback testing.");
+    println!(
+        "Local registration verified. Actual audio-graph activation requires playback testing."
+    );
     Ok(())
 }
 
@@ -500,7 +502,9 @@ fn verify_component(name: &str, lab: bool) -> Result<(), String> {
         }
         std::thread::sleep(std::time::Duration::from_secs(1));
     }
-    Err(format!("Native APO registration verification failed: {last_error}"))
+    Err(format!(
+        "Native APO registration verification failed: {last_error}"
+    ))
 }
 
 fn read_inf_text(path: &Path) -> Result<String, String> {
