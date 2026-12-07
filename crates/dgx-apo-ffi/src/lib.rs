@@ -481,7 +481,7 @@ pub unsafe extern "C" fn dgx_apo_live_settled(context: *const DgxContext) -> u64
     })
 }
 
-/// Read gain-reduction telemetry only after streaming has stopped.
+/// Read gain-reduction telemetry from the processing owner or after streaming has stopped.
 /// # Safety
 /// Context must be a live, exclusively owned handle. No concurrent processing.
 #[no_mangle]

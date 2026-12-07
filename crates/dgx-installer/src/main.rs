@@ -1,7 +1,8 @@
 use std::{
     env, fs,
     path::{Path, PathBuf},
-    process::Command,
+    io::Write,
+    process::{Command, Stdio},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -150,17 +151,25 @@ fn gui() -> Result<(), String> {
 
 fn control() -> Result<(), String> {
     lab_check()?;
-    let result = Command::new("powershell.exe")
+    // Send the embedded UTF-8 script through a pipe, not the Windows
+    // command line (which has a 32767-character length limit).
+    let mut child = Command::new("powershell.exe")
         .args([
             "-NoProfile",
             "-STA",
             "-Command",
-            include_str!("control.ps1"),
+            "[Console]::InputEncoding=[Text.Encoding]::UTF8; & ([scriptblock]::Create([Console]::In.ReadToEnd()))",
         ])
         .env("DGX_CONTROL_VERSION", env!("CARGO_PKG_VERSION"))
         .env("DGX_INSTALLER_EXE", env::current_exe().map_err(err)?)
-        .status()
+        .stdin(Stdio::piped())
+        .spawn()
         .map_err(err)?;
+    let mut stdin = child.stdin.take().ok_or("Missing control script pipe")?;
+    let write = stdin.write_all(include_str!("control.ps1").as_bytes());
+    drop(stdin);
+    let result = child.wait().map_err(err)?;
+    write.map_err(err)?;
     if !result.success() {
         return Err("Audio control panel failed.".into());
     }

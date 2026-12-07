@@ -12,6 +12,7 @@
 #include <cwchar>
 #include "dgx_apo_ffi.h"
 #include "dgx_profiles.h"
+#include "meter_telemetry.h"
 
 namespace {
 // Project COM identity. Global registration is restricted to the verified Win10 lab installer.
@@ -81,6 +82,7 @@ uint64_t pack_settings(bool direct, DWORD db, const float (&gains)[10], DWORD st
 }
 
 class LiveSettings {
+    DgxMeters meters_;
     alignas(8) volatile LONG64 published_ = 0;
     SRWLOCK lock_ = SRWLOCK_INIT;
     HKEY key_ = nullptr;
@@ -140,6 +142,7 @@ class LiveSettings {
     }
 
     void read() noexcept {
+        meters_.refresh(key_);
         LONG settings[18]{};
         DWORD size = sizeof(settings), type = 0;
         if (RegQueryValueExW(key_, L"LiveDspSettings", nullptr, &type,
@@ -196,6 +199,9 @@ public:
     uint64_t snapshot() noexcept {
         return static_cast<uint64_t>(InterlockedCompareExchange64(&published_, 0, 0));
     }
+    void measure(const float* input, const float* output, UINT32 n, UINT32 ch, UINT32 limited) noexcept {
+        meters_.sample(input, output, n, ch, limited);
+    }
     void mark_processed(uint64_t settled) noexcept {
         InterlockedExchange64(&settled_, static_cast<LONG64>(settled));
         InterlockedIncrement64(&completed_);
@@ -211,6 +217,7 @@ public:
             CloseThreadpoolWait(wait_);
             wait_ = nullptr;
         }
+        meters_.stop();
         if (ack_timer_) {
             WaitForThreadpoolTimerCallbacks(ack_timer_, TRUE);
             CloseThreadpoolTimer(ack_timer_);
@@ -532,6 +539,8 @@ public:
                 return;
             }
         }
+        if (context_ && n != 0)
+            settings_.measure(input, binaural, n, channels_, dgx_apo_limited_frames(context_));
         if (output_channels_ == 8) {
             // Preserve the game's 7.1 endpoint format while carrying only
             // the binaural pair. The virtual headphone DMA route mutes DAC1..3.
