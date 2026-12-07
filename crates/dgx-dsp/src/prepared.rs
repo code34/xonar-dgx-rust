@@ -91,12 +91,10 @@ fn prepare<const TAPS: usize>(
     output: OutputStage,
 ) -> Option<HeadphonePipeline<TAPS>> {
     let coefficients = source.as_chunks::<8>().0;
-    let kernels = (0..8).map(|ch| {
-        core::array::from_fn(|ear| {
-            core::array::from_fn(|tap| f64::from_le_bytes(coefficients[(ch * 2 + ear) * 512 + tap]))
-        })
+    let kernels = (0..16).flat_map(|ear| {
+        (0..TAPS).map(move |tap| f64::from_le_bytes(coefficients[ear * 512 + tap]))
     });
-    let mut binaural = Binaural::<TAPS>::from_channels(kernels, layout.channels())?;
+    let mut binaural = Binaural::<TAPS>::from_coefficients(kernels, layout.channels())?;
     binaural.reserve_headroom(0.95)?;
     Some(HeadphonePipeline::new(binaural, eq, output))
 }
