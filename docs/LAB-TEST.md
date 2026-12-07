@@ -1,3 +1,13 @@
+# 0.1.18 audio quality and metering (development)
+
+Keep the known-working kernel unchanged. The new Scène slider blends measured SADIE II HRTF and conventional downmix from 0 to 100%; Direct ignores the slider. HRTF common reference recovery and EQ headroom are documented in [GAIN-AUDIT-0.1.15.md](GAIN-AUDIT-0.1.15.md) and [EQ-PROFILES.md](EQ-PROFILES.md). Begin at 0 dB gain, neutral EQ and low Windows volume.
+
+The control panel displays actual input peaks per APO channel and the post-DSP stereo pair (maximum block peak/RMS across active streams, not a sum or integrated loudness). The flower displays channel activity, the orb stereo level balance, not inferred directions or externalization. Limiter/near-full-scale indicators are digital, not true-peak or analog-distortion measurements. If no graph reports, the UI labels this and shows a separate Windows endpoint peak when available. Capture meter uses Windows endpoint peak and may be silent when no capture stream is open.
+
+Mic page: apply bounded hardware PGA first; use low headphone volume, never speakers. Test + replay captures five seconds in RAM and plays them back only after capture stops; the return level is attenuated to at most 0.25 linear amplitude. Live software monitor is limited to 30 seconds, requires 48 kHz float mono/stereo capture, can be stopped and may show clock drift/latency. Neither mode writes files, enables AEC, or changes the default endpoint. Close the panel to stop the helpers. Capture RMS and near-full-scale count are reported by the five-second test.
+
+Meters share only fixed-size level statistics. The elevated panel creates a random global mapping and mutex with restricted ACL, publishes a 16-byte nonce; APO control timers merge private atomics outside the audio thread, and the mapping expires without UI heartbeat. The token is removed on close and cleanup. If unavailable, the panel reports missing measurements rather than inventing them. Full physical validation and objective distortion/latency comparisons remain pending. Exciter and 24-bit kernel investigation are separate.
+
 # Version 0.1.16 recovery update
 
 The 0.1.15 physical start failed with Kernel-PnP event 411 / STATUS_NOT_SUPPORTED. This build restores the 0.1.14 kernel source, retains the APO fixes, and defers the 24-bit negotiation and extended hardware snapshot. No physical validation is implied.

@@ -115,3 +115,8 @@ Source: operator-provided SetupAPI, Kernel-PnP/System logs and post-rollback inv
 ### v0.1.16 — acceptance tests pending
 
 Restore the three kernel files byte-for-byte from 0.1.14 commit `70eb4bb7fe897883a9d2b119f2f789e9cd932e35`. Keep EQ preset, limiter and Direct downmix fixes; defer 24-bit intersection and extended snapshot. Verify ASUS, external recovery and archive identity before installation. Check active version, service, zero problem code and APO, then playback at low volume. Test ten presets, manual EQ, reset, stereo and 7.1 Direct/DSP switching, gain at 0 dB first. During removal verify ASUS restoration, all DGX packages/component nodes, COM keys, kernel service and known certificates; repeat after reboot when pending. Do not claim physical pass from CI.
+
+### 0.1.18 physical acceptance (pending)
+- Use the same WAV in browser and VLC, application gains matched, neutral EQ and 0 dB user gain. Compare stereo and virtual 7.1, Direct and HRTF at 0/50/100%. Observe pre-DSP channel flower and post-DSP L/R peak/RMS; distinguish measured peak from perceived loudness and analog output. Record limiter and near-full-scale flags. Compare at matched listening levels; measure analog RMS/THD separately.
+- Verify mic endpoint peak and PGA applied readback; test RAM replay and capped 30-second live return at low headphone volume, confirm stop/close releases capture and playback. Compare recorded peak/RMS/near-full-scale count; no file output. Check no unintended endpoint selected.
+- Verify meter absence when no APO graph; confirm disabled/unavailable telemetry does not affect playback. Test cleanup of MeterToken and the normal ASUS recovery procedure. No kernel changes in this lot; 24-bit and hardware Exciter remain separate.

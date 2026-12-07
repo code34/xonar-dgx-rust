@@ -6,6 +6,10 @@ Development versions are test-signed laboratory builds, not Microsoft-signed rel
 
 - Add live HRTF blend 0–100% for multichannel audio; Direct remains independent. Versioned 72-byte live settings, backward-compatible reader for older records.
 - Resolve prior EQ headroom Clippy failure. Kernel implementation unchanged.
+- Optional bounded level-only APO telemetry: eight input channel peaks, stereo output peak and maximal block RMS, limiter activity, near-full-scale flags. Per-stream maxima aggregated, no raw audio exported; no allocation, locks, registry or IPC in audio callback.
+- New Scène page with channel flower and balance orb, output segmented meters, mic health gauge. Windows endpoint peak fallback is not equivalent to post-DSP data; no claim to measure analog clipping.
+- Five-second RAM-only mic capture and replay; 30-second bounded software monitor with stop and capped return level, independent of hardware PGA. No AEC or hardware sidetone.
+- Embedded control script passed via UTF-8 stdin to avoid Windows command-line size limit.
 - See laboratory validation status; not a production release.
 
 ## 0.1.17 — development (physical validation pending)

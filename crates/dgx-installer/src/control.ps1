@@ -82,6 +82,209 @@ public static class DgxCodecControl {
     }
 }
 '@
+Add-Type -ReferencedAssemblies 'System.dll','System.Core.dll','System.Drawing.dll','System.Windows.Forms.dll' -TypeDefinition @'
+// DGX_METER_TYPES_BEGIN
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Diagnostics;
+using System.IO;
+using System.IO.MemoryMappedFiles;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Threading;
+using System.Windows.Forms;
+public sealed class DgxMeterSession : IDisposable {
+    public readonly byte[] Token = Guid.NewGuid().ToByteArray();
+    MemoryMappedFile map;
+    MemoryMappedViewAccessor view;
+    Mutex mutex;
+    public DgxMeterSession() {
+        string suffix = BitConverter.ToString(Token).Replace("-", "").ToLowerInvariant();
+        try {
+            var security = new MemoryMappedFileSecurity();
+            var lockSecurity = new MutexSecurity();
+            var user = WindowsIdentity.GetCurrent().User;
+            security.AddAccessRule(new AccessRule<MemoryMappedFileRights>(user, MemoryMappedFileRights.FullControl, AccessControlType.Allow));
+            lockSecurity.AddAccessRule(new MutexAccessRule(user, MutexRights.FullControl, AccessControlType.Allow));
+            foreach (string sid in new string[]{"S-1-5-19", "S-1-5-18"}) {
+                var identity = new SecurityIdentifier(sid);
+                security.AddAccessRule(new AccessRule<MemoryMappedFileRights>(identity, MemoryMappedFileRights.ReadWrite, AccessControlType.Allow));
+                lockSecurity.AddAccessRule(new MutexAccessRule(identity, MutexRights.Synchronize | MutexRights.Modify, AccessControlType.Allow));
+            }
+            bool created;
+            mutex = new Mutex(false, "Global\\DgxMeterLock-" + suffix, out created, lockSecurity);
+            if (!created) throw new InvalidOperationException("Meter mutex already exists.");
+            map = MemoryMappedFile.CreateNew("Global\\DgxMeters-" + suffix, 72,
+                MemoryMappedFileAccess.ReadWrite, MemoryMappedFileOptions.None,
+                security, HandleInheritability.None);
+            view = map.CreateViewAccessor(0, 72, MemoryMappedFileAccess.ReadWrite);
+            view.Write(68, Environment.TickCount);
+        } catch { Dispose(); throw; }
+    }
+    public int[] ReadAndReset() {
+        bool held = false;
+        try {
+            try { held = mutex.WaitOne(0); }
+            catch (AbandonedMutexException) { held = true; }
+            if (!held) return null;
+            var data = new int[17];
+            view.ReadArray(0, data, 0, data.Length);
+            for (int i=0;i<17;i++) view.Write(i*4,0);
+            view.Write(68,Environment.TickCount);
+            return data;
+        } finally { if (held) mutex.ReleaseMutex(); }
+    }
+    public void Dispose() {
+        if (view != null) { view.Dispose(); view = null; }
+        if (map != null) { map.Dispose(); map = null; }
+        if (mutex != null) { mutex.Dispose(); mutex = null; }
+    }
+}
+public sealed class DgxChild : IDisposable {
+    Process process;
+    readonly object sync = new object();
+    string last = "", result = "";
+    public string Last { get { lock(sync) return last; } }
+    public string Result { get { lock(sync) return result; } }
+    public bool Done { get { return process == null || process.HasExited; } }
+    public int ExitCode { get { return process == null ? -1 : process.ExitCode; } }
+    public DgxChild(string path, string arguments) {
+        process = new Process();
+        process.StartInfo = new ProcessStartInfo(path, arguments) {
+            UseShellExecute=false, CreateNoWindow=true, RedirectStandardOutput=true, RedirectStandardError=true
+        };
+        DataReceivedEventHandler handler = delegate(object sender, DataReceivedEventArgs e) {
+            if (e.Data == null) return;
+            lock(sync) {
+                last = e.Data;
+                if (!e.Data.StartsWith("METER ", StringComparison.Ordinal)) {
+                    result += e.Data + Environment.NewLine;
+                    if (result.Length > 4096) result = result.Substring(result.Length-4096);
+                }
+            }
+        };
+        process.OutputDataReceived += handler;
+        process.ErrorDataReceived += handler;
+        try {
+            if (!process.Start()) throw new InvalidOperationException("Diagnostic start failed.");
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
+        } catch { Dispose(); throw; }
+    }
+    public void Dispose() {
+        if (process != null) {
+            try { if (!process.HasExited) { process.Kill(); process.WaitForExit(500); } else process.WaitForExit(500); }
+            catch (InvalidOperationException) {}
+            catch (System.ComponentModel.Win32Exception) {}
+            finally { process.Dispose(); process=null; }
+        }
+    }
+}
+public sealed class DgxMeterDisplay : Control {
+    readonly int style;
+    int[] data = new int[17];
+    double mic = -1, win = -1;
+    double[] hold = new double[2];
+    bool limiter, near;
+    int lastLive = 0, lastLimit=0, lastNear=0, lastInputNear=0, lastMicNear=0;
+    int channels = 0;
+    readonly Color dim=Color.FromArgb(43,54,60), ink=Color.FromArgb(222,232,235);
+    readonly Color teal=Color.FromArgb(103,201,187), amber=Color.FromArgb(241,183,91), red=Color.FromArgb(236,102,100);
+    public DgxMeterDisplay(int kind) {
+        style=kind; BackColor=Color.FromArgb(22,25,28);
+        Font=new Font("Segoe UI",9f);
+        SetStyle(ControlStyles.AllPaintingInWmPaint|ControlStyles.UserPaint|ControlStyles.OptimizedDoubleBuffer,true);
+    }
+    public static double Db(double v) { return 20*Math.Log10(Math.Max(0.001,v)); }
+    static double Unit(double v) { return Math.Min(1,Math.Max(0,(Db(v)+60)/60)); }
+    static double Val(int v) { return Math.Max(0,Math.Min(8,v/1000000.0)); }
+    public void UpdateLevels(int[] values,double capture,double render) {
+        int now=Environment.TickCount;
+        mic=capture; win=render;
+        if (values!=null && values.Length==17) {
+            data=values;
+            if (values[15]>0) { lastLive=now; channels=values[14]; }
+            if (values[12]>0) lastLimit=now;
+            if (values[13]>0) lastNear=now;
+            if (values[16]>0) lastInputNear=now;
+            for (int i=0;i<2;i++) hold[i]=Math.Max(Val(values[8+i]),hold[i]*0.89);
+        }
+        if (mic>=0.999) lastMicNear=now;
+        limiter=lastLimit!=0 && unchecked(now-lastLimit)<1500;
+        near=lastNear!=0 && unchecked(now-lastNear)<1500;
+        Invalidate();
+    }
+    static string Level(double v) { return v<0 ? "N/D" : (v<0.001 ? "-60 dBFS" : Db(v).ToString("0.0")+" dBFS"); }
+    Color Signal(double v) { return v>=0.999?red:v>=0.707?amber:teal; }
+    void TextAt(Graphics g,string value,float x,float y,Color color) {
+        using(var brush=new SolidBrush(color)) g.DrawString(value,Font,brush,x,y);
+    }
+    void Bar(Graphics g,float x,float y,float width,double peak,double rms,double held) {
+        using(var b=new SolidBrush(dim)) g.FillRectangle(b,x,y,width,15);
+        for (int i=0;i<36;i++) {
+            double threshold=Math.Pow(10,(-60+(i+1)*60/36.0)/20);
+            Color color=threshold>=0.999?red:threshold>=0.707?amber:teal;
+            if (Unit(peak) < (i+1)/36.0) continue;
+            using(var b=new SolidBrush(color)) g.FillRectangle(b,x+i*width/36,y,width/36-2,15);
+        }
+        if(rms>=0) using(var p=new Pen(Color.White,2)) g.DrawLine(p,x+(float)Unit(rms)*width,y,x+(float)Unit(rms)*width,y+15);
+        if(held>0) using(var p=new Pen(amber,1)) g.DrawLine(p,x+(float)Unit(held)*width,y-2,x+(float)Unit(held)*width,y+18);
+    }
+    protected override void OnPaint(PaintEventArgs e) {
+        base.OnPaint(e);
+        var g=e.Graphics; g.SmoothingMode=SmoothingMode.AntiAlias;
+        int now=Environment.TickCount;
+        bool active=lastLive!=0 && unchecked(now-lastLive)<1500;
+        if(style==1) {
+            TextAt(g,"MIC HEALTH  /  crête Windows",3,2,ink);
+            Bar(g,3,28,Width-160,Math.Max(0,mic),-1,0);
+            TextAt(g,Level(mic),Width-145,26,ink);
+            bool hot=lastMicNear!=0 && unchecked(now-lastMicNear)<1500;
+            TextAt(g,hot?"PLEINE ÉCHELLE : réduire le PGA":mic<0?"Capture indisponible":mic<0.001?"Silence / flux inactif":mic<0.032?"Niveau faible":"Niveau détecté",3,49,hot?red:teal);
+            return;
+        }
+        if(style==0) {
+            TextAt(g,"SORTIE APO   •   crête / RMS maximal par bloc",3,2,ink);
+            for(int i=0;i<2;i++) {
+                double peak=active?Val(data[8+i]):-1, rms=active?Math.Sqrt(Val(data[10+i])):-1;
+                float y=27+32*i;
+                TextAt(g,i==0?"L":"R",3,y,ink);
+                Bar(g,24,y+2,Width-245,Math.Max(0,peak),rms,active?hold[i]:0);
+                TextAt(g,Level(peak)+" / "+Level(rms),Width-212,y,ink);
+            }
+            TextAt(g,!active?"APO sans mesure récente • Windows : "+Level(win):
+                (limiter?"LIMITEUR ACTIF   ":"Limiteur inactif   ")+(near?"PLEINE ÉCHELLE SORTIE":"Marge mesurée"),3,91,limiter||near?amber:teal);
+            return;
+        }
+        // Real pre-DSP channel activity, not estimated source locations.
+        TextAt(g,active?"ENTRÉE APO • "+channels+" canaux (max. par flux)":"ENTRÉE APO • aucune mesure récente",3,0,ink);
+        float cx=Width*0.34f,cy=Height*0.52f,r=Math.Min(Height*0.27f,Width*0.22f);
+        using(var p=new Pen(dim,1)) { g.DrawEllipse(p,cx-r,cy-r,r*2,r*2); g.DrawEllipse(p,cx-r/2,cy-r/2,r,r); }
+        string[] labels={"FL","FR","C","LFE","BL","BR","SL","SR"};
+        double[] angles={-120,-60,-90,90,135,45,180,0};
+        for(int i=0;i<8;i++) {
+            bool exists=active && i<channels;
+            double v=exists?Val(data[i]):0;
+            float x=cx+(float)Math.Cos(angles[i]*Math.PI/180)*r;
+            float y=cy+(float)Math.Sin(angles[i]*Math.PI/180)*r;
+            float size=10+(float)Unit(v)*22;
+            using(var b=new SolidBrush(v>0.001?Signal(v):dim)) g.FillEllipse(b,x-size/2,y-size/2,size,size);
+            TextAt(g,labels[i],x-10,y+(i==2?-27:13),exists?ink:Color.Gray);
+        }
+        float ox=Width*0.74f,oy=cy,rr=r*0.78f;
+        double l=active?Val(data[8]):0, right=active?Val(data[9]):0;
+        float offset=(float)((right-l)/Math.Max(0.0001,l+right))*rr*0.65f;
+        float diameter=12+(float)Unit(Math.Max(l,right))*rr;
+        using(var p=new Pen(dim,1)) { g.DrawEllipse(p,ox-rr,oy-rr,rr*2,rr*2); g.DrawLine(p,ox-rr,oy,ox+rr,oy); }
+        using(var b=new SolidBrush(Color.FromArgb(150,teal))) g.FillEllipse(b,ox+offset-diameter/2,oy-diameter/2,diameter,diameter);
+        TextAt(g,"BALANCE L / R",ox-58,oy+rr+10,ink);
+        TextAt(g,"Pas une mesure de localisation",ox-92,oy+rr+30,Color.Gray);
+        if(lastInputNear!=0 && unchecked(now-lastInputNear)<1500) TextAt(g,"ENTRÉE PROCHE DE 0 dBFS",3,Height-22,amber);
+    }
+}
+// DGX_METER_TYPES_END
+'@
 $root = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine,[Microsoft.Win32.RegistryView]::Registry64)
 $keyName = 'SOFTWARE\code34\XonarDgxRust'
 $current = 0
@@ -135,7 +338,7 @@ $accent = [Drawing.ColorTranslator]::FromHtml('#8BC7BC')
 $form = New-Object Windows.Forms.Form
 $form.Text = 'Xonar DGX | Audio Control'
 $form.StartPosition = 'CenterScreen'
-$form.ClientSize = New-Object Drawing.Size(900,600)
+$form.ClientSize = New-Object Drawing.Size(900,732)
 $form.AutoScaleMode = 'Dpi'
 $form.FormBorderStyle = 'FixedDialog'
 $form.MaximizeBox = $false
@@ -189,7 +392,7 @@ function Add-Track($x,$y,$w,$h,$min,$max,$value,$step) {
 }
 $sidebar = New-Object Windows.Forms.Panel
 $sidebar.Location = New-Object Drawing.Point(0,0)
-$sidebar.Size = New-Object Drawing.Size(174,600)
+$sidebar.Size = New-Object Drawing.Size(174,732)
 $sidebar.BackColor = $nav
 $form.Controls.Add($sidebar)
 $page = $sidebar
@@ -208,7 +411,7 @@ for ($i=0; $i -lt $names.Count; $i++) {
     $buttons[$name] = $b
     $p = New-Object Windows.Forms.Panel
     $p.Location = New-Object Drawing.Point(174,0)
-    $p.Size = New-Object Drawing.Size(726,510)
+    $p.Size = New-Object Drawing.Size(726,640)
     $p.BackColor = $bg
     $p.Visible = $false
     $pages[$name] = $p
@@ -222,7 +425,7 @@ for ($i=0; $i -lt $names.Count; $i++) {
         }
     })
 }
-[void](Add-Label ($env:DGX_CONTROL_VERSION + ' · LAB') 22 546 135 30 9 $muted)
+[void](Add-Label ($env:DGX_CONTROL_VERSION + ' · LAB') 22 678 135 30 9 $muted)
 
 $page = $pages['Écoute']
 [void](Add-Label 'Écoute' 30 23 650 38 25)
@@ -251,6 +454,14 @@ function Balance-Text {
 }
 Balance-Text
 $balance.Add_ValueChanged({ Balance-Text })
+function Add-Meter([int]$kind,$x,$y,$w,$h) {
+    $meter = New-Object DgxMeterDisplay($kind)
+    $meter.Location = New-Object Drawing.Point($x,$y)
+    $meter.Size = New-Object Drawing.Size($w,$h)
+    $page.Controls.Add($meter)
+    $meter
+}
+$outputMeter = Add-Meter 0 32 505 655 116
 function Update-DirectUi {
     $slider.Enabled = ($processing.SelectedIndex -eq 0)
 }
@@ -338,39 +549,51 @@ $flat.Add_Click({ Set-EqPreset 0 })
 $page = $pages['Microphone']
 [void](Add-Label 'Microphone' 30 23 650 38 25)
 [void](Add-Label 'Capture et communication, indépendantes de la sortie audio.' 32 67 650 25 10 $muted)
-[void](Add-Label 'Gain analogique PGA' 32 116 500 25 12)
-$micDisplay = Add-Label ("{0:+0.0;-0.0;0.0} dB" -f (($currentMic-24)/2)) 550 110 136 32 16 $accent
-$mic = Add-Track 28 151 658 50 0 48 $currentMic 12
+[void](Add-Label 'Gain matériel de capture · PGA CS4245' 32 110 500 25 12)
+$micDisplay = Add-Label ("{0:+0.0;-0.0;0.0} dB" -f (($currentMic-24)/2)) 550 105 136 32 16 $accent
+$mic = Add-Track 28 142 658 50 0 48 $currentMic 12
 $mic.Add_ValueChanged({ $micDisplay.Text = "{0:+0.0;-0.0;0.0} dB" -f (($mic.Value-24)/2) })
-[void](Add-Label 'Plage ±12 dB, par pas de 0,5 dB. Appliqué directement au codec.' 32 208 655 34 10 $muted)
-$test = Add-Button 'Tester le micro (5 s)' 32 258 214
-$inputSettings = Add-Button 'Entrées Windows' 260 258 194
+[void](Add-Label '±12 dB par pas de 0,5 dB. Cliquez sur Appliquer avant le test.' 32 197 655 25 10 $muted)
+$micMeter = Add-Meter 1 32 235 655 83
+[void](Add-Label 'Volume du retour (logiciel, pas le gain de capture)' 32 323 655 24 11)
+$returnLevel = Add-Track 28 350 658 45 0 100 50 25
+[void](Add-Label 'Retour limité à -12 dB au maximum, sans normalisation.' 32 395 655 25 10 $muted)
+$test = Add-Button 'Test + réécoute 5 s' 32 432 200
+$monitor = Add-Button 'Écoute directe 30 s' 242 432 200
+$stopMic = Add-Button 'Arrêter' 452 432 96
+$stopMic.Enabled = $false
+$inputSettings = Add-Button 'Entrées' 558 432 128
 $inputSettings.Add_Click({ Start-Process -FilePath "$env:SystemRoot\System32\control.exe" -ArgumentList 'mmsys.cpl,,1' })
-$micResult = Add-Label 'Parlez pendant le test. Aucun fichier audio ne sera enregistré.' 32 309 655 62 11 $muted
-$test.Add_Click({
+$micResult = Add-Label 'Test en mémoire vive. Casque uniquement ; baissez le volume Windows.' 32 482 655 100 10 $muted
+[void](Add-Label 'AEC non implémentée. Le retour est logiciel (latence WASAPI), pas un sidetone matériel.' 32 595 655 34 9 $muted)
+$script:micChild = $null
+function Verified-Diagnostic {
+    $exe = Join-Path ([IO.Path]::GetDirectoryName($env:DGX_INSTALLER_EXE)) 'diagnostics\DgxLive.exe'
+    $own = Get-AuthenticodeSignature -LiteralPath $env:DGX_INSTALLER_EXE
+    $sig = Get-AuthenticodeSignature -LiteralPath $exe
+    if ($own.Status -ne 'Valid' -or $sig.Status -ne 'Valid' -or $own.SignerCertificate.Thumbprint -ne $sig.SignerCertificate.Thumbprint) { throw 'Signature du diagnostic non vérifiée.' }
+    $exe
+}
+function Stop-Mic {
+    if ($null -ne $script:micChild) { $script:micChild.Dispose(); $script:micChild = $null }
+    $test.Enabled = $true; $monitor.Enabled = $true; $stopMic.Enabled = $false
+    $returnLevel.Enabled = $true
+}
+function Start-Mic([bool]$live) {
+    if ($null -ne $script:micChild) { return }
+    $answer = [Windows.Forms.MessageBox]::Show($form,'Utilisez uniquement un casque, volume Windows bas. Le test ouvre le micro. Aucun fichier audio ne sera écrit.','Retour micro','OKCancel','Warning')
+    if ($answer -ne 'OK') { return }
     try {
-        $exe = Join-Path ([IO.Path]::GetDirectoryName($env:DGX_INSTALLER_EXE)) 'diagnostics\DgxLive.exe'
-        $own = Get-AuthenticodeSignature -LiteralPath $env:DGX_INSTALLER_EXE
-        $sig = Get-AuthenticodeSignature -LiteralPath $exe
-        if ($own.Status -ne 'Valid' -or $sig.Status -ne 'Valid' -or $own.SignerCertificate.Thumbprint -ne $sig.SignerCertificate.Thumbprint) { throw 'Signature du diagnostic non vérifiée.' }
-        $test.Enabled = $false
-        $micResult.Text = 'Mesure en cours... parlez normalement pendant cinq secondes.'
-        $micResult.Refresh()
-        $out = & $exe --test-mic 2>&1
-        $code = $LASTEXITCODE
-        $micResult.Text = ($out -join [Environment]::NewLine)
-        if ($code -ne 0) { $micResult.Text = "Test non concluant : " + $micResult.Text }
-    } catch { $micResult.Text = $_.Exception.Message }
-    finally { $test.Enabled = $true }
-})
-$aec = New-Object Windows.Forms.CheckBox
-$aec.Text = 'Annulation d''écho acoustique (AEC)'
-$aec.Location = New-Object Drawing.Point(32,391)
-$aec.Size = New-Object Drawing.Size(650,30)
-$aec.ForeColor = $fg
-$aec.Enabled = $false
-$page.Controls.Add($aec)
-[void](Add-Label 'En développement : la référence des enceintes et la synchronisation du flux micro restent à intégrer. Aucun effet de capture actif.' 32 432 655 58 10 $muted)
+        $exe = Verified-Diagnostic
+        $arg = if ($live) { "--monitor-mic $($returnLevel.Value) $PID" } else { "--replay-mic $($returnLevel.Value)" }
+        $script:micChild = New-Object DgxChild($exe,$arg)
+        $test.Enabled = $false; $monitor.Enabled = $false; $stopMic.Enabled = $true; $returnLevel.Enabled = $false
+        $micResult.Text = if ($live) { 'Retour logiciel actif (30 s maximum). Parlez normalement.' } else { 'Parlez pendant cinq secondes ; réécoute automatique ensuite.' }
+    } catch { Stop-Mic; $micResult.Text = $_.Exception.Message }
+}
+$test.Add_Click({ Start-Mic $false })
+$monitor.Add_Click({ Start-Mic $true })
+$stopMic.Add_Click({ Stop-Mic; $micResult.Text = 'Retour arrêté.' })
 
 $page = $pages['Scène']
 [void](Add-Label 'Scène sonore' 30 23 650 38 25)
@@ -380,6 +603,7 @@ $spatialDisplay = Add-Label ($currentSpatial.ToString() + ' %') 550 105 136 32 1
 $spatial = Add-Track 28 142 658 52 0 100 $currentSpatial 25
 $spatial.Add_ValueChanged({ $spatialDisplay.Text = $spatial.Value.ToString() + ' %' })
 [void](Add-Label '100 % : HRTF SADIE II. 0 % : mixage sans HRTF. Direct ignore ce réglage. Le dosage ne crée pas de nouveaux canaux.' 32 204 655 46 10 $muted)
+$sceneMeter = Add-Meter 2 32 260 655 350
 
 $page = $pages['Système']
 [void](Add-Label 'Système' 30 23 650 38 25)
@@ -389,7 +613,7 @@ $page = $pages['Système']
 $sound = Add-Button 'Périphériques audio' 32 226 208
 $sound.Add_Click({ Start-Process -FilePath "$env:SystemRoot\System32\control.exe" -ArgumentList 'mmsys.cpl' })
 [void](Add-Label 'Temps réel' 32 286 650 26 12)
-[void](Add-Label 'Pas de visualiseur permanent ni d''accès au registre dans APOProcess. Confirmation DSP limitée à dix secondes. La latence physique reste à mesurer.' 32 318 654 58 10 $muted)
+[void](Add-Label 'Mesures optionnelles : atomiques privées dans APOProcess, publication hors temps réel. Aucun échantillon transmis. La latence physique reste à mesurer.' 32 318 654 58 10 $muted)
 $diag = Add-Button 'Lire le codec' 32 384 218 32
 $diag.Add_Click({
     try {
@@ -402,7 +626,7 @@ $diag.Add_Click({
 [void](Add-Label 'Lecture des quatre niveaux du codec. Diagnostic étendu reporté pour isoler la régression de démarrage.' 32 423 654 44 10 $muted)
 
 $page = $form
-$notice = Add-Label 'Appliquer en volume Windows bas. Matériel et DSP à chaud (lab).' 204 510 680 46 9 $muted
+$notice = Add-Label 'Appliquer en volume Windows bas. Matériel et DSP à chaud (lab).' 204 640 680 46 9 $muted
 $script:codecStatus = 'Codec : non vérifié.'
 $script:dspStatus = 'DSP : non vérifié.'
 $script:dspAck = $null
@@ -427,10 +651,10 @@ $ackTimer.Add_Tick({
     }
     Update-Notice
 })
-$apply = Add-Button 'Appliquer' 640 556 106 34
+$apply = Add-Button 'Appliquer' 640 690 106 34
 $apply.BackColor = $accent
 $apply.ForeColor = $bg
-$close = Add-Button 'Fermer' 758 556 106 34
+$close = Add-Button 'Fermer' 758 690 106 34
 $close.Add_Click({ $form.Close() })
 $apply.Add_Click({
     try { Set-EqPreset ([int]$script:eqPresets.SelectedIndex) }
@@ -514,6 +738,86 @@ $apply.Add_Click({
     } catch { $script:codecStatus = 'Codec : non confirmé : ' + $_.Exception.Message }
     Update-Notice
 })
+
+$script:meterSession = $null
+$script:meterChild = $null
+$meterTimer = New-Object Windows.Forms.Timer
+$meterTimer.Interval = 100
+$script:meterStatus = ''
+function Start-Meters {
+    try {
+        $script:meterSession = New-Object DgxMeterSession
+        $key = $root.CreateSubKey($keyName)
+        try { $key.SetValue('MeterToken',$script:meterSession.Token,[Microsoft.Win32.RegistryValueKind]::Binary) }
+        finally { $key.Dispose() }
+    } catch {
+        if ($null -ne $script:meterSession) { $script:meterSession.Dispose(); $script:meterSession = $null }
+        $script:meterStatus = 'Télémétrie APO indisponible : ' + $_.Exception.Message
+        Write-Warning $script:meterStatus
+    }
+    try {
+        $exe = Verified-Diagnostic
+        $script:meterChild = New-Object DgxChild($exe,"--meters $PID")
+    } catch { Write-Warning ('Mesure Windows indisponible : ' + $_.Exception.Message) }
+    $meterTimer.Start()
+}
+function Stop-Meters {
+    $meterTimer.Stop()
+    if ($null -ne $script:meterChild) { $script:meterChild.Dispose(); $script:meterChild = $null }
+    if ($null -ne $script:meterSession) {
+        try {
+            $key = $root.OpenSubKey($keyName,$true)
+            if ($null -ne $key) {
+                try {
+                    $token = $key.GetValue('MeterToken',$null)
+                    if ($token -is [byte[]] -and [Convert]::ToBase64String($token) -eq [Convert]::ToBase64String($script:meterSession.Token)) { $key.DeleteValue('MeterToken',$false) }
+                } finally { $key.Dispose() }
+            }
+        } catch { Write-Warning $_.Exception.Message }
+        $script:meterSession.Dispose(); $script:meterSession = $null
+    }
+}
+$meterTimer.Add_Tick({
+    $data = $null
+    $capture = -1.0; $render = -1.0
+    try {
+        if ($null -ne $script:meterSession) { $data = $script:meterSession.ReadAndReset() }
+        if ($null -ne $script:meterChild -and -not $script:meterChild.Done) {
+            $line = $script:meterChild.Last
+            if ($line -match '^METER (-?[0-9.]+) (-?[0-9.]+)
+$buttons['Écoute'].BackColor = $accent
+$buttons['Écoute'].ForeColor = $bg
+try {
+    try {
+        $actual = [DgxCodecControl]::Read($devices[0].InstanceId)
+        $script:codecStatus = ('Codec actuel : DAC A/B {0:X2}/{1:X2}, PGA A/B {2:X2}/{3:X2}.' -f $actual[0],$actual[1],$actual[2],$actual[3])
+    } catch { $script:codecStatus = 'Lecture codec indisponible : ' + $_.Exception.Message }
+    Update-Notice
+    Start-Meters
+    [void]$form.ShowDialog()
+}
+finally { Stop-Mic; Stop-Meters; $meterTimer.Dispose(); Close-DspAck; $ackTimer.Dispose(); $form.Dispose(); $root.Dispose() }
+) {
+                $render = [double]::Parse($Matches[1],[Globalization.CultureInfo]::InvariantCulture)
+                $capture = [double]::Parse($Matches[2],[Globalization.CultureInfo]::InvariantCulture)
+            }
+        }
+        $outputMeter.UpdateLevels($data,$capture,$render)
+        $micMeter.UpdateLevels($data,$capture,$render)
+        $sceneMeter.UpdateLevels($data,$capture,$render)
+    } catch { Write-Warning ('Mesures : ' + $_.Exception.Message) }
+    if ($null -ne $script:micChild) {
+        $text = $script:micChild.Result
+        if ($text) { $micResult.Text = $text.Replace('MIC_REPLAY','Réécoute en cours...') }
+        if ($script:micChild.Done) {
+            $code = $script:micChild.ExitCode
+            if ($code -ne 0) { $micResult.Text = 'Test non concluant (' + $code + ') : ' + $text }
+            elseif (-not $text) { $micResult.Text = 'Test terminé.' }
+            Stop-Mic
+        }
+    }
+})
+
 $pages['Écoute'].Visible = $true
 $buttons['Écoute'].BackColor = $accent
 $buttons['Écoute'].ForeColor = $bg

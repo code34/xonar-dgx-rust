@@ -2,12 +2,13 @@
 
 Rust-first research project for an independent ASUS Xonar DGX audio driver and audio stack targeting Windows 10 22H2 x64.
 
-**Development version 0.1.18 — 2026-12-07. Laboratory only.** 0.1.16 preparation physically removed both old APO packages; operator's screenshot confirms preset sliders move. 0.1.17 adds revised genre curves and cascade-aware automatic EQ headroom; physical retest pending. See [EQ profiles](docs/EQ-PROFILES.md). 0.1.14 ran on a physical DGX: stereo and virtual 7.1, live DSP acknowledgment and manual EQ were reported working. 0.1.15 failed kernel start (Kernel-PnP 411, `0x15 / 0xC00000BB`, STATUS_NOT_SUPPORTED); the installer restored ASUS but left older APO packages. 0.1.16 restores the 0.1.14 kernel source, retains EQ/limiter/Direct downmix fixes and adds verified cross-version cleanup. Physical startup was reached in 0.1.16 (control panel and preset selection); complete uninstall of an active 0.1.16 remains unvalidated.
+**Development version 0.1.18 — 2026-12-07. Laboratory only.** 0.1.16 preparation physically removed both old APO packages; operator's screenshot confirms preset sliders move. 0.1.18 adds calibrated HRTF reference level, live spatial blend, revised genre EQ curves, automatic EQ headroom, real per-channel APO meters and bounded microphone return; physical retest pending. See [EQ profiles](docs/EQ-PROFILES.md). 0.1.14 ran on a physical DGX: stereo and virtual 7.1, live DSP acknowledgment and manual EQ were reported working. 0.1.15 failed kernel start (Kernel-PnP 411, `0x15 / 0xC00000BB`, STATUS_NOT_SUPPORTED); the installer restored ASUS but left older APO packages. 0.1.16 restores the 0.1.14 kernel source, retains EQ/limiter/Direct downmix fixes and adds verified cross-version cleanup. Physical startup was reached in 0.1.16 (control panel and preset selection); complete uninstall of an active 0.1.16 remains unvalidated.
 
 | Capability | Status |
 |---|---|
 | Stereo and virtual 7.1, front-panel headphones | Reported working on 0.1.14 |
 | Live DSP and manual EQ | Reported working on 0.1.14 |
+| Scène / meters | 0.1.18 measures pre-DSP channel peaks, post-DSP L/R and limiter activity; capture endpoint peak and microphone replay/monitor; physical tests pending |
 | Ten EQ presets and Direct downmix | Implemented and automated-tested; physical retest needed |
 | Digital gain and limiter | Ceiling 0.95, 30 ms peak hold, 200 ms release; no extra lookahead buffer |
 | Exciter | DAC attenuation readback works; ASUS absolute output level not reproduced or measured |
