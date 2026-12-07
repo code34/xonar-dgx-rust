@@ -21,3 +21,7 @@ No automatic playback or capture is performed by the Python tool. Requires Pytho
 ## Acceptance
 
 Record relative gain of each mode, output voltage if calibrated, THD/THD+N and relative delay at matched output levels. A known 997 Hz synthetic tone with -60 dB second harmonic and 384-sample delay is the analyzer self-test, not DGX measurement. Physical data still needed. Do not label Exciter fixed or certify driver performance based on this tool.
+
+## Isolated 0.1.19 precision candidate
+
+The virtual render KS data ranges advertise 24 valid bits, not 32, following Microsoft's high-bitdepth example. A 24-bit request is returned as 32-bit container / 24 valid bits, exact block alignment, stereo or 7.1 mask; 16-bit stereo uses original PortCls fallback. Capture, hardware serial clocks and topology remain unchanged. Build and physical startup tests are required before merging. After `--list`, close audio applications and run `DgxLive.exe --probe-pcm INDEX 2 24` (or 8 instead of 2 for virtual 7.1). This attempts a silent exclusive-mode stream, not bit-perfect analog measurement. Also run `--probe-pcm INDEX 2 16` as a baseline. No device settings are changed. A busy endpoint may fail independently of format support. Compare actual configured endpoint PCM and Windows Advanced tab after verified install. Do not claim 24-bit availability merely from CI.

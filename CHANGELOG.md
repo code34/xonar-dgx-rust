@@ -2,6 +2,12 @@
 
 Development versions are test-signed laboratory builds, not Microsoft-signed releases. Physical observations and CI results are distinguished below.
 
+## 0.1.19 — isolated 24-bit candidate, not validated
+
+- Advertise 24 valid PCM bits (not 32) in virtual render pin ranges; return 24-in-32 WAVEFORMATEXTENSIBLE and correct stereo mask. Keep stereo 16-bit fallback, capture, baseline speaker and kernel topology properties unchanged. A candidate, not proof of Windows offering 24-bit formats.
+- Add opt-in silent exclusive PCM format trial in diagnostics (open, start, stop; no endpoint changes). No actual analog bit-depth or latency measurements implied.
+- No changes to amplifier register values. Validate startup/rollback in an isolated system before merging into the main development branch.
+
 ## 0.1.18 — development (physical validation pending)
 
 - Add read-only PCM precision/container, OEM default, configured endpoint and device period diagnostics. Add offline 24-bit stimulus, THD/THD+N proxy, calibrated voltage and synchronous relative-delay analysis; synthetic CI validation. No physical measurements claimed.
