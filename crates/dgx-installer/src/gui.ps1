@@ -14,7 +14,7 @@ $form.Font = $font
 $top = New-Object Windows.Forms.Label
 $top.Location = New-Object Drawing.Point(16,12)
 $top.Size = New-Object Drawing.Size(688,48)
-$top.Text = 'Version expérimentale : installation désactivée. Le pilote ASUS reste actif.'
+$top.Text = 'Version expérimentale : installation normale désactivée. Réglages audio réservés au pilote de laboratoire.'
 $form.Controls.Add($top)
 
 $folder = New-Object Windows.Forms.TextBox
@@ -48,8 +48,8 @@ $status = Add-Button 'État du pilote' 16 108 128
 $check = Add-Button 'Vérifier package' 150 108 145
 $backup = Add-Button 'Sauver ASUS' 301 108 128
 $restore = Add-Button 'Restaurer ASUS' 435 108 142
-$install = Add-Button 'Installer' 583 108 121
-$install.Enabled = $false
+$control = Add-Button 'Audio' 583 108 121
+$control.Add_Click({ Invoke-Installer @('control') })
 
 $browse.Add_Click({
     $dialog = New-Object Windows.Forms.FolderBrowserDialog
