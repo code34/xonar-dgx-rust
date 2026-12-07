@@ -123,6 +123,7 @@ struct LiveDsp {
     packed: u64,
     bands: [i8; 10],
     gain_table: [f32; 145],
+    front_reference_gain: f32,
     gain: f32,
     target_gain: f32,
     ceiling: f32,
@@ -137,12 +138,14 @@ struct LiveDsp {
 }
 
 impl LiveDsp {
-    fn new(channels: usize, packed: u64) -> Option<Self> {
+    fn new(channels: usize, packed: u64, front_reference_gain: f32) -> Option<Self> {
         let config = decode_live(packed, channels)?;
         let bank = EqPresetBank::new(48000.0, EQ_FREQUENCIES, 1.4)?;
         let eq = SmoothEq::new(bank.select(config.bands)?);
         let gain_table = core::array::from_fn(|i| 10.0_f32.powf((i as f32 - 120.0) / 20.0));
-        let active = config.db != 0 || config.bands != [0; 10];
+        let active = config.db != 0
+            || config.bands != [0; 10]
+            || (channels > 2 && packed & (1 << 55) == 0 && front_reference_gain > 1.0);
         let gain = gain_table[120 + config.db - bank.headroom_db(config.bands)?];
         let ceiling = if active { StereoMakeup::CEILING } else { 1.0 };
         Some(Self {
@@ -151,6 +154,7 @@ impl LiveDsp {
             packed,
             bands: config.bands,
             gain_table,
+            front_reference_gain,
             gain,
             target_gain: gain,
             ceiling,
@@ -186,7 +190,9 @@ impl LiveDsp {
             }
             self.bands = config.bands;
         }
-        self.active = config.db != 0 || config.bands != [0; 10];
+        self.active = config.db != 0
+            || config.bands != [0; 10]
+            || (channels > 2 && packed & (1 << 55) == 0 && self.front_reference_gain > 1.0);
         let Some(headroom) = self.bank.headroom_db(config.bands) else {
             return false;
         };
@@ -220,6 +226,13 @@ impl LiveDsp {
     // Mix in a conventional non-spatial downmix, keeping the binaural history
     // running. The same 10 ms control ramp is used in both paths.
     fn mix_direct(&mut self, input: &[f32], output: &mut [[f32; 2]], channels: usize) {
+        // Restore measured frontal reference level with one fixed scalar.
+        // Direct remains independent; no per-ear or per-content normalization.
+        for frame in output.iter_mut() {
+            for sample in frame {
+                *sample *= self.front_reference_gain;
+            }
+        }
         if self.direct_mix == 0.0 && self.target_direct_mix == 0.0 {
             return;
         }
@@ -407,7 +420,11 @@ pub unsafe extern "C" fn dgx_apo_enable_live(context: *mut DgxContext, packed: u
         return -1;
     }
     let ctx = unsafe { &mut *context };
-    let Some(live) = LiveDsp::new(ctx.channels, packed) else {
+    let reference = ctx
+        .dsp
+        .as_ref()
+        .map_or(1.0, PreparedHeadphone::front_reference_gain);
+    let Some(live) = LiveDsp::new(ctx.channels, packed, reference) else {
         return -1;
     };
     ctx.live = Some(Box::new(live));
@@ -596,7 +613,7 @@ mod tests {
         let flat = packed([0; 10], 0, false);
         let louder = packed([0; 10], 12, false);
         let direct = packed([12; 10], 24, true);
-        let mut live = LiveDsp::new(2, flat).unwrap();
+        let mut live = LiveDsp::new(2, flat, 1.0).unwrap();
         let mut original = [[0.02, -0.01]; 480];
         live.process(&mut original);
         assert_eq!(original, [[0.02, -0.01]; 480]);
@@ -615,12 +632,26 @@ mod tests {
     }
 
     #[test]
+    fn reference_gain_restores_binaural_without_changing_direct() {
+        let mut live = LiveDsp::new(8, packed([0; 10], 0, false), 2.0).unwrap();
+        let mut output = [[0.1, -0.05]; 480];
+        let input = [0.0; 480 * 8];
+        live.mix_direct(&input, &mut output, 8);
+        live.process(&mut output);
+        assert_eq!(output[0], [0.2, -0.1]);
+        assert!(live.update(8, packed([0; 10], 0, true)));
+        live.mix_direct(&input, &mut output, 8);
+        live.process(&mut output);
+        assert_eq!(output[479], [0.0, 0.0]);
+    }
+
+    #[test]
     fn live_equalizer_crossfade_retries_latest_snapshot_without_allocating() {
         let flat = packed([0; 10], 0, false);
         let mut bands = [0; 10];
         bands[5] = 12;
         let boosted = packed(bands, 0, false);
-        let mut live = LiveDsp::new(2, flat).unwrap();
+        let mut live = LiveDsp::new(2, flat, 1.0).unwrap();
         assert!(live.update(2, boosted));
         assert!(live.eq.is_transitioning());
         assert!(live.update(2, flat)); // must wait for the in-flight fade
@@ -695,7 +726,7 @@ mod tests {
     fn moderate_gain_preserves_amplitude_and_waveform_below_new_ceiling() {
         for (db, amplitude) in [(5, 0.3_f32), (10, 0.25_f32)] {
             let gain = 10.0_f32.powf(db as f32 / 20.0);
-            let mut live = LiveDsp::new(2, packed([0; 10], db, false)).unwrap();
+            let mut live = LiveDsp::new(2, packed([0; 10], db, false), 1.0).unwrap();
             let mut frames = [[0.0; 2]; 480];
             for (i, frame) in frames.iter_mut().enumerate() {
                 let v = amplitude * (core::f32::consts::TAU * i as f32 / 48.0).sin();
@@ -713,7 +744,7 @@ mod tests {
 
     #[test]
     fn peak_hold_preserves_steady_loud_sine_shape_after_attack() {
-        let mut live = LiveDsp::new(2, packed([0; 10], 10, false)).unwrap();
+        let mut live = LiveDsp::new(2, packed([0; 10], 10, false), 1.0).unwrap();
         let mut frames = [[0.0; 2]; 480];
         for (i, frame) in frames.iter_mut().enumerate() {
             let v = 0.8 * (core::f32::consts::TAU * i as f32 / 48.0).sin();
@@ -749,7 +780,7 @@ mod tests {
             }
             assert!(downmix(&vec![1.0; channels]).iter().all(|v| *v <= 1.000001));
         }
-        let mut live = LiveDsp::new(8, packed([0; 10], 0, false)).unwrap();
+        let mut live = LiveDsp::new(8, packed([0; 10], 0, false), 1.0).unwrap();
         assert!(live.update(8, packed([0; 10], 0, true)));
         let mut input = [0.0; 480 * 8];
         for frame in input.as_chunks_mut::<8>().0 {

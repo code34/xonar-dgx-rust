@@ -17,6 +17,7 @@ enum Engine {
 pub struct PreparedHeadphone {
     layout: SurroundLayout,
     engine: Engine,
+    front_reference_gain: f32,
 }
 
 impl PreparedHeadphone {
@@ -47,12 +48,55 @@ impl PreparedHeadphone {
         }
         let eq = StereoEq::new(48000.0, bands)?;
         let output = OutputStage::new(output_headroom_db)?;
-        let engine = match last_nonzero {
-            1..=128 => Engine::Short(Box::new(prepare::<128>(profile, layout, eq, output)?)),
-            129..=256 => Engine::Medium(Box::new(prepare::<256>(profile, layout, eq, output)?)),
-            _ => Engine::Long(Box::new(prepare::<512>(profile, layout, eq, output)?)),
+        let (engine, normalization) = match last_nonzero {
+            1..=128 => {
+                let (dsp, gain) = prepare::<128>(profile, layout, eq, output)?;
+                (Engine::Short(Box::new(dsp)), gain)
+            }
+            129..=256 => {
+                let (dsp, gain) = prepare::<256>(profile, layout, eq, output)?;
+                (Engine::Medium(Box::new(dsp)), gain)
+            }
+            _ => {
+                let (dsp, gain) = prepare::<512>(profile, layout, eq, output)?;
+                (Engine::Long(Box::new(dsp)), gain)
+            }
         };
-        Some(Self { layout, engine })
+        // Frontal L/R independent pink-weighted excitation, compared with
+        // unity stereo. Fixed reference, never a content-dependent AGC.
+        let coefficients = profile.as_chunks::<8>().0;
+        let mut energy = 0.0_f64;
+        for bin in 0..96 {
+            let hz = 100.0 * 100.0_f64.powf(f64::from(bin) / 95.0);
+            let omega = 2.0 * core::f64::consts::PI * hz / 48000.0;
+            for kernel in 0..4 {
+                let mut re = 0.0;
+                let mut im = 0.0;
+                for tap in 0..last_nonzero {
+                    let h = f64::from_le_bytes(coefficients[kernel * 512 + tap]);
+                    let (s, c) = (omega * tap as f64).sin_cos();
+                    re += h * c;
+                    im += h * s;
+                }
+                energy += re * re + im * im;
+            }
+        }
+        let rms = (energy / 192.0).sqrt() * normalization;
+        let front_reference_gain = if rms > 1e-8 {
+            (1.0 / rms).clamp(1.0, 4.0) as f32
+        } else {
+            1.0
+        };
+        Some(Self {
+            layout,
+            engine,
+            front_reference_gain,
+        })
+    }
+
+    /// Fixed reference recovery, calculated off the audio thread.
+    pub fn front_reference_gain(&self) -> f32 {
+        self.front_reference_gain
     }
 
     pub fn reset(&mut self) {
@@ -89,14 +133,14 @@ fn prepare<const TAPS: usize>(
     layout: SurroundLayout,
     eq: StereoEq,
     output: OutputStage,
-) -> Option<HeadphonePipeline<TAPS>> {
+) -> Option<(HeadphonePipeline<TAPS>, f64)> {
     let coefficients = source.as_chunks::<8>().0;
     let kernels = (0..16).flat_map(|ear| {
         (0..TAPS).map(move |tap| f64::from_le_bytes(coefficients[ear * 512 + tap]))
     });
     let mut binaural = Binaural::<TAPS>::from_coefficients(kernels, layout.channels())?;
-    binaural.reserve_headroom(0.95)?;
-    Some(HeadphonePipeline::new(binaural, eq, output))
+    let normalization = binaural.reserve_headroom(0.95)?;
+    Some((HeadphonePipeline::new(binaural, eq, output), normalization))
 }
 
 #[cfg(test)]
@@ -108,6 +152,18 @@ mod tests {
         q: 1.0,
         db: 0.0,
     };
+
+    #[test]
+    fn front_reference_uses_common_gain_and_caps_recovery() {
+        let mut profile = vec![0_u8; PROFILE_BYTES];
+        for kernel in [0, 3] {
+            profile[kernel * 4096..kernel * 4096 + 8].copy_from_slice(&0.5_f64.to_le_bytes());
+        }
+        let dsp =
+            PreparedHeadphone::new(48000, SurroundLayout::SevenOne, &profile, [FLAT; 10], 0.0)
+                .unwrap();
+        assert!((dsp.front_reference_gain() - 2.0).abs() < 1e-6);
+    }
 
     #[test]
     fn padding_removed_without_removing_delayed_signal() {

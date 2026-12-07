@@ -234,7 +234,7 @@ $processing.SelectedIndex = $currentDirect
 $modeBox = Add-Combo 32 260 654
 [void]$modeBox.Items.AddRange([object[]]@('Réglage actuel (-4 dB)','VOIP (<32 ohms)','Pro-gaming (32-64 ohms)','Exciter : DAC 0 dB (ampli non vérifié)'))
 $modeBox.SelectedIndex = $currentMode
-[void](Add-Label 'Gain général DSP' 32 322 460 25 12)
+[void](Add-Label 'Gain DSP facultatif (0 dB recommandé)' 32 322 460 25 12)
 $display = Add-Label ("+" + $current + " dB") 590 318 96 30 16 $accent
 $slider = Add-Track 28 355 658 52 0 24 $current 3
 $slider.Add_ValueChanged({ $display.Text = '+' + $slider.Value + ' dB' })

@@ -220,11 +220,7 @@ mod tests {
         let eq = bank.select(gains).unwrap();
         for i in 0..10001 {
             let hz = 24000.0 * f64::from(i) / 10000.0;
-            let response: f32 = eq
-                .filters
-                .iter()
-                .map(|f| f.response_db(48000.0, hz))
-                .sum();
+            let response: f32 = eq.filters.iter().map(|f| f.response_db(48000.0, hz)).sum();
             assert!(response <= bound);
         }
         assert_eq!(bank.headroom_db([13; 10]), None);

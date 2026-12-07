@@ -4,6 +4,7 @@ Development versions are test-signed laboratory builds, not Microsoft-signed rel
 
 ## 0.1.17 — development (physical validation pending)
 
+- Fixed frontal HRTF reference compensation, capped at +12.04 dB; no per-ear or content-dependent normalization. Physical volume matching and clipping/limiter behavior need verification.
 - Distinct octave-band listening profiles and automatic cascade-aware EQ headroom for live settings, without extra audio buffering. See [EQ-PROFILES.md](docs/EQ-PROFILES.md).
 - 0.1.16 migration cleanup physically removed both residual APOs; the new GUI was reached and preset sliders moved. Complete uninstall of an active 0.1.16 remains to be tested.
 - Exciter remains an unverified analog-output equivalence issue. No undocumented hardware writes.
