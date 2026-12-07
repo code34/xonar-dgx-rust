@@ -2,6 +2,11 @@
 
 Development versions are test-signed laboratory builds, not Microsoft-signed releases. Physical observations and CI results are distinguished below.
 
+## 0.1.20 — isolated Exciter register readback candidate
+
+- Fixed GET-only versioned playback snapshot, no arbitrary register access, no changes to codec/volume/format programming, no 24-bit negotiation changes. Reports CS4245 playback configuration, GPIO, Oxygen routing, PCM and serial format, and requested control state. Reads under existing stream/power mutex. No interrupt status reads.
+- User-mode System button displays and copies snapshot. Physical startup and actual readback pending; do not merge merely on compilation. This is diagnostic only, not a gain fix.
+
 ## 0.1.18 — development (physical validation pending)
 
 - Refine HRTF common calibration using measured frontal-pair sinusoidal response plus conservative inter-bin derivative bound; D1 7.1 predicted +20.92 dB (prior +12.04). Linked limiter protects actual sample peaks. No hardware gain claim.

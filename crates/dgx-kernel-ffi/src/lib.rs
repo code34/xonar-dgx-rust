@@ -110,6 +110,53 @@ pub extern "system" fn dgx_oxygen_read_levels(callbacks: DgxRegisterIoCallbacks)
         .unwrap_or(u32::MAX)
 }
 
+// Fixed read-only codec playback snapshot. No register selector is supplied
+// by user mode. SPI read commands do not change codec configuration.
+// Serialized with stream and power changes by the caller.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "system" fn dgx_oxygen_read_playback_path(callbacks: DgxRegisterIoCallbacks) -> u32 {
+    let mut c = OxygenController::new(CallbackRegisterIo { callbacks });
+    let mut result = [0; 4];
+    for (i, reg) in [
+        Cs4245Register::DacControl1,
+        Cs4245Register::MclkFrequency,
+        Cs4245Register::SignalSelect,
+        Cs4245Register::DacControl2,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let Ok(value) = c.read_cs4245_register(reg) else {
+            return u32::MAX;
+        };
+        result[i] = value;
+    }
+    u32::from_le_bytes(result)
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "system" fn dgx_oxygen_read_codec_state(callbacks: DgxRegisterIoCallbacks) -> u32 {
+    let mut c = OxygenController::new(CallbackRegisterIo { callbacks });
+    let mut result = [0; 4];
+    for (i, reg) in [
+        Cs4245Register::ChipId,
+        Cs4245Register::PowerControl,
+        Cs4245Register::AdcControl,
+        Cs4245Register::AnalogInput,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let Ok(value) = c.read_cs4245_register(reg) else {
+            return u32::MAX;
+        };
+        result[i] = value;
+    }
+    u32::from_le_bytes(result)
+}
+
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "system" fn dgx_oxygen_set_levels(

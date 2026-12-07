@@ -47,9 +47,10 @@ public static class DgxCodecControl {
             return h;
         } finally { Marshal.FreeHGlobal(p); }
     }
-    static void Property(SafeFileHandle h, uint verb, byte[] value) {
+    static void Property(SafeFileHandle h, uint verb, byte[] value, uint propertyId = 0) {
         byte[] input = new byte[24];
         Buffer.BlockCopy(new Guid("a3eb9481-31a7-4c58-a72d-8c55d19af260").ToByteArray(),0,input,0,16);
+        Buffer.BlockCopy(BitConverter.GetBytes(propertyId),0,input,16,4);
         Buffer.BlockCopy(BitConverter.GetBytes(verb),0,input,20,4);
         uint returned;
         if (!DeviceIoControl(h, 0x002f0003, input, 24, value, (uint)value.Length, out returned, IntPtr.Zero))
@@ -60,6 +61,14 @@ public static class DgxCodecControl {
         using (SafeFileHandle h = Open(id)) {
             byte[] value = new byte[4];
             Property(h, 1, value);
+            return value;
+        }
+    }
+    public static byte[] ReadPlaybackPath(string id) {
+        using (SafeFileHandle h = Open(id)) {
+            byte[] value = new byte[32];
+            Property(h, 1, value, 1);
+            if (BitConverter.ToUInt32(value,0)!=1) throw new InvalidOperationException("Unknown playback snapshot version.");
             return value;
         }
     }
@@ -624,7 +633,24 @@ $diag.Add_Click({
         [void][Windows.Forms.MessageBox]::Show($form,$report + [Environment]::NewLine + 'Copié dans le presse-papiers.','Diagnostic codec (lecture seule)','OK','Information')
     } catch { [void][Windows.Forms.MessageBox]::Show($form,$_.Exception.Message,'Diagnostic matériel','OK','Error') }
 })
-[void](Add-Label 'Lecture des quatre niveaux du codec. Diagnostic étendu reporté pour isoler la régression de démarrage.' 32 423 654 44 10 $muted)
+[void](Add-Label 'Lecture des niveaux du codec, sans changement de réglage.' 32 423 654 44 10 $muted)
+$pathDiag = Add-Button 'Lire le chemin de lecture' 32 474 272 32
+$pathDiag.Add_Click({
+    try {
+        $raw = [DgxCodecControl]::ReadPlaybackPath($devices[0].InstanceId)
+        $report = @(
+            ('DAC A/B={0:X2}/{1:X2} PGA A/B={2:X2}/{3:X2}' -f $raw[4],$raw[5],$raw[6],$raw[7])
+            ('DAC_CTRL1={0:X2} MCLK={1:X2} SIGNAL={2:X2} DAC_CTRL2={3:X2}' -f $raw[8],$raw[9],$raw[10],$raw[11])
+            ('CHIP_ID={0:X2} POWER={1:X2} ADC_CTRL={2:X2} ANALOG_IN={3:X2}' -f $raw[12],$raw[13],$raw[14],$raw[15])
+            ('GPIO_DATA={0:X4} GPIO_DIR={1:X4} ROUTE={2:X4} I2S={3:X4}' -f [BitConverter]::ToUInt16($raw,16),[BitConverter]::ToUInt16($raw,18),[BitConverter]::ToUInt16($raw,20),[BitConverter]::ToUInt16($raw,22))
+            ('CHANNELS={0:X2} PLAY_FORMAT={1:X2} FUNCTION={2:X2} MISC={3:X2}' -f $raw[24],$raw[25],$raw[26],$raw[27])
+            ('Requested mode={0} balance={1} mic={2}' -f $raw[28],$raw[29],$raw[30])
+        ) -join [Environment]::NewLine
+        [Windows.Forms.Clipboard]::SetText($report)
+        [void][Windows.Forms.MessageBox]::Show($form,$report + [Environment]::NewLine + 'Copié dans le presse-papiers.','Lecture matérielle (aucune modification)','OK','Information')
+    } catch { [void][Windows.Forms.MessageBox]::Show($form,$_.Exception.Message,'Diagnostic matériel','OK','Error') }
+})
+[void](Add-Label 'Relevé de configuration pendant la lecture. Ne mesure ni la tension analogique ni le gain de l''amplificateur.' 32 513 654 58 10 $muted)
 
 $page = $form
 $notice = Add-Label 'Appliquer en volume Windows bas. Matériel et DSP à chaud (lab).' 204 640 680 46 9 $muted
