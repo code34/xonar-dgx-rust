@@ -71,9 +71,9 @@ impl RegisterIo for CallbackRegisterIo {
 /// The caller must provide WDK callbacks and invoke this at PASSIVE_LEVEL.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
-pub extern "system" fn dgx_oxygen_initialize(callbacks: DgxRegisterIoCallbacks) -> u32 {
+pub extern "system" fn dgx_oxygen_initialize(callbacks: DgxRegisterIoCallbacks, mode: u32) -> u32 {
     let mut controller = OxygenController::new(CallbackRegisterIo { callbacks });
-    match controller.initialize_dgx() {
+    match controller.initialize_dgx_with_mode(mode) {
         Ok(_) => 1,
         Err(SpiError::Timeout) => 0,
         Err(SpiError::UnexpectedDeviceId) => 2,
