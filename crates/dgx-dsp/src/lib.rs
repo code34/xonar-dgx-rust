@@ -1,6 +1,7 @@
 //! Safe, hardware-independent DSP primitives.
 #![forbid(unsafe_code)]
 
+pub mod aec;
 pub mod binaural;
 pub mod eq;
 pub mod pipeline;
