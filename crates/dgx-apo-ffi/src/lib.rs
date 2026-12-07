@@ -2,14 +2,18 @@
 #![allow(unsafe_code)]
 
 use dgx_dsp::{
-    eq::Band,
+    eq::{Band, StereoEq},
     pipeline::SurroundLayout,
     prepared::{PreparedHeadphone, PROFILE_BYTES},
+    OutputStage,
 };
 use std::{mem, ptr, slice};
 
 pub struct DgxContext {
-    dsp: PreparedHeadphone,
+    dsp: Option<PreparedHeadphone>,
+    channels: usize,
+    stereo_output: OutputStage,
+    eq: Option<Box<StereoEq>>,
     max_frames: usize,
     makeup: Option<StereoMakeup>,
 }
@@ -88,17 +92,9 @@ pub unsafe extern "C" fn dgx_apo_create(
     gains: *const f32,
     headroom_db: f32,
 ) -> *mut DgxContext {
-    if profile_len != PROFILE_BYTES
-        || profile.is_null()
-        || !aligned(gains)
-        || !(1..=16384).contains(&max_frames)
-    {
+    if rate != 48000 || !aligned(gains) || !(1..=16384).contains(&max_frames) {
         return ptr::null_mut();
     }
-    let Some(layout) = SurroundLayout::from_windows_mask(channels as usize, mask) else {
-        return ptr::null_mut();
-    };
-    let profile = unsafe { slice::from_raw_parts(profile, profile_len) };
     let gains = unsafe { slice::from_raw_parts(gains, 10) };
     let frequencies = [
         31.5, 63.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0,
@@ -108,13 +104,37 @@ pub unsafe extern "C" fn dgx_apo_create(
         q: 1.4,
         db: gains[i],
     });
-    let Some(dsp) = PreparedHeadphone::new(rate, layout, profile, bands, headroom_db) else {
+    let Some(stereo_output) = OutputStage::new(headroom_db) else {
         return ptr::null_mut();
     };
+    let Some(eq) = StereoEq::new(rate as f32, bands) else {
+        return ptr::null_mut();
+    };
+    let eq = gains.iter().any(|&db| db != 0.0).then(|| Box::new(eq));
+    let dsp = if channels == 2 && mask == 3 {
+        None
+    } else {
+        if profile_len != PROFILE_BYTES || profile.is_null() {
+            return ptr::null_mut();
+        }
+        let Some(layout) = SurroundLayout::from_windows_mask(channels as usize, mask) else {
+            return ptr::null_mut();
+        };
+        let profile = unsafe { slice::from_raw_parts(profile, profile_len) };
+        let flat = bands.map(|band| Band { db: 0.0, ..band });
+        let Some(dsp) = PreparedHeadphone::new(rate, layout, profile, flat, headroom_db) else {
+            return ptr::null_mut();
+        };
+        Some(dsp)
+    };
+    let makeup = eq.as_ref().and_then(|_| StereoMakeup::new(0.0));
     Box::into_raw(Box::new(DgxContext {
         dsp,
+        channels: channels as usize,
+        stereo_output,
+        eq,
         max_frames: max_frames as usize,
-        makeup: None,
+        makeup,
     }))
 }
 
@@ -127,7 +147,7 @@ pub unsafe extern "C" fn dgx_apo_set_makeup_gain(context: *mut DgxContext, db: f
         return -1;
     }
     let ctx = unsafe { &mut *context };
-    if db == 0.0 {
+    if db == 0.0 && ctx.eq.is_none() {
         ctx.makeup = None;
         return 0;
     }
@@ -179,7 +199,7 @@ pub unsafe extern "C" fn dgx_apo_process(
     if frames > ctx.max_frames {
         return -1;
     }
-    let in_len = frames * ctx.dsp.channels();
+    let in_len = frames * ctx.channels;
     let out_len = frames * 2;
     let Some(in_end) = (input as usize).checked_add(in_len * mem::size_of::<f32>()) else {
         return -1;
@@ -195,9 +215,20 @@ pub unsafe extern "C" fn dgx_apo_process(
     unsafe { ptr::write_bytes(output, 0, out_len) };
     let input = unsafe { slice::from_raw_parts(input, in_len) };
     let output = unsafe { slice::from_raw_parts_mut(output.cast::<[f32; 2]>(), frames) };
-    let Some(overloads) = ctx.dsp.process(input, output) else {
-        return -1;
+    let overloads = if let Some(dsp) = &mut ctx.dsp {
+        let Some(overloads) = dsp.process(input, output) else {
+            return -1;
+        };
+        overloads
+    } else {
+        for (frame, stereo) in input.as_chunks::<2>().0.iter().zip(output.iter_mut()) {
+            *stereo = *frame;
+        }
+        ctx.stereo_output.process(output)
     };
+    if let Some(eq) = &mut ctx.eq {
+        eq.process(output);
+    }
     if let Some(stage) = &mut ctx.makeup {
         stage.process(output);
     }
@@ -213,7 +244,12 @@ pub unsafe extern "C" fn dgx_apo_reset(context: *mut DgxContext) -> i32 {
         return -1;
     }
     let ctx = unsafe { &mut *context };
-    ctx.dsp.reset();
+    if let Some(dsp) = &mut ctx.dsp {
+        dsp.reset();
+    }
+    if let Some(eq) = &mut ctx.eq {
+        eq.reset();
+    }
     if let Some(stage) = &mut ctx.makeup {
         stage.reset();
     }
@@ -250,6 +286,26 @@ mod tests {
         assert_eq!(stage.limited_frames, 0);
         assert!(StereoMakeup::new(25.0).is_none());
         assert!(StereoMakeup::new(f32::NAN).is_none());
+    }
+
+    #[test]
+    fn stereo_eq_and_makeup_are_applied_without_surround_profile() {
+        let mut gains = [0.0; 10];
+        gains[5] = 6.0;
+        unsafe {
+            let context = dgx_apo_create(
+                48000, 2, 3, 96, ptr::null(), 0, gains.as_ptr(), 0.0,
+            );
+            assert!(!context.is_null());
+            assert_eq!(dgx_apo_set_makeup_gain(context, 9.0), 0);
+            let input = [0.02, -0.01];
+            let mut output = [0.0; 2];
+            assert_eq!(dgx_apo_process(context, input.as_ptr(), output.as_mut_ptr(), 1), 0);
+            assert!(output[0] > 0.05);
+            assert!((output[0] + 2.0 * output[1]).abs() < 1e-6);
+            assert_eq!(dgx_apo_reset(context), 0);
+            dgx_apo_destroy(context);
+        }
     }
 
     #[test]
