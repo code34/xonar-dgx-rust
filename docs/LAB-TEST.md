@@ -140,4 +140,8 @@ The installer resolves the active child using its hardware ID and exact PnP pare
     .\diagnostics\DgxLive.exe --list
     .\diagnostics\trace_apo.ps1 -EndpointIndex INDEX
 
-The first command verifies registry state only; the native trace must show successful LockForProcess and nonzero processed blocks within audiodg, and all eight channels must be audible. No temporary global keys for the new class. Older diagnostic keys must be cleaned separately before migrating. Do not copy them to the new class. A fresh CLSID is a testable mitigation, not proof of the root cause or Microsoft PETrust signing.
+The first command verifies registry state only; the native trace must show successful LockForProcess and nonzero processed blocks within audiodg, and all eight channels must be audible. No temporary global keys for the new class. For migration only, while the previous experimental DGX driver and its lab certificate are still active, the new installer provides the administrator command below. It deletes only the two old global CLSID trees if they exactly match the old component-local registration and the active DLL has a valid lab signature. If ownership cannot be established, it refuses rather than deleting unknown registry data.
+
+    .\XonarDgxInstaller.exe cleanup-legacy-apo
+
+Then use the previous package's verified uninstall script to restore ASUS and remove its certificate before installing the new package. Do not copy them to the new class. A fresh CLSID is a testable mitigation, not proof of the root cause or Microsoft PETrust signing.
