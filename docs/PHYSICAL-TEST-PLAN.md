@@ -93,3 +93,25 @@ These observations are partial evidence, not full passes of P01/P03/P13. Do not 
 
 ### v0.1.12 — native-only APO identity
 - Rotated the class GUID from the previous diagnostic/global identity per Microsoft HKCR-to-HKR migration guidance. Kept the Windows 10 SoftwareComponent class, original hardware ID, SFX property keys and PETrust requirements. The new installer verifies exact live PnP parent/child, local registry, DLL location/signature and absence of global registration; rolls back if verification fails. Native audiodg activation on physical Windows 10 22H2 remains the acceptance gate. No global fallback or security policy edits.
+
+### 2026-12-07 — v0.1.14 physical observations
+
+- Operator confirmed Windows 7.1, front-panel headphones, live manual EQ and clean sound at 0 dB. GUI displayed DAC A/B 00/00 and acknowledged a processed DSP stream after transition (not every graph).
+- ASUS Exciter was louder subjectively; distortion was audible at +5 to +10 dB digital gain, and Windows exposed only 16-bit PCM. Preset selection did not move sliders or change sound; manual EQ worked. Direct and DSP sounded similar. These are operator reports, not calibrated electrical or THD measurements.
+
+### 2026-12-07 — v0.1.15 startup failure and rollback
+
+| Time (local) | Evidence |
+|---|---|
+| 13:17:19 | SetupAPI imported parent as oem66.inf successfully; catalog accepted. |
+| 13:17:21 | Windows selected the new parent over ASUS; Kernel-PnP 411: problem 0x15, NTSTATUS 0xC00000BB (STATUS_NOT_SUPPORTED), xonar_dgx_probe. |
+| 13:17:24 | SetupAPI configuration completed; this does not prove healthy startup. |
+| 13:18:21 | System 7040/225: service disabled; audiodg blocked removal. ASUS oem22.inf/cmudaxp started (Kernel-PnP 410). |
+| 13:18:23 | Experimental parent removed. |
+| After reboot | ASUS active; dgx_apo.inf oem58.inf (0.1.14) and oem65.inf (0.1.15) remained. |
+
+Source: operator-provided SetupAPI, Kernel-PnP/System logs and post-rollback inventory. Exact failing kernel call unknown. OEM identifiers are historical observations, not reusable removal commands.
+
+### v0.1.16 — acceptance tests pending
+
+Restore the three kernel files byte-for-byte from 0.1.14 commit `70eb4bb7fe897883a9d2b119f2f789e9cd932e35`. Keep EQ preset, limiter and Direct downmix fixes; defer 24-bit intersection and extended snapshot. Verify ASUS, external recovery and archive identity before installation. Check active version, service, zero problem code and APO, then playback at low volume. Test ten presets, manual EQ, reset, stereo and 7.1 Direct/DSP switching, gain at 0 dB first. During removal verify ASUS restoration, all DGX packages/component nodes, COM keys, kernel service and known certificates; repeat after reboot when pending. Do not claim physical pass from CI.

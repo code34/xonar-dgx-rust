@@ -12,7 +12,7 @@ The WaveRT filter exposes:
 - Pin 2: capture stream output.
 - Pin 3: capture bridge from the topology microphone path.
 
-The topology filter connects the render bridge to a speaker endpoint and a microphone input to the capture bridge. The initial topology is intentionally simple: it has no volume, mute, jack-detection or input-source selector nodes.
+The topology filter connects the render bridge to a speaker endpoint and a microphone input to the capture bridge. The topology has no standard volume/mute, jack-detection or input-source selector nodes. A bounded private KS property controls DAC attenuation, balance and mic PGA and reads four codec registers.
 
 Render and capture have independent stream slots and can run simultaneously. The shared DMA running mask and interrupt mask are serialized with a kernel mutex; the ISR/DPC path uses the adapter spin lock when dereferencing active streams.
 
@@ -30,7 +30,9 @@ The capture path is initially fixed to the CS4245's default microphone input. Th
 
 ### Experimental virtual headphone build
 
-The integrated lab package exposes a logical 7.1 render endpoint at 48 kHz (mask 0x63f), while the physical headphone output is stereo. The operator verified shared 8-channel transport and audible front L/R; the other six channels were inaudible. The independently tested Rust binaural SFX is intended to render the full multichannel stream into the front pair, but loading in audiodg.exe remains unverified. Default/Media/Movie processing modes are implemented in source. The reported exclusive 16-bit format worked; exclusive 24-valid-in-32-bit was rejected. See [PHYSICAL-TEST-PLAN.md](PHYSICAL-TEST-PLAN.md) before interpreting the baseline table as hardware validation.
+Logical 7.1 at 48 kHz (mask 0x63f), physical stereo headphones. Early tests heard only front L/R; later lab APO registration enabled all eight virtual channels. 0.1.14 playback and manual live EQ worked. Native production registration remains unverified.
+
+The baseline advertises 24 valid bits in a 32-bit container, not packed 24-bit. Windows exposed only 16-bit in 0.1.14. 0.1.15 changed intersection and added a read-only topology property, then failed startup. 0.1.16 restores 0.1.14 kernel source, including original intersection and four-register gain readback. The newer changes are deferred until separately isolated and retested. See [PHYSICAL-TEST-PLAN.md](PHYSICAL-TEST-PLAN.md).
 
 ### DMA and position
 
@@ -50,9 +52,9 @@ The stream does not expose a directly mapped hardware position or clock register
 - No S/PDIF playback/capture, MIDI, GPIO event controls or AC'97 path.
 - No input source selector, volume/mute controls or headphone jack detection.
 - PortCls D-state callbacks and software restoration of the current Oxygen/CS4245/stream configuration are implemented, but CS4361/output mute sequencing and all physical sleep/resume behavior remain unverified.
-- No DSP or software resampling inside the WaveRT kernel path. The experimental user-mode SFX is separate; its actual activation remains unresolved.
+- No DSP or software resampling inside the WaveRT kernel path. The separate user-mode SFX was activated in the isolated lab via verified global registration; native production registration remains unresolved.
 - No measured latency, CPU, glitch or sound-quality claims.
-- Test-signed experimental builds were exercised on physical DGX hardware; clean stereo and manual rollback were reported, but the virtual 7.1 path failed. Full validation remains outstanding. Do not install unsigned artifacts or lab builds on daily-use Windows.
+- Test-signed experimental builds were exercised on physical DGX hardware; clean stereo, virtual 7.1 and ASUS rollback were reported. 0.1.15 failed startup; 0.1.16 awaits physical validation. Full validation remains outstanding. Do not install unsigned artifacts or lab builds on daily-use Windows.
 
 ## Validation still required
 

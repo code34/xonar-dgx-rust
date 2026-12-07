@@ -25,13 +25,19 @@ XonarDgxInstaller.exe uninstall
 
 `restore` is retained as an alias for `uninstall`. With no arguments (or `gui`), the executable opens the embedded Windows Forms interface. This is a graphical frontend to the same Rust CLI; it does not elevate privileges automatically.
 
-Before installation, it requires the exact DGX device, a currently active signed ASUS driver, a matching INF and a present catalog with a valid signature. It exports the ASUS package with `pnputil /export-driver` to:
+Before installation, it requires the exact DGX device, a currently healthy ASUS binding (service cmudaxp), the verified original INF and ASUS catalog, a matching INF and a present catalog with a valid signature. It exports the ASUS package with `pnputil /export-driver` to:
 
 `%ProgramData%\XonarDgxRust\Recovery\backup-<timestamp>\`
 
 It then stages the experimental package, records its published `oemNN.inf` name in the recovery manifest, and only then asks PnP to bind it. It verifies that the exact published experimental INF is active after installation. If that verification query fails or reports a different package, it attempts to restore ASUS automatically. The ASUS package is never deleted.
 
-The restore/uninstall command removes only a currently active package whose provider is `code34`, reinstalls the exported ASUS INF, rescans devices and verifies that the ASUS provider is active. If ASUS is already active, it removes the staged experimental package without touching ASUS.
+## Full cleanup in 0.1.16
+
+The previous implementation selected only the newest recovery manifest. The observed 0.1.15 rollback removed the parent but left APO 0.1.14 and 0.1.15 staged. OEM INF numbers can be reused.
+
+The 0.1.16 cleanup checks healthy ASUS binding and a verified recovery backup, identifies all recorded DGX parent/APO packages by exact identity, SHA-256 of preserved INF bytes and pinned catalog signer, and removes verified component nodes and packages through PnP without force. Known global APO registry keys are removed only if they match verified local registration and signed DLL; ambiguous remnants stop cleanup. It checks for remaining packages, component nodes, global registrations and the kernel service, clears project audio settings, and removes known unused laboratory certificates on explicit uninstall. Recovery backups and manifests are intentionally preserved. A pending removal returns 3010: reboot and rerun. No blanket registry deletion or boot-policy changes.
+
+From the matching signed package, use `uninstall_lab.ps1 -ExpectedThumbprint <CI thumbprint>`. If ASUS is already healthy, the 0.1.16 executable's `cleanup-residues` command cleans previous builds while preserving the incoming signer. Certificate preparation invokes it automatically. Physical end-to-end cleanup is not yet validated.
 
 ## Recovery if Windows will not boot
 
@@ -40,7 +46,7 @@ The backup directory contains `restore-from-winre.cmd`. If Windows repeatedly bl
 1. Enter Windows Recovery Environment (WinRE) and open **Troubleshoot → Advanced options → Command Prompt**.
 2. Identify the Windows volume letter and the backup volume letter; WinRE can assign different letters. Locate the backup under `ProgramData\XonarDgxRust\Recovery`.
 3. Run the script from the backup folder, passing the backup directory as its argument. It asks for the offline Windows volume root (for example `D:\`).
-4. The script reads the recorded experimental `oemNN.inf`, removes that package from the offline Windows image with DISM, then adds the preserved ASUS package recursively.
+4. The script verifies the saved INF identities, stages ASUS with DISM first, then removes only recorded matching experimental parent and component packages. Offline recovery does not replace online residue/COM/certificate verification.
 5. Restart and verify that the ASUS driver loads.
 
 The script fails closed if the experimental package identifier or backup is missing. Do not guess an INF name. The exported ASUS package remains in the recovery directory.
@@ -61,7 +67,7 @@ on Windows 10 hardware.
 The dual-package design stores the exact published INF identities and copies
 the INF bytes before binding the parent. Recovery checks the identities
 before removing packages; WinRE stages ASUS first, then removes only matching
-recorded experimental packages. These safeguards have source-level and CI checks. The operator reported one successful manual ASUS recovery after reboot; automatic and offline recovery are not proven. Old manifests without the new saved
+recorded experimental packages. These safeguards have source-level and CI checks. The operator reported one successful manual ASUS recovery after reboot; automatic restoration to ASUS was subsequently observed in the 0.1.15 failure, but complete cleanup and offline recovery are not proven. Old manifests without the new saved
 INF copies will fail closed and need manual investigation.
 
 The current WDK's InfVerif /h validation with Windows build 19045 rules

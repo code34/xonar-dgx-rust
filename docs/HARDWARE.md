@@ -52,7 +52,7 @@ The upstream DG/DGX model explicitly identifies the audio processor as CMI8786. 
 - DMA prepare/interrupt-mask update, start/stop/pause/resume state transitions and current-address position reporting;
 - unit tests for the calculations.
 
-The SPI and DMA transaction engines can execute against a test/mock `RegisterIo` implementation, but there is not yet a Windows MMIO implementation. The DMA code emits the documented register writes to the abstraction and models position/state transitions; it does not allocate memory or program the physical card. The project still does not access PCI configuration space, map a BAR, perform physical port I/O, initialize the real codec, or start DMA.
+The portable SPI and DMA engines execute against mock RegisterIo in tests. The WDK adapter implements physical I/O-port access (not MMIO) and contiguous DMA allocation, with Rust policies used on the physical DGX. Lab playback on 0.1.14 establishes partial hardware operation, not full register-level validation.
 
 ## Still unknown / requiring physical-card validation
 
@@ -108,4 +108,4 @@ Microsoft references:
 
 The complete WDK pipeline passed on commit `6593bb5d53d064d75abbb5057c9d82fbb024fa35` (workflow [47623467976](https://github.com/code34/xonar-dgx-rust/actions/runs/47623467976)): WDK compile, x64 ApiValidator, InfVerif `/w`, x64 PE verification and unsigned INF/CAT/SYS package generation. Rust tests, Clippy and the recovery utility build also passed. The subsequent DGX amplifier-GPIO shutdown and best-effort D-state quiesce changes, plus a best-effort pause attempt if the DMA run-bit write fails, are in commit `ecbf199c72684bf76dedc5b4996ef130f1e2f9d8`. Its full CI run [47623697579](https://github.com/code34/xonar-dgx-rust/actions/runs/47623697579) is running; workflow [47623588695](https://github.com/code34/xonar-dgx-rust/actions/runs/47623588695) is still validating the preceding GPIO/quiesce commit.
 
-No physical-card test has been performed. The package is unsigned and has not been installed. Do not treat compilation or static validation as proof of stability or as a guarantee against bug checks.
+The workflow references above are historical development milestones. 0.1.14 ran on a physical DGX: stereo and virtual 7.1, live DSP acknowledgment and manual EQ were reported working. 0.1.15 failed kernel start (Kernel-PnP 411, `0x15 / 0xC00000BB`, STATUS_NOT_SUPPORTED); the installer restored ASUS but left older APO packages. 0.1.16 restores the 0.1.14 kernel source, retains EQ/limiter/Direct downmix fixes and adds verified cross-version cleanup. Physical startup and full cleanup of 0.1.16 remain unvalidated. Exact Exciter output gain is unresolved. The extended snapshot and 24-bit changes are deferred. See [GAIN-AUDIT-0.1.15.md](GAIN-AUDIT-0.1.15.md) and [PHYSICAL-TEST-PLAN.md](PHYSICAL-TEST-PLAN.md). Compilation is not a guarantee against bugchecks.

@@ -4,7 +4,7 @@ The 0.1.15 physical start failed with Kernel-PnP event 411 / STATUS_NOT_SUPPORTE
 
 The signed lab executable now checks healthy ASUS binding and an exported verified recovery backup, inventories all DGX parent/component packages rather than relying on stale OEM numbers, matches preserved INF bytes by SHA-256 and pinned lab catalog signers, removes only verified DGX component nodes and packages, and checks for remaining packages and global registrations. A global registry key is removed only if it matches a verified local component and signed DLL; ambiguous orphan keys stop cleanup for manual review. No /force, no boot-policy changes. Pending PnP removal returns 3010; reboot and rerun. Explicit uninstall revokes known lab certificates only after all matching packages and global registrations are gone and no other installed package uses the signer. The final verification includes the xonar_dgx_probe kernel service; residual service registration requests a reboot instead of being deleted manually. Unknown or unverifiable residues are reported, not deleted. ASUS backup files and recovery manifests are intentionally retained. The certificate preparation script runs cleanup of previous builds before preflight and keeps the new signer trusted for installation. The direct cleanup command is `XonarDgxInstaller.exe cleanup-residues` (ASUS must be healthy). Only use this on the independent recoverable lab OS. For current 0.1.16, use the exact signed package's uninstall_lab.ps1. Do not retry 0.1.15.
 
-# Version 0.1.14 laboratory update
+# Historical version 0.1.14 laboratory update
 
 This update retains the 0.1.13 verified codec controls and Windows 10 global
 COM compatibility. EQ, digital gain and stereo-only direct bypass now use
@@ -17,10 +17,9 @@ disarmed and drained before the APO is destroyed. The installer creates the
 settings key before first binding; uninstall removes the new settings value.
 Actual graph activation, hardware gain response, notification delivery and
 audible transitions must still be verified on a recoverable Windows 10 test OS.
-The GUI's DSP message means that a settings snapshot was published, not that
-every active audio graph acknowledged it.
+The final 0.1.14 revision added acknowledgment after a processed stream completed the settings transition. It does not confirm every active graph.
 
-# Version 0.1.13 laboratory update
+# Historical version 0.1.13 laboratory update
 
 The 0.1.13 Windows 10 22H2 **test-signed laboratory** route verifies the signed
 component and duplicates its exact project-owned local COM and AudioEngine keys

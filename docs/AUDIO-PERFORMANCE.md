@@ -14,14 +14,14 @@ The headphone impedance/gain setting (including a 64-ohm use case) is an analog 
 
 The proprietary Dolby Headphone implementation must not be copied or represented as reproduced without a lawful implementation or license. An independent headphone spatializer can be designed and evaluated, but it must be described as a distinct implementation.
 
-## Verified current state (2026-12-06)
+## Verified current state (2026-12-07)
 
-- WaveRT render/capture source and cyclic DMA notification path exist; physical headphone stereo playback and Windows volume were reported working in lab tests.
-- Native baseline supports stereo and 5.1 PCM; the separate virtual headphone package exposes a logical 7.1 48 kHz endpoint. Only front L/R were audible in the physical 7.1 test.
-- The Rust DSP crate has binaural, EQ, pipeline and prepared modules, fixed headroom and clipping/invalid-sample guards. The native APO calls the Rust engine once per block with preallocated state.
-- Standalone installed-DLL tests confirmed nonzero stereo output for all eight independent input channels. Actual APO execution inside audiodg.exe has not been established.
-- Synthetic full-chain DSP benchmarks were reported on the Core i5-4690K; see [DSP-BENCHMARK-DGX.md](DSP-BENCHMARK-DGX.md). These do not measure end-to-end latency or prove real-time deadlines under game load.
-- No objective physical loopback latency or validated integrated gain/EQ comparison with ASUS exists yet.
+0.1.14 ran on a physical DGX: stereo and virtual 7.1, live DSP acknowledgment and manual EQ were reported working. 0.1.15 failed kernel start (Kernel-PnP 411, `0x15 / 0xC00000BB`, STATUS_NOT_SUPPORTED); the installer restored ASUS but left older APO packages. 0.1.16 restores the 0.1.14 kernel source, retains EQ/limiter/Direct downmix fixes and adds verified cross-version cleanup. Physical startup and full cleanup of 0.1.16 remain unvalidated.
+
+- Operator reported clean sound at 0 dB gain, distortion at +5 to +10 dB, and weaker Exciter than ASUS. Not calibrated THD or voltage measurements.
+- Retained DSP changes: linked sample-peak ceiling 0.95 (previously 0.5), 30 ms peak hold, 200 ms release, no extra lookahead/buffering. Ten EQ presets update actual controls; Direct multichannel uses a bounded stereo matrix instead of binaural filters. Physical retest pending.
+- Live controls use an off-realtime watcher, atomic settings publication and 480-frame transitions at 48 kHz. Acknowledgment covers a processed stream, not every graph.
+- Synthetic DSP benchmarks do not measure end-to-end latency. No verified physical latency or sound-quality advantage over ASUS.
 
 ## Language and hot-path policy
 
@@ -77,4 +77,4 @@ At 48 kHz, 48 frames equal 1 ms and 96 frames equal 2 ms. These are unit convers
 
 ## Current conclusion
 
-The immediate blocker is APO activation in the Windows audio engine, not the standalone DSP arithmetic. Keep the native PCM and rollback paths intact. Version 0.1.7 instruments activation and layout-preserving format negotiation, with block counters emitted only outside the realtime callback. Establish per-channel physical binaural playback before optimizing FIR throughput further. A separate optimization PR is not part of this integration change. Measure latency and CPU/glitches against ASUS under equivalent game load before claiming an improvement.
+Verify 0.1.16 startup and complete recovery first, then DSP at low volume. Investigate analog output separately: CS4245 DAC attenuation is not proof of separate amplifier gain. Full-scale digital gain cannot increase maximum output without clipping or compression. Compare measured voltage, distortion, latency, CPU and glitches against ASUS 8.1.8.1823. See [GAIN-AUDIT-0.1.15.md](GAIN-AUDIT-0.1.15.md).
