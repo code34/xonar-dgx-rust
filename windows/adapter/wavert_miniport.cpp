@@ -289,6 +289,8 @@ static const GUID kDgxLevelsProperty = {0xa3eb9481, 0x31a7, 0x4c58, {0xa7,0x2d,0
 static NTSTATUS DgxLevelsProperty(PPCPROPERTY_REQUEST Request);
 static PCPROPERTY_ITEM g_DgxLevelProperties[] = {
     { &kDgxLevelsProperty, 0, PCPROPERTY_ITEM_FLAG_GET | PCPROPERTY_ITEM_FLAG_SET |
+        PCPROPERTY_ITEM_FLAG_BASICSUPPORT, DgxLevelsProperty },
+    { &kDgxLevelsProperty, 1, PCPROPERTY_ITEM_FLAG_GET |
         PCPROPERTY_ITEM_FLAG_BASICSUPPORT, DgxLevelsProperty }
 };
 DEFINE_PCAUTOMATION_TABLE_PROP(g_DgxLevelsAutomation, g_DgxLevelProperties);
@@ -409,6 +411,9 @@ public:
     {
         if (KeGetCurrentIrql() != PASSIVE_LEVEL || !m_Context)
             return STATUS_INVALID_DEVICE_STATE;
+        if (!request->PropertyItem || request->PropertyItem->Id > 1)
+            return STATUS_INVALID_PARAMETER;
+        const bool snapshot = request->PropertyItem->Id == 1;
         if (request->Verb & KSPROPERTY_TYPE_BASICSUPPORT) {
             if (request->ValueSize == 0) {
                 request->ValueSize = sizeof(ULONG);
@@ -416,15 +421,16 @@ public:
             }
             if (!request->Value || request->ValueSize < sizeof(ULONG))
                 return STATUS_BUFFER_TOO_SMALL;
-            const ULONG flags = KSPROPERTY_TYPE_GET | KSPROPERTY_TYPE_SET | KSPROPERTY_TYPE_BASICSUPPORT;
+            const ULONG flags = KSPROPERTY_TYPE_GET | KSPROPERTY_TYPE_BASICSUPPORT |
+                (snapshot ? 0 : KSPROPERTY_TYPE_SET);
             RtlCopyMemory(request->Value, &flags, sizeof(flags));
             request->ValueSize = sizeof(flags);
             return STATUS_SUCCESS;
         }
         const bool set = (request->Verb & KSPROPERTY_TYPE_SET) != 0;
         const bool get = (request->Verb & KSPROPERTY_TYPE_GET) != 0;
-        if (set == get) return STATUS_INVALID_DEVICE_REQUEST;
-        const ULONG needed = set ? 3 * sizeof(ULONG) : sizeof(ULONG);
+        if (set == get || (snapshot && set)) return STATUS_INVALID_DEVICE_REQUEST;
+        const ULONG needed = snapshot ? 8 * sizeof(ULONG) : (set ? 3 * sizeof(ULONG) : sizeof(ULONG));
         if (!request->ValueSize) { request->ValueSize = needed; return STATUS_BUFFER_OVERFLOW; }
         if (!request->Value || request->ValueSize < needed) return STATUS_BUFFER_TOO_SMALL;
         ULONG values[3] = {};
@@ -443,6 +449,37 @@ public:
                     context->HeadphoneMode = values[0];
                     context->DacBalance = values[1];
                     context->MicGain = values[2];
+                    status = STATUS_SUCCESS;
+                } else status = STATUS_IO_DEVICE_ERROR;
+            } else if (snapshot) {
+                // Fixed offsets only; never read interrupt/status registers
+                // with destructive read semantics. No register writes other
+                // than the SPI command transactions used for codec reads.
+                ULONG result[8] = {};
+                result[0] = 1;
+                result[1] = dgx_oxygen_read_levels(DgxBuildRegisterIo(context));
+                result[2] = dgx_oxygen_read_playback_path(DgxBuildRegisterIo(context));
+                result[3] = dgx_oxygen_read_codec_state(DgxBuildRegisterIo(context));
+                USHORT gpio = 0, direction = 0, route = 0, serial = 0;
+                UCHAR channels = 0, format = 0, function = 0, misc = 0;
+                if (result[1] != MAXULONG && result[2] != MAXULONG &&
+                    result[3] != MAXULONG && (result[3] & 0xF0) == 0xC0 &&
+                    DgxPortRead16(context->PortBase, context->PortLength, 0xA6, &gpio) &&
+                    DgxPortRead16(context->PortBase, context->PortLength, 0xA8, &direction) &&
+                    DgxPortRead16(context->PortBase, context->PortLength, 0xC0, &route) &&
+                    DgxPortRead16(context->PortBase, context->PortLength, 0x60, &serial) &&
+                    DgxPortRead8(context->PortBase, context->PortLength, 0x43, &channels) &&
+                    DgxPortRead8(context->PortBase, context->PortLength, 0x4B, &format) &&
+                    DgxPortRead8(context->PortBase, context->PortLength, 0x50, &function) &&
+                    DgxPortRead8(context->PortBase, context->PortLength, 0x48, &misc)) {
+                    result[4] = static_cast<ULONG>(gpio) | (static_cast<ULONG>(direction) << 16);
+                    result[5] = static_cast<ULONG>(route) | (static_cast<ULONG>(serial) << 16);
+                    result[6] = static_cast<ULONG>(channels) | (static_cast<ULONG>(format) << 8) |
+                        (static_cast<ULONG>(function) << 16) | (static_cast<ULONG>(misc) << 24);
+                    result[7] = context->HeadphoneMode | (context->DacBalance << 8) |
+                        (context->MicGain << 16);
+                    RtlCopyMemory(request->Value, result, sizeof(result));
+                    request->ValueSize = sizeof(result);
                     status = STATUS_SUCCESS;
                 } else status = STATUS_IO_DEVICE_ERROR;
             } else {
