@@ -135,8 +135,13 @@ mod tests {
             .stack_size(128 * 1024)
             .spawn(move || {
                 let mut dsp = PreparedHeadphone::new(
-                    48000, SurroundLayout::SevenOne, &profile, [FLAT; 10], 0.0
-                ).unwrap();
+                    48000,
+                    SurroundLayout::SevenOne,
+                    &profile,
+                    [FLAT; 10],
+                    0.0,
+                )
+                .unwrap();
                 assert_eq!(dsp.taps(), 512);
                 let mut input = vec![0.0; 512 * 8];
                 input[0] = 1.0;
@@ -144,7 +149,9 @@ mod tests {
                 assert_eq!(dsp.process(&input, &mut output), Some(0));
                 assert_eq!(output[511], [0.5, 0.0]);
             })
-            .unwrap().join().unwrap();
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]
