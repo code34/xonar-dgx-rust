@@ -940,6 +940,10 @@ mod tests {
                         assert_eq!(limited, 0);
                         assert!(residual_db.iter().all(|v| *v < -85.0));
                     }
+                    if !all && level == -1.0 {
+                        assert_eq!(limited, 0);
+                        assert!(peak > 0.25 && peak < 0.95);
+                    }
                 }
             }
             dgx_apo_destroy(ctx);
@@ -968,7 +972,9 @@ mod tests {
             );
             assert!(!ctx.is_null());
             let reference = (*ctx).dsp.as_ref().unwrap().front_reference_gain();
-            assert!((1.0..=4.0).contains(&reference));
+            // Exact checksum-verified D1 7.1 profile: the prior 4x cap
+            // left about 9 dB of usable frontal calibration unused.
+            assert!((10.5..=11.8).contains(&reference), "{reference}");
             let mut input = [0.0; 480 * 8];
             let mut baseline = [0.0; 480 * 2];
             let mut calibrated = [0.0; 480 * 2];

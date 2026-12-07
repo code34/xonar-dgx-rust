@@ -82,8 +82,14 @@ impl PreparedHeadphone {
             }
         }
         let rms = (energy / 192.0).sqrt() * normalization;
-        let front_reference_gain = if rms > 1e-8 {
-            (1.0 / rms).clamp(1.0, 4.0) as f32
+        let front_bound = frontal_pair_bound(coefficients, last_nonzero) * normalization;
+        let front_reference_gain = if rms > 1e-8 && front_bound > 1e-8 {
+            // Recover frontal energy without exceeding 0.95 for a
+            // full-scale coherent two-channel steady sinusoid at any
+            // frequency. Strong multichannel peaks may still require
+            // the linked limiter. 64x is only a malformed-profile guard,
+            // not the normal calibration target.
+            (1.0 / rms).min(0.95 / front_bound).clamp(1.0, 64.0) as f32
         } else {
             1.0
         };
@@ -128,6 +134,56 @@ impl PreparedHeadphone {
     }
 }
 
+// Upper bound on |H_FL,ear| + |H_FR,ear| across 0..Nyquist.
+// Remove each FIR's peak-tap delay when bounding its magnitude slope:
+// |d|H|/dω| <= sum |h[n]| |n-center|. A nearest-grid-point correction
+// bounds inter-bin maxima. This is a sinusoidal bound, NOT an
+// arbitrary-waveform or true-peak guarantee. Only at graph preparation.
+fn frontal_pair_bound(source: &[[u8; 8]], taps: usize) -> f64 {
+    const GRID: usize = 1024;
+    let slopes: [f64; 4] = core::array::from_fn(|kernel| {
+        let h = &source[kernel * 512..kernel * 512 + taps];
+        let center = h
+            .iter()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| {
+                f64::from_le_bytes(**a)
+                    .abs()
+                    .total_cmp(&f64::from_le_bytes(**b).abs())
+            })
+            .map_or(0, |(i, _)| i);
+        h.iter()
+            .enumerate()
+            .map(|(i, value)| f64::from_le_bytes(*value).abs() * i.abs_diff(center) as f64)
+            .sum()
+    });
+    let mut peaks = [0.0_f64; 2];
+    for bin in 0..=GRID {
+        let omega = core::f64::consts::PI * bin as f64 / GRID as f64;
+        let (step_s, step_c) = omega.sin_cos();
+        let mut ear = [0.0; 2];
+        for kernel in 0..4 {
+            let mut re = 0.0;
+            let mut im = 0.0;
+            let (mut s, mut c) = (0.0, 1.0);
+            for bytes in &source[kernel * 512..kernel * 512 + taps] {
+                let h = f64::from_le_bytes(*bytes);
+                re += h * c;
+                im += h * s;
+                (s, c) = (s * step_c + c * step_s, c * step_c - s * step_s);
+            }
+            ear[kernel % 2] += re.hypot(im);
+        }
+        for (peak, response) in peaks.iter_mut().zip(ear) {
+            *peak = peak.max(response);
+        }
+    }
+    let margin = core::f64::consts::PI / (2.0 * GRID as f64);
+    (peaks[0] + (slopes[0] + slopes[2]) * margin)
+        .max(peaks[1] + (slopes[1] + slopes[3]) * margin)
+        + 1e-10
+}
+
 fn prepare<const TAPS: usize>(
     source: &[u8],
     layout: SurroundLayout,
@@ -154,7 +210,7 @@ mod tests {
     };
 
     #[test]
-    fn front_reference_uses_common_gain_and_caps_recovery() {
+    fn front_reference_preserves_common_gain_and_frontal_sine_headroom() {
         let mut profile = vec![0_u8; PROFILE_BYTES];
         for kernel in [0, 3] {
             profile[kernel * 4096..kernel * 4096 + 8].copy_from_slice(&0.5_f64.to_le_bytes());
@@ -162,7 +218,23 @@ mod tests {
         let dsp =
             PreparedHeadphone::new(48000, SurroundLayout::SevenOne, &profile, [FLAT; 10], 0.0)
                 .unwrap();
-        assert!((dsp.front_reference_gain() - 2.0).abs() < 1e-6);
+        assert!((dsp.front_reference_gain() - 1.9).abs() < 1e-6);
+    }
+
+    #[test]
+    fn frontal_frequency_bound_covers_interbin_maxima() {
+        let mut profile = vec![0_u8; PROFILE_BYTES];
+        for (tap, value) in [(0, 0.3_f64), (73, -0.5), (179, 0.2)] {
+            profile[tap * 8..(tap + 1) * 8].copy_from_slice(&value.to_le_bytes());
+        }
+        let source = profile.as_chunks::<8>().0;
+        let bound = frontal_pair_bound(source, 256);
+        for bin in 0..=8192 {
+            let w = core::f64::consts::PI * f64::from(bin) / 8192.0;
+            let re = 0.3 - 0.5 * (w * 73.0).cos() + 0.2 * (w * 179.0).cos();
+            let im = -0.5 * (w * 73.0).sin() + 0.2 * (w * 179.0).sin();
+            assert!(re.hypot(im) <= bound);
+        }
     }
 
     #[test]

@@ -4,6 +4,8 @@ Development versions are test-signed laboratory builds, not Microsoft-signed rel
 
 ## 0.1.18 — development (physical validation pending)
 
+- Refine HRTF common calibration using measured frontal-pair sinusoidal response plus conservative inter-bin derivative bound; D1 7.1 predicted +20.92 dB (prior +12.04). Linked limiter protects actual sample peaks. No hardware gain claim.
+
 - Add read-only PCM precision/container, OEM default, configured endpoint, endpoint gain controls and device period diagnostics. Measured-HRTF digital residual/limiter sweep and impulse peak timing in CI. Add offline 24-bit stimulus, THD/THD+N proxy, calibrated voltage and synchronous relative-delay analysis; synthetic CI validation. No physical measurements claimed.
 
 - Add live HRTF blend 0–100% for multichannel audio; Direct remains independent. Versioned 72-byte live settings, backward-compatible reader for older records.
@@ -16,7 +18,7 @@ Development versions are test-signed laboratory builds, not Microsoft-signed rel
 
 ## 0.1.17 — development (physical validation pending)
 
-- Fixed frontal HRTF reference compensation, capped at +12.04 dB; no per-ear or content-dependent normalization. Physical volume matching and clipping/limiter behavior need verification.
+- Original fixed frontal HRTF reference compensation capped at +12.04 dB; subsequently superseded by measured frontal-pair frequency-bound calibration in 0.1.18.
 - Distinct octave-band listening profiles and automatic cascade-aware EQ headroom for live settings, without extra audio buffering. See [EQ-PROFILES.md](docs/EQ-PROFILES.md).
 - 0.1.16 migration cleanup physically removed both residual APOs; the new GUI was reached and preset sliders moved. Complete uninstall of an active 0.1.16 remains to be tested.
 - Exciter remains an unverified analog-output equivalence issue. No undocumented hardware writes.
