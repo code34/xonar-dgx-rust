@@ -61,6 +61,7 @@ try {
     $exe = Join-Path $root 'XonarDgxInstaller.exe'
     Copy-Item target/release/XonarDgxInstaller.exe $exe
     Sign-File $exe
+    Sign-File (Join-Path $root 'diagnostics/DgxLive.exe')
     # Check that normal install routes remain locked, even in the lab binary.
     foreach ($route in @('install','install-integrated')) {
         $out = & $exe $route 'nonexistent' 2>&1
