@@ -13,7 +13,7 @@ $exe = Join-Path $root 'XonarDgxInstaller.exe'
 $thumb = $ExpectedThumbprint.ToUpperInvariant()
 $cert = [Security.Cryptography.X509Certificates.X509Certificate2]::new($cer)
 if ($cert.Thumbprint -ne $thumb -or $cert.HasPrivateKey -or $cert.Subject -notmatch '^CN=DGX isolated laboratory [0-9]+$' -or $cert.Subject -ne $cert.Issuer -or (Get-Date) -lt $cert.NotBefore -or (Get-Date) -gt $cert.NotAfter) { throw 'Unexpected or expired lab certificate' }
-$files = @('XonarDgxInstaller.exe','driver\xonar_dgx_probe.sys','driver\xonar_dgx_apo_probe.cat','component\DgxApo.dll','component\dgx_apo.cat')
+$files = @('XonarDgxInstaller.exe','driver\xonar_dgx_probe.sys','driver\xonar_dgx_apo_probe.cat','component\DgxApo.dll','component\dgx_apo.cat','diagnostics\DgxLive.exe')
 foreach ($file in $files) {
     $sig = Get-AuthenticodeSignature -LiteralPath (Join-Path $root $file)
     if ($sig.Status -eq 'HashMismatch' -or -not $sig.SignerCertificate -or $sig.SignerCertificate.Thumbprint -ne $thumb) { throw "Unexpected signer: $file" }
