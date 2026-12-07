@@ -92,10 +92,12 @@ class DgxApo final : public IAudioProcessingObject,
 
     HRESULT negotiate(IAudioMediaType* opposite, IAudioMediaType* requested,
                       IAudioMediaType** supported, bool input) noexcept {
-        if (!supported) return E_POINTER;
-        *supported = nullptr;
+        // The SDK marks ppSupportedFormat optional: an exact-support
+        // query must succeed even if the caller does not want a media type.
         UNCOMPRESSEDAUDIOFORMAT a{}, b{};
         const wchar_t* stage = input ? L"InputFormat" : L"OutputFormat";
+        diagnostic(input ? L"InputFormat enter" : L"OutputFormat enter", S_OK,
+                   (opposite ? 1u : 0u) | (requested ? 2u : 0u) | (supported ? 4u : 0u));
         if (opposite && !format(opposite, b, !input))
             return diagnostic(stage, APOERR_FORMAT_NOT_SUPPORTED, a.dwSamplesPerFrame, b.dwSamplesPerFrame);
         if (!format(requested, a, input)) {
@@ -107,14 +109,18 @@ class DgxApo final : public IAudioProcessingObject,
                 (a.guidFormatType == kFloat || a.guidFormatType == kPcm) &&
                 a.dwSamplesPerFrame == b.dwSamplesPerFrame && a.dwChannelMask == b.dwChannelMask &&
                 format(opposite, offered, input)) {
-                opposite->AddRef();
-                *supported = opposite;
+                if (supported) {
+                    opposite->AddRef();
+                    *supported = opposite;
+                }
                 return diagnostic(stage, S_FALSE, a.dwSamplesPerFrame, b.dwSamplesPerFrame);
             }
             return diagnostic(stage, APOERR_FORMAT_NOT_SUPPORTED, a.dwSamplesPerFrame, b.dwSamplesPerFrame);
         }
-        requested->AddRef();
-        *supported = requested;
+        if (supported) {
+            requested->AddRef();
+            *supported = requested;
+        }
         return diagnostic(input ? L"InputFormat" : L"OutputFormat", S_OK,
                           a.dwSamplesPerFrame, b.dwSamplesPerFrame);
     }
@@ -184,17 +190,17 @@ public:
         // The configured effects are immutable for this instance. There are
         // no changes to notify; the caller retains ownership of its handle.
         (void)event;
-        if (!effects || !count) return E_POINTER;
+        if (!effects || !count) return diagnostic(L"GetEffectsList", E_POINTER);
         *effects = nullptr;
         *count = 0;
-        if (!initialized_) return E_UNEXPECTED;
-        if (raw_mode_) return S_OK;
+        if (!initialized_) return diagnostic(L"GetEffectsList", E_UNEXPECTED);
+        if (raw_mode_) return diagnostic(L"GetEffectsList", S_OK, 0);
         auto list = static_cast<GUID*>(CoTaskMemAlloc(sizeof(GUID)));
-        if (!list) return E_OUTOFMEMORY;
+        if (!list) return diagnostic(L"GetEffectsList", E_OUTOFMEMORY);
         *list = AUDIO_EFFECT_TYPE_VIRTUAL_HEADPHONES;
         *effects = list;
         *count = 1;
-        return S_OK;
+        return diagnostic(L"GetEffectsList", S_OK, 1, discovery_only_ ? 1u : 0u);
     }
     HRESULT STDMETHODCALLTYPE Reset() override {
         return !context_ || dgx_apo_reset(context_) == 0 ? S_OK : E_FAIL;
@@ -206,10 +212,11 @@ public:
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE GetRegistrationProperties(APO_REG_PROPERTIES** out) override {
-        if (!out) return E_POINTER;
+        diagnostic(L"GetRegistrationProperties enter", S_OK);
+        if (!out) return diagnostic(L"GetRegistrationProperties", E_POINTER);
         *out = nullptr;
         auto p = static_cast<APO_REG_PROPERTIES*>(CoTaskMemAlloc(sizeof(APO_REG_PROPERTIES)));
-        if (!p) return E_OUTOFMEMORY;
+        if (!p) return diagnostic(L"GetRegistrationProperties", E_OUTOFMEMORY);
         *p = {};
         p->clsid = kClass;
         p->Flags = static_cast<APO_FLAG>(APO_FLAG_FRAMESPERSECOND_MUST_MATCH |
@@ -223,7 +230,8 @@ public:
         p->u32NumAPOInterfaces = 1;
         p->iidAPOInterfaceList[0] = __uuidof(IAudioProcessingObject);
         *out = p;
-        return S_OK;
+        return diagnostic(L"GetRegistrationProperties", S_OK,
+                          static_cast<UINT32>(p->Flags), p->u32NumAPOInterfaces);
     }
     HRESULT STDMETHODCALLTYPE IsInputFormatSupported(IAudioMediaType* opposite,
         IAudioMediaType* requested, IAudioMediaType** supported) override {
@@ -236,10 +244,13 @@ public:
     HRESULT STDMETHODCALLTYPE GetInputChannelCount(UINT32* count) override {
         if (!count) return E_POINTER;
         *count = channels_;
-        return locked_ ? S_OK : E_UNEXPECTED;
+        // Once locked this may be queried on the real-time path; do not
+        // call EventRegister/EventWriteString there.
+        return locked_ ? S_OK : diagnostic(L"GetInputChannelCount before lock", E_UNEXPECTED);
     }
     HRESULT STDMETHODCALLTYPE LockForProcess(UINT32 ni, APO_CONNECTION_DESCRIPTOR** in,
         UINT32 no, APO_CONNECTION_DESCRIPTOR** out) override {
+        diagnostic(L"LockForProcess enter", S_OK, ni, no);
         if (!initialized_ || locked_ || discovery_only_) return diagnostic(L"Lock state", E_UNEXPECTED);
         // SFX is not registered for RAW. Do not silently process a RAW graph.
         if (raw_mode_) return diagnostic(L"Lock RAW", APOERR_FORMAT_NOT_SUPPORTED);
