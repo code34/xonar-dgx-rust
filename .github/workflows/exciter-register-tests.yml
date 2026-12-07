@@ -1,0 +1,17 @@
+name: Exciter register protocol tests
+on:
+  pull_request:
+    branches: [fix/wavert-format-intersection]
+    paths:
+      - 'crates/dgx-hw/**'
+      - 'crates/dgx-kernel-ffi/**'
+      - '.github/workflows/exciter-register-tests.yml'
+permissions:
+  contents: read
+jobs:
+  protocol:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test -p dgx-hw -p dgx-kernel-ffi
