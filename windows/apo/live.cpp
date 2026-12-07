@@ -334,7 +334,7 @@ int test_mic(IMMDeviceEnumerator* enumerator) {
             require(capture->GetNextPacketSize(&next), "Next microphone packet");
         }
     }
-    std::printf("MIC_TEST frames=%llu peak=%.1f dBFS rms=%.1f dBFS discontinuities=%llu\\n",
+    std::printf("MIC_TEST frames=%llu peak=%.1f dBFS rms=%.1f dBFS discontinuities=%llu\n",
         frames, 20.0*std::log10((std::max)(peak,1e-8)),
         20.0*std::log10((std::max)(samples ? std::sqrt(sum/double(samples)) : 0.0,1e-8)),
         discontinuities);
