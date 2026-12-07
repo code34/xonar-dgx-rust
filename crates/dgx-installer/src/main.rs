@@ -471,7 +471,11 @@ fn native_apo_command(name: &str, lab: bool) -> Result<String, String> {
 
 fn native_apo_status() -> Result<(), String> {
     admin()?;
-    println!("{}", native_apo_command("", cfg!(feature = "lab-install"))?);
+    let result = native_apo_command("", cfg!(feature = "lab-install"))?;
+    if result.lines().last() != Some("OK") {
+        return Err(format!("Native registration not verified: {result}"));
+    }
+    println!("{result}");
     println!("Local registration verified. Actual audio-graph activation requires playback testing.");
     Ok(())
 }
