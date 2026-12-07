@@ -15,6 +15,9 @@ DgxContext* dgx_apo_create(uint32_t rate, uint32_t channels, uint32_t mask,
 int32_t dgx_apo_process(DgxContext* context, const float* input, float* output,
     uint32_t frames);
 int32_t dgx_apo_reset(DgxContext* context);
+// Non-real-time configuration and telemetry; exclusive context ownership.
+int32_t dgx_apo_set_makeup_gain(DgxContext* context, float db);
+uint32_t dgx_apo_limited_frames(const DgxContext* context);
 void dgx_apo_destroy(DgxContext* context);
 
 #ifdef __cplusplus
