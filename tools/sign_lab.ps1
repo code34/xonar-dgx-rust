@@ -51,7 +51,7 @@ try {
         }
     }
     $env:DGX_LAB_CERT_THUMBPRINT = $thumb
-    foreach ($panel in @('crates/dgx-installer/src/gui.ps1','crates/dgx-installer/src/control.ps1','crates/dgx-installer/src/native_apo.ps1')) {
+    foreach ($panel in @('crates/dgx-installer/src/gui.ps1','crates/dgx-installer/src/control.ps1','crates/dgx-installer/src/native_apo.ps1','crates/dgx-installer/src/legacy_apo_cleanup.ps1')) {
         $tokens = $null; $errors = $null
         [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD $panel), [ref]$tokens, [ref]$errors) | Out-Null
         if ($errors.Count -ne 0) { throw "PowerShell parse errors in $panel" }
