@@ -10,6 +10,7 @@ on:
       - 'tools/install_lab_cert.ps1'
       - 'tools/uninstall_lab.ps1'
       - 'tools/trace_apo.ps1'
+      - 'tools/test_eq_presets.ps1'
       - 'tools/prepare_attestation.ps1'
       - 'crates/dgx-installer/**'
       - 'docs/LAB-TEST.md'
@@ -66,6 +67,9 @@ jobs:
           foreach ($inf in @('windows/apo/package/xonar_dgx.inf','windows/apo/package/dgx_apo.inf')) {
             if ((Get-Content -Raw $inf) -notmatch ('(?m)^DriverVer=.*,' + [regex]::Escape($version) + '\.0\s*$')) { throw "Version mismatch: $inf" }
           }
+      - name: Exercise actual EQ preset controls without a DGX
+        shell: powershell
+        run: powershell.exe -NoProfile -STA -File tools/test_eq_presets.ps1
       - run: cargo test -p dgx-apo-ffi
       - run: cargo build --release -p dgx-apo-ffi
       - name: Build native DLL and COM test

@@ -291,7 +291,11 @@ fn downmix(frame: &[f32]) -> [f32; 2] {
     const SURROUND: f32 = core::f32::consts::FRAC_1_SQRT_2;
     let clean = |i: usize| {
         let v = frame[i];
-        if v.is_finite() { v.clamp(-1.0, 1.0) } else { 0.0 }
+        if v.is_finite() {
+            v.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        }
     };
     let center = SURROUND * clean(2) + 0.5 * clean(3);
     let mut left = clean(0) + center + SURROUND * clean(4);
@@ -673,7 +677,10 @@ mod tests {
         let mut loud = [[1.0, -0.5], [0.1, -0.05]];
         stage.process(&mut loud);
         assert_eq!(loud[0], [0.95, -0.475]);
-        assert!(loud.iter().flatten().all(|v| v.abs() <= StereoMakeup::CEILING));
+        assert!(loud
+            .iter()
+            .flatten()
+            .all(|v| v.abs() <= StereoMakeup::CEILING));
         assert_eq!(stage.limited_frames, 2);
         stage.reset();
         assert_eq!(stage.limited_frames, 0);
@@ -712,13 +719,20 @@ mod tests {
         let original = frames;
         live.process(&mut frames);
         let expected_gain = StereoMakeup::CEILING / 0.8;
-        let error = frames[48..].iter().zip(&original[48..]).map(|(out, input)| {
-            let residual = out[0] - expected_gain * input[0];
-            residual * residual
-        }).sum::<f32>();
+        let error = frames[48..]
+            .iter()
+            .zip(&original[48..])
+            .map(|(out, input)| {
+                let residual = out[0] - expected_gain * input[0];
+                residual * residual
+            })
+            .sum::<f32>();
         let signal = frames[48..].iter().map(|f| f[0] * f[0]).sum::<f32>();
         assert!((error / signal).sqrt() < 1e-5);
-        assert!(frames.iter().flatten().all(|v| v.abs() <= StereoMakeup::CEILING));
+        assert!(frames
+            .iter()
+            .flatten()
+            .all(|v| v.abs() <= StereoMakeup::CEILING));
     }
 
     #[test]
@@ -735,7 +749,9 @@ mod tests {
         let mut live = LiveDsp::new(8, packed([0; 10], 0, false)).unwrap();
         assert!(live.update(8, packed([0; 10], 0, true)));
         let mut input = [0.0; 480 * 8];
-        for frame in input.chunks_exact_mut(8) { frame[0] = 1.0; }
+        for frame in input.chunks_exact_mut(8) {
+            frame[0] = 1.0;
+        }
         let mut out = [[0.0; 2]; 480];
         live.mix_direct(&input, &mut out, 8);
         live.process(&mut out);
