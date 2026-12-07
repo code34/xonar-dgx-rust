@@ -56,6 +56,15 @@ try {
         [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD $panel), [ref]$tokens, [ref]$errors) | Out-Null
         if ($errors.Count -ne 0) { $errors | ForEach-Object { Write-Host "$($_.Extent.StartLineNumber): $($_.Message)" }; throw "PowerShell parse errors in $panel" }
     }
+    # Compile the embedded C# interop with Windows PowerShell, without
+    # executing the UI or touching a device on this runner.
+    $control = Get-Content -Raw -LiteralPath 'crates/dgx-installer/src/control.ps1'
+    $match = [regex]::Match($control, "(?ms)^Add-Type -TypeDefinition @'\r?\n(.*?)\r?\n'@")
+    if (-not $match.Success) { throw 'Codec C# source missing' }
+    $interop = Join-Path $env:RUNNER_TEMP 'DgxCodecControl.cs'
+    $match.Groups[1].Value | Set-Content -Encoding UTF8 -LiteralPath $interop
+    & powershell.exe -NoProfile -NonInteractive -Command "Add-Type -Path '$interop' -ErrorAction Stop; if (-not [DgxCodecControl].GetMethod('Apply')) { throw 'Missing codec API' }"
+    if ($LASTEXITCODE -ne 0) { throw 'Windows PowerShell C# interop compile failed' }
     cargo build --release -p dgx-installer --features lab-install
     if ($LASTEXITCODE -ne 0) { throw 'Lab installer build failed' }
     $exe = Join-Path $root 'XonarDgxInstaller.exe'
@@ -81,8 +90,8 @@ No automatic trust or boot policy changes on extraction. Optional operator-invok
 Normal install commands stay disabled. Read LAB-TEST.md first.
 "@ | Set-Content -Encoding utf8 (Join-Path $root 'README.txt')
     Copy-Item docs/LAB-TEST.md $root
-    Copy-Item tools/install_lab_cert.ps1,tools/uninstall_lab.ps1 $root
-    foreach ($script in @('install_lab_cert.ps1','uninstall_lab.ps1')) {
+    Copy-Item tools/install_lab_cert.ps1,tools/uninstall_lab.ps1,tools/cleanup_012_global.ps1 $root
+    foreach ($script in @('install_lab_cert.ps1','uninstall_lab.ps1','cleanup_012_global.ps1')) {
         $tokens = $null; $errors = $null
         [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $root $script), [ref]$tokens, [ref]$errors) | Out-Null
         if ($errors.Count -ne 0) { throw "PowerShell parse errors in $script" }

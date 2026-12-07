@@ -119,7 +119,7 @@ pub extern "system" fn dgx_oxygen_set_levels(
     let pga = mic_pga_register(mic);
     let wanted = [a, b, pga, pga];
     for (i, reg) in LEVEL_REGS.iter().copied().enumerate() {
-        if c.write_cs4245_register(reg, wanted[i]).is_err() {
+        if old[i] != wanted[i] && c.write_cs4245_register(reg, wanted[i]).is_err() {
             for (j, restore) in LEVEL_REGS.iter().copied().enumerate() {
                 let _ = c.write_cs4245_register(restore, old[j]);
             }

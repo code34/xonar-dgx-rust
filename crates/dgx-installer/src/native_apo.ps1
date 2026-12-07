@@ -1,8 +1,60 @@
-# Read-only verification of the currently bound DGX component. Variables
-# expectedInf and expectedThumb are supplied by the signed installer.
+# Verify exact local DGX component; the explicitly test-signed Windows 10
+# lab route may additionally register the project's two global COM keys.
+# expectedInf, expectedThumb and action are supplied by the installer.
 $ErrorActionPreference = 'Stop'
 $id = '{B71D4A28-7C95-4B5F-9A2E-D1C60F8843AB}'
 $legacy = '{87A9FA55-136B-4E77-9333-27D397AA6106}'
+function Compare-RegistryTree($a,$b) {
+    if ($null -eq $a -or $null -eq $b) { return $false }
+    $an = @($a.GetValueNames() | Sort-Object)
+    $bn = @($b.GetValueNames() | Sort-Object)
+    if ($an.Count -ne $bn.Count -or ($an -join '|') -ne ($bn -join '|')) { return $false }
+    foreach ($n in $an) {
+        if ($a.GetValueKind($n) -ne $b.GetValueKind($n)) { return $false }
+        $v1 = $a.GetValue($n,$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        $v2 = $b.GetValue($n,$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        if ($v1 -is [array] -or $v2 -is [array] -or $v1 -cne $v2) { return $false }
+    }
+    $an = @($a.GetSubKeyNames() | Sort-Object)
+    $bn = @($b.GetSubKeyNames() | Sort-Object)
+    if ($an.Count -ne $bn.Count -or ($an -join '|') -ne ($bn -join '|')) { return $false }
+    foreach ($n in $an) {
+        $x = $a.OpenSubKey($n)
+        $y = $b.OpenSubKey($n)
+        try { if (-not (Compare-RegistryTree $x $y)) { return $false } }
+        finally { if ($x) { $x.Dispose() }; if ($y) { $y.Dispose() } }
+    }
+    return $true
+}
+function Copy-RegistryTree($from,$to) {
+    foreach ($n in $from.GetValueNames()) {
+        $to.SetValue($n,$from.GetValue($n,$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames),$from.GetValueKind($n))
+    }
+    foreach ($n in $from.GetSubKeyNames()) {
+        $a = $from.OpenSubKey($n)
+        $b = $to.CreateSubKey($n)
+        try { Copy-RegistryTree $a $b } finally { $a.Dispose(); $b.Dispose() }
+    }
+}
+$globalPaths = @("SOFTWARE\Classes\CLSID\$id","SOFTWARE\Classes\AudioEngine\AudioProcessingObjects\$id")
+$relativePaths = @("Classes\CLSID\$id","AudioEngine\AudioProcessingObjects\$id")
+if ($action -notin @('verify','register','remove','preflight')) { throw 'Invalid APO action.' }
+$lab = -not [string]::IsNullOrEmpty($expectedThumb)
+if ($action -ne 'verify' -and (-not $lab -or [Environment]::OSVersion.Version.Build -ne 19045)) {
+    throw 'Global registration is restricted to the signed Windows 10 22H2 lab route.'
+}
+if ($action -in @('remove','preflight')) {
+    $check = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine,[Microsoft.Win32.RegistryView]::Registry64)
+    try {
+        $found = $false
+        foreach ($sub in $globalPaths) {
+            $g = $check.OpenSubKey($sub)
+            if ($null -ne $g) { $g.Dispose(); $found = $true }
+        }
+        if (-not $found) { Write-Output 'OK'; return }
+        if ($action -eq 'preflight') { throw 'Existing DGX global registration: clean the previous lab build before installing.' }
+    } finally { $check.Dispose() }
+}
 $parent = @(Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -like 'PCI\VEN_13F6&DEV_8788&SUBSYS_85211043*' })
 if ($parent.Count -ne 1) { throw 'Exact DGX parent not found.' }
 if ((Get-PnpDeviceProperty -InstanceId $parent[0].InstanceId -KeyName DEVPKEY_Device_Service).Data -ne 'xonar_dgx_probe') { throw 'Experimental parent not active.' }
@@ -41,9 +93,49 @@ try {
         $sig = Get-AuthenticodeSignature -LiteralPath $dll
         if ($sig.Status -ne 'Valid' -or -not $sig.SignerCertificate -or
             ($expectedThumb -and $sig.SignerCertificate.Thumbprint -ne $expectedThumb)) { throw 'Unexpected installed APO DLL signature.' }
-        foreach ($sub in @("SOFTWARE\Classes\CLSID\$id","SOFTWARE\Classes\AudioEngine\AudioProcessingObjects\$id")) {
-            $global = $root.OpenSubKey($sub)
-            if ($null -ne $global) { $global.Dispose(); throw 'New CLSID must not have global COM registration.' }
+        if ($lab) {
+            $missing = @()
+            for ($i=0; $i -lt 2; $i++) {
+                $global = $root.OpenSubKey($globalPaths[$i])
+                $local = $root.OpenSubKey("$base\$($relativePaths[$i])")
+                try {
+                    if ($null -eq $local) { throw 'Local DGX registration missing.' }
+                    if ($null -eq $global) { $missing += $i }
+                    elseif (-not (Compare-RegistryTree $local $global)) { throw 'Global DGX key differs from the verified local registration. No keys changed.' }
+                } finally { if ($global) { $global.Dispose() }; if ($local) { $local.Dispose() } }
+            }
+            if ($action -eq 'remove') {
+                for ($i=0; $i -lt 2; $i++) {
+                    if ($missing -notcontains $i) { $root.DeleteSubKeyTree($globalPaths[$i],$false) }
+                }
+                Write-Output 'OK'
+                return
+            }
+            if ($action -eq 'register') {
+                $created = @()
+                try {
+                    foreach ($i in $missing) {
+                        $local = $root.OpenSubKey("$base\$($relativePaths[$i])")
+                        if ($null -eq $local) { throw 'Verified source no longer present.' }
+                        try {
+                            $global = $root.CreateSubKey($globalPaths[$i])
+                            $created += $i
+                            try { Copy-RegistryTree $local $global; if (-not (Compare-RegistryTree $local $global)) { throw 'Copy verification failed.' } }
+                            finally { $global.Dispose() }
+                        } finally { $local.Dispose() }
+                    }
+                } catch {
+                    foreach ($i in $created) { $root.DeleteSubKeyTree($globalPaths[$i],$false) }
+                    throw
+                }
+            } elseif ($missing.Count -ne 0) {
+                throw 'Expected Windows 10 lab COM registration missing. Run activate-apo-lab after completing PnP installation.'
+            }
+        } else {
+            foreach ($sub in $globalPaths) {
+                $global = $root.OpenSubKey($sub)
+                if ($null -ne $global) { $global.Dispose(); throw 'Release candidate must not have global registration.' }
+            }
         }
         foreach ($sub in @("SOFTWARE\Classes\CLSID\$legacy","SOFTWARE\Classes\AudioEngine\AudioProcessingObjects\$legacy")) {
             $old = $root.OpenSubKey($sub)

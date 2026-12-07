@@ -1,3 +1,32 @@
+# Version 0.1.13 laboratory update
+
+The 0.1.13 Windows 10 22H2 **test-signed laboratory** route verifies the signed
+component and duplicates its exact project-owned local COM and AudioEngine keys
+in the global 64-bit registry. This preserves the activation demonstrated on
+0.1.10/0.1.12. This is not a production or Windows 11 isolation strategy.
+Ordinary installation remains disabled. No protected audio or code integrity
+policy is changed by this registration. On a PnP reboot-required result,
+complete the reboot, then run `XonarDgxInstaller.exe activate-apo-lab` before
+testing; `apo-status` is read-only. Uninstall compares the global keys with the
+verified local signed component and removes only those matching keys before
+removing the component. A mismatched key stops automatic removal.
+
+Migration from the exact 0.1.12 lab build used for the manual global-registration
+test: run `cleanup_012_global.ps1` from the new extracted package while 0.1.12
+is still bound, then use the **old** package's uninstall script with its own
+certificate thumbprint. Do not upgrade over an active experimental package.
+
+Control panel: mode, balance and mic gain are sent through a bounded private
+topology KS property. The driver serializes the SPI operation with power/stream
+state changes, verifies four codec registers and attempts to restore their
+previous values on failure. No DMA restart is requested. The GUI displays the
+hardware readback. The physical response, anti-pop behaviour and live gain
+changes still require testing with low listening volume in an isolated lab.
+EQ and digital gain still require a new audio graph in this version.
+
+The historical instructions below predate this compatibility change; where
+they conflict with this update, use the version-specific notes above.
+
 # Premier essai matériel — Windows 10 22H2 x64
 
 Ce package est signé pour le développement, avec un certificat éphémère,

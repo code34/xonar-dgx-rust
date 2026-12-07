@@ -95,6 +95,7 @@ fn main() {
         Some("preflight") if args.len() == 2 => preflight(Path::new(&args[1])),
         Some("status") => status(),
         Some("apo-status") if args.len() == 1 => native_apo_status(),
+        Some("activate-apo-lab") if args.len() == 1 => activate_apo_lab(),
         Some("cleanup-legacy-apo") if args.len() == 1 => cleanup_legacy_apo(),
         Some("lab-check") => lab_check(),
         Some("install-lab") if args.len() == 3 && args[2] == "--isolated-test-system" => {
@@ -119,7 +120,7 @@ fn main() {
         }
         Some("restore") | Some("uninstall") => restore_latest(),
         _ => {
-            println!("XonarDgxInstaller [gui | control | status | apo-status | cleanup-legacy-apo | preflight <folder> | lab-check | backup | install <inf> | install-integrated <folder> | uninstall]");
+            println!("XonarDgxInstaller [gui | control | status | apo-status | activate-apo-lab | cleanup-legacy-apo | preflight <folder> | lab-check | backup | install <inf> | install-integrated <folder> | uninstall]");
             Ok(())
         }
     };
@@ -397,6 +398,7 @@ fn install(inf: &Path, component: Option<&Path>, lab: bool) -> Result<(), String
         verify_lab_signature(&inf)?;
         let (component_path, _) = component.as_ref().ok_or("Lab package requires APO.")?;
         verify_lab_signature(component_path)?;
+        native_apo_command("", true, "preflight")?;
     }
     let recovery = backup()?;
     let original = find_inf(&recovery.join("asus")).ok_or("Missing original INF")?;
@@ -466,7 +468,7 @@ fn install(inf: &Path, component: Option<&Path>, lab: bool) -> Result<(), String
     Ok(())
 }
 
-fn native_apo_command(name: &str, lab: bool) -> Result<String, String> {
+fn native_apo_command(name: &str, lab: bool, action: &str) -> Result<String, String> {
     if !name.is_empty() && !valid_published_inf(name) {
         return Err("Invalid component INF.".into());
     }
@@ -480,10 +482,23 @@ fn native_apo_command(name: &str, lab: bool) -> Result<String, String> {
     {
         return Err("Invalid embedded lab certificate identity.".into());
     }
+    if !matches!(action, "verify" | "register" | "remove" | "preflight") {
+        return Err("Invalid APO action.".into());
+    }
     ps(&format!(
-        "$expectedInf='{name}'; $expectedThumb='{thumbprint}';\n{}",
+        "$expectedInf='{name}'; $expectedThumb='{thumbprint}'; $action='{action}';\n{}",
         include_str!("native_apo.ps1")
     ))
+}
+
+fn activate_apo_lab() -> Result<(), String> {
+    lab_check()?;
+    let result = native_apo_command("", true, "register")?;
+    if result.lines().last() != Some("OK") {
+        return Err(format!("APO registration failed: {result}"));
+    }
+    println!("Windows 10 lab APO registration verified. Restart the audio graph and test playback.");
+    Ok(())
 }
 
 fn cleanup_legacy_apo() -> Result<(), String> {
@@ -494,13 +509,13 @@ fn cleanup_legacy_apo() -> Result<(), String> {
 
 fn native_apo_status() -> Result<(), String> {
     admin()?;
-    let result = native_apo_command("", cfg!(feature = "lab-install"))?;
+    let result = native_apo_command("", cfg!(feature = "lab-install"), "verify")?;
     if result.lines().last() != Some("OK") {
         return Err(format!("Native registration not verified: {result}"));
     }
     println!("{result}");
     println!(
-        "Local registration verified. Actual audio-graph activation requires playback testing."
+        "APO registration verified. Actual audio-graph activation requires playback testing."
     );
     Ok(())
 }
@@ -508,7 +523,7 @@ fn native_apo_status() -> Result<(), String> {
 fn verify_component(name: &str, lab: bool) -> Result<(), String> {
     let mut last_error = String::new();
     for _ in 0..15 {
-        match native_apo_command(name, lab) {
+        match native_apo_command(name, lab, if lab { "register" } else { "verify" }) {
             Ok(value) if value.lines().last() == Some("OK") => {
                 println!("{value}");
                 return Ok(());
@@ -732,6 +747,16 @@ fn restore(directory: &Path) -> Result<(), String> {
     let current = pnp_binding()?;
 
     verify_original_catalog(&saved_inf_path)?;
+    // Remove only the two exact, signed DGX registration trees before PnP
+    // removes their local source. No foreign or mismatched key is deleted.
+    if cfg!(feature = "lab-install") {
+        if let Some(name) = &component_inf {
+            let result = native_apo_command(name, true, "remove")?;
+            if result.lines().last() != Some("OK") {
+                return Err(format!("APO global cleanup failed: {result}"));
+            }
+        }
+    }
     if current.0.eq_ignore_ascii_case(&original_inf) {
         verify_active_original(&original_inf, &saved_inf_path)?;
         if let Some(name) = &staged_inf {
