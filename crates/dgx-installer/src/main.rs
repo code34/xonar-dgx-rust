@@ -119,9 +119,10 @@ fn main() {
                 false,
             )
         }
+        Some("cleanup-residues") if args.len() == 1 => cleanup_on_asus("migration"),
         Some("restore") | Some("uninstall") => restore_latest(),
         _ => {
-            println!("XonarDgxInstaller [gui | control | status | apo-status | activate-apo-lab | cleanup-legacy-apo | preflight <folder> | lab-check | backup | install <inf> | install-integrated <folder> | uninstall]");
+            println!("XonarDgxInstaller [gui | control | status | apo-status | activate-apo-lab | cleanup-legacy-apo | cleanup-residues | preflight <folder> | lab-check | backup | install <inf> | install-integrated <folder> | uninstall]");
             Ok(())
         }
     };
@@ -410,6 +411,20 @@ fn install(inf: &Path, component: Option<&Path>, lab: bool) -> Result<(), String
         recovery.display()
     );
     let inf_path = inf.to_str().ok_or("Bad INF path")?;
+    if lab {
+        use std::io::Write;
+        let mut manifest = fs::OpenOptions::new()
+            .append(true)
+            .open(recovery.join("manifest.txt"))
+            .map_err(err)?;
+        writeln!(
+            manifest,
+            "lab_cert_thumbprint={}",
+            LAB_CERT.ok_or("Missing lab signer.")?
+        )
+        .map_err(err)?;
+        manifest.sync_all().map_err(err)?;
+    }
 
     // Stage both packages and durably record exact identities before binding
     // the parent, which creates the software-component child.
@@ -451,6 +466,10 @@ fn install(inf: &Path, component: Option<&Path>, lab: bool) -> Result<(), String
             Ok(()) => Err(format!(
                 "Experimental binding failed ({error}); ASUS restored."
             )),
+            Err(rollback) if rollback == REBOOT_REQUIRED => {
+                eprintln!("Experimental binding failed ({error}); rollback pending reboot.");
+                Err(rollback)
+            }
             Err(rollback) => Err(format!(
                 "Experimental binding failed ({error}); rollback failed ({rollback}). Backup: {}",
                 recovery.display()
@@ -464,6 +483,10 @@ fn install(inf: &Path, component: Option<&Path>, lab: bool) -> Result<(), String
                 Ok(()) => Err(format!(
                     "APO component verification failed ({error}); ASUS restored."
                 )),
+                Err(rollback) if rollback == REBOOT_REQUIRED => {
+                    eprintln!("APO verification failed ({error}); rollback pending reboot.");
+                    Err(rollback)
+                }
                 Err(rollback) => Err(format!(
                     "APO verification failed ({error}); rollback failed ({rollback}). Backup: {}",
                     recovery.display()
@@ -692,8 +715,50 @@ fn backup() -> Result<PathBuf, String> {
     Ok(directory)
 }
 
+fn cleanup_residues(mode: &str) -> Result<(), String> {
+    let thumbprint = LAB_CERT.ok_or("Missing embedded lab certificate thumbprint.")?;
+    let output = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            include_str!("cleanup_residues.ps1"),
+        ])
+        .env("DGX_CLEANUP_CURRENT_THUMB", thumbprint)
+        .env("DGX_CLEANUP_MODE", mode)
+        .output()
+        .map_err(err)?;
+    show(&output);
+    if pnp_reboot_required(output.status.code()) {
+        return Err(REBOOT_REQUIRED.into());
+    }
+    if !output.status.success() {
+        return Err("DGX residue cleanup incomplete; recovery retained.".into());
+    }
+    Ok(())
+}
+
+fn cleanup_on_asus(mode: &str) -> Result<(), String> {
+    admin()?;
+    if !cfg!(feature = "lab-install") {
+        return Err("DGX residue cleanup requires a pinned laboratory build.".into());
+    }
+    let current = pnp_binding()?;
+    if !binding_matches(&current, &current.0, "cmudaxp") {
+        return Err("Healthy ASUS binding required before residue cleanup.".into());
+    }
+    let directory = backup()?;
+    let original = find_inf(&directory.join("asus")).ok_or("Missing ASUS backup.")?;
+    verify_active_original(&current.0, &original)?;
+    cleanup_residues(mode)
+}
+
 fn restore_latest() -> Result<(), String> {
     admin()?;
+    let active = pnp_binding()?;
+    if cfg!(feature = "lab-install") && binding_matches(&active, &active.0, "cmudaxp") {
+        return cleanup_on_asus("uninstall");
+    }
     let base = PathBuf::from(env::var("ProgramData").map_err(err)?).join(ROOT);
     let mut directories: Vec<PathBuf> = fs::read_dir(base)
         .map_err(err)?
@@ -701,19 +766,24 @@ fn restore_latest() -> Result<(), String> {
         .map(|entry| entry.path())
         .filter(|path| path.join("manifest.txt").is_file())
         .collect();
-    directories.retain(|path| {
-        fs::read_to_string(path.join("manifest.txt")).is_ok_and(|manifest| {
-            manifest.lines().any(|line| {
-                line.starts_with("experimental_inf=") || line.starts_with("component_inf=")
+    directories.sort();
+    let directory = directories
+        .into_iter()
+        .rev()
+        .find(|path| {
+            fs::read_to_string(path.join("manifest.txt")).is_ok_and(|manifest| {
+                manifest.lines().any(|line| {
+                    line.strip_prefix("experimental_inf=")
+                        .is_some_and(|name| name.eq_ignore_ascii_case(&active.0))
+                }) && verify_published_inf(&active.0, &path.join("driver-staged.inf")).is_ok()
             })
         })
-    });
-    directories.sort();
-    restore(
-        &directories
-            .pop()
-            .ok_or("No recorded installation to restore")?,
-    )
+        .ok_or("No recovery manifest matching the active experimental package.")?;
+    restore(&directory)?;
+    if cfg!(feature = "lab-install") {
+        cleanup_residues("uninstall")?;
+    }
+    Ok(())
 }
 
 fn restore(directory: &Path) -> Result<(), String> {
@@ -756,7 +826,7 @@ fn restore(directory: &Path) -> Result<(), String> {
     verify_original_catalog(&saved_inf_path)?;
     // Remove only the two exact, signed DGX registration trees before PnP
     // removes their local source. No foreign or mismatched key is deleted.
-    if cfg!(feature = "lab-install") {
+    if cfg!(feature = "lab-install") && current.1.eq_ignore_ascii_case("xonar_dgx_probe") {
         if let Some(name) = &component_inf {
             let result = native_apo_command(name, true, "remove")?;
             if result.lines().last() != Some("OK") {
@@ -766,6 +836,9 @@ fn restore(directory: &Path) -> Result<(), String> {
     }
     if current.0.eq_ignore_ascii_case(&original_inf) {
         verify_active_original(&original_inf, &saved_inf_path)?;
+        if cfg!(feature = "lab-install") {
+            return cleanup_residues("rollback");
+        }
         if let Some(name) = &staged_inf {
             remove_recorded_package(name, &directory.join("driver-staged.inf"), false)?;
         }
@@ -829,7 +902,9 @@ fn restore(directory: &Path) -> Result<(), String> {
             directory.display()
         ));
     }
-    if let Some(name) = &component_inf {
+    if cfg!(feature = "lab-install") {
+        cleanup_residues("rollback")?;
+    } else if let Some(name) = &component_inf {
         remove_recorded_package(name, &directory.join("component-staged.inf"), true)?;
     }
     println!("ASUS driver restored and verified: {original_inf}");

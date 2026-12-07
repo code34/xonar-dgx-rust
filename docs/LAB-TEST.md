@@ -1,3 +1,9 @@
+# Version 0.1.16 recovery update
+
+The 0.1.15 physical start failed with Kernel-PnP event 411 / STATUS_NOT_SUPPORTED. This build restores the 0.1.14 kernel source, retains the APO fixes, and defers the 24-bit negotiation and extended hardware snapshot. No physical validation is implied.
+
+The signed lab executable now checks healthy ASUS binding and an exported verified recovery backup, inventories all DGX parent/component packages rather than relying on stale OEM numbers, matches preserved INF bytes by SHA-256 and pinned lab catalog signers, removes only verified DGX component nodes and packages, and checks for remaining packages and global registrations. A global registry key is removed only if it matches a verified local component and signed DLL; ambiguous orphan keys stop cleanup for manual review. No /force, no boot-policy changes. Pending PnP removal returns 3010; reboot and rerun. Explicit uninstall revokes known lab certificates only after all matching packages and global registrations are gone and no other installed package uses the signer. Unknown or unverifiable residues are reported, not deleted. ASUS backup files and recovery manifests are intentionally retained. The certificate preparation script runs cleanup of previous builds before preflight and keeps the new signer trusted for installation. The direct cleanup command is `XonarDgxInstaller.exe cleanup-residues` (ASUS must be healthy). Only use this on the independent recoverable lab OS. For current 0.1.16, use the exact signed package's uninstall_lab.ps1. Do not retry 0.1.15.
+
 # Version 0.1.14 laboratory update
 
 This update retains the 0.1.13 verified codec controls and Windows 10 global

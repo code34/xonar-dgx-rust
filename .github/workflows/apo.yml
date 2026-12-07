@@ -11,6 +11,7 @@ on:
       - 'tools/uninstall_lab.ps1'
       - 'tools/trace_apo.ps1'
       - 'tools/test_eq_presets.ps1'
+      - 'tools/test_cleanup_residues.ps1'
       - 'tools/prepare_attestation.ps1'
       - 'crates/dgx-installer/**'
       - 'docs/LAB-TEST.md'
@@ -70,6 +71,9 @@ jobs:
       - name: Exercise actual EQ preset controls without a DGX
         shell: powershell
         run: powershell.exe -NoProfile -STA -File tools/test_eq_presets.ps1
+      - name: Validate residue cleanup selection
+        shell: powershell
+        run: powershell.exe -NoProfile -File tools/test_cleanup_residues.ps1
       - run: cargo test -p dgx-apo-ffi
       - run: cargo build --release -p dgx-apo-ffi
       - name: Build native DLL and COM test

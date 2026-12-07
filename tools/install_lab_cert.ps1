@@ -36,8 +36,9 @@ try {
     }
     & $exe lab-check
     if ($LASTEXITCODE -ne 0) { throw 'Lab check failed' }
-    & $exe backup
-    if ($LASTEXITCODE -ne 0) { throw 'ASUS backup failed' }
+    & $exe cleanup-residues
+    if ($LASTEXITCODE -eq 3010) { throw 'Previous DGX cleanup pending; restart and rerun certificate preparation.' }
+    if ($LASTEXITCODE -ne 0) { throw 'ASUS backup or previous DGX cleanup failed' }
     & $exe preflight $root
     if ($LASTEXITCODE -ne 0) { throw 'Preflight failed' }
 } catch {
