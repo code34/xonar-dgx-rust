@@ -85,6 +85,7 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         None | Some("gui") => gui(),
+        Some("control") if args.len() == 1 => control(),
         Some("preflight") if args.len() == 2 => preflight(Path::new(&args[1])),
         Some("status") => status(),
         Some("lab-check") => lab_check(),
@@ -110,7 +111,7 @@ fn main() {
         }
         Some("restore") | Some("uninstall") => restore_latest(),
         _ => {
-            println!("XonarDgxInstaller [gui | status | preflight <folder> | lab-check | backup | install <inf> | install-integrated <folder> | uninstall]");
+            println!("XonarDgxInstaller [gui | control | status | preflight <folder> | lab-check | backup | install <inf> | install-integrated <folder> | uninstall]");
             Ok(())
         }
     };
@@ -128,6 +129,23 @@ fn gui() -> Result<(), String> {
         .map_err(err)?;
     if !output.success() {
         return Err("Graphical installer failed.".into());
+    }
+    Ok(())
+}
+
+fn control() -> Result<(), String> {
+    lab_check()?;
+    let result = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-STA",
+            "-Command",
+            include_str!("control.ps1"),
+        ])
+        .status()
+        .map_err(err)?;
+    if !result.success() {
+        return Err("Audio control panel failed.".into());
     }
     Ok(())
 }
