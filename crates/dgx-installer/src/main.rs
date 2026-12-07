@@ -89,6 +89,7 @@ fn main() {
         Some("preflight") if args.len() == 2 => preflight(Path::new(&args[1])),
         Some("status") => status(),
         Some("apo-status") if args.len() == 1 => native_apo_status(),
+        Some("cleanup-legacy-apo") if args.len() == 1 => cleanup_legacy_apo(),
         Some("lab-check") => lab_check(),
         Some("install-lab") if args.len() == 3 && args[2] == "--isolated-test-system" => {
             let root = Path::new(&args[1]);
@@ -112,7 +113,7 @@ fn main() {
         }
         Some("restore") | Some("uninstall") => restore_latest(),
         _ => {
-            println!("XonarDgxInstaller [gui | control | status | apo-status | preflight <folder> | lab-check | backup | install <inf> | install-integrated <folder> | uninstall]");
+            println!("XonarDgxInstaller [gui | control | status | apo-status | cleanup-legacy-apo | preflight <folder> | lab-check | backup | install <inf> | install-integrated <folder> | uninstall]");
             Ok(())
         }
     };
@@ -467,6 +468,12 @@ fn native_apo_command(name: &str, lab: bool) -> Result<String, String> {
         "$expectedInf='{name}'; $expectedThumb='{thumbprint}';\n{}",
         include_str!("native_apo.ps1")
     ))
+}
+
+fn cleanup_legacy_apo() -> Result<(), String> {
+    lab_check()?;
+    println!("{}", ps(include_str!("legacy_apo_cleanup.ps1"))?);
+    Ok(())
 }
 
 fn native_apo_status() -> Result<(), String> {
