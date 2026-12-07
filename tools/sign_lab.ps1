@@ -51,6 +51,11 @@ try {
         }
     }
     $env:DGX_LAB_CERT_THUMBPRINT = $thumb
+    foreach ($panel in @('crates/dgx-installer/src/gui.ps1','crates/dgx-installer/src/control.ps1')) {
+        $tokens = $null; $errors = $null
+        [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD $panel), [ref]$tokens, [ref]$errors) | Out-Null
+        if ($errors.Count -ne 0) { throw "PowerShell parse errors in $panel" }
+    }
     cargo build --release -p dgx-installer --features lab-install
     if ($LASTEXITCODE -ne 0) { throw 'Lab installer build failed' }
     $exe = Join-Path $root 'XonarDgxInstaller.exe'
