@@ -80,20 +80,32 @@ const EQ_FREQUENCIES: [f32; 10] = [
 const TRANSITION_FRAMES: u32 = 480; // 10 ms at 48 kHz, no lookahead
 
 #[derive(Clone, Copy)]
-struct LiveSettings { bands: [i8; 10], db: usize }
+struct LiveSettings {
+    bands: [i8; 10],
+    db: usize,
+}
 
 fn decode_live(packed: u64, channels: usize) -> Option<LiveSettings> {
-    if packed >> 56 != 0 { return None; }
+    if packed >> 56 != 0 {
+        return None;
+    }
     let mut bands = [0; 10];
     for (i, band) in bands.iter_mut().enumerate() {
         let code = ((packed >> (5 * i)) & 31) as i8;
-        if code > 24 { return None; }
+        if code > 24 {
+            return None;
+        }
         *band = code - 12;
     }
     let db = ((packed >> 50) & 31) as usize;
-    if db > 24 { return None; }
+    if db > 24 {
+        return None;
+    }
     if channels == 2 && packed & (1 << 55) != 0 {
-        return Some(LiveSettings { bands: [0; 10], db: 0 });
+        return Some(LiveSettings {
+            bands: [0; 10],
+            db: 0,
+        });
     }
     Some(LiveSettings { bands, db })
 }
@@ -123,25 +135,51 @@ impl LiveDsp {
         let active = config.db != 0 || config.bands != [0; 10];
         let gain = gain_table[config.db];
         let ceiling = if active { StereoMakeup::CEILING } else { 1.0 };
-        Some(Self { bank, eq, packed, bands: config.bands, gain_table,
-            gain, target_gain: gain, ceiling, target_ceiling: ceiling,
-            ramp: 0, limiter: 1.0, active, limited_frames: 0 })
+        Some(Self {
+            bank,
+            eq,
+            packed,
+            bands: config.bands,
+            gain_table,
+            gain,
+            target_gain: gain,
+            ceiling,
+            target_ceiling: ceiling,
+            ramp: 0,
+            limiter: 1.0,
+            active,
+            limited_frames: 0,
+        })
     }
 
     // Audio-thread only; an overlapping EQ transition is retried next buffer.
     // All coefficient and gain calculations were completed at preparation.
     fn update(&mut self, channels: usize, packed: u64) -> bool {
-        if self.packed == packed { return true; }
-        let Some(config) = decode_live(packed, channels) else { return false; };
-        if self.eq.is_transitioning() { return true; }
+        if self.packed == packed {
+            return true;
+        }
+        let Some(config) = decode_live(packed, channels) else {
+            return false;
+        };
+        if self.eq.is_transitioning() {
+            return true;
+        }
         if config.bands != self.bands {
-            let Some(target) = self.bank.select(config.bands) else { return false; };
-            if !self.eq.transition(target, TRANSITION_FRAMES) { return true; }
+            let Some(target) = self.bank.select(config.bands) else {
+                return false;
+            };
+            if !self.eq.transition(target, TRANSITION_FRAMES) {
+                return true;
+            }
             self.bands = config.bands;
         }
         self.active = config.db != 0 || config.bands != [0; 10];
         self.target_gain = self.gain_table[config.db];
-        self.target_ceiling = if self.active { StereoMakeup::CEILING } else { 1.0 };
+        self.target_ceiling = if self.active {
+            StereoMakeup::CEILING
+        } else {
+            1.0
+        };
         self.ramp = TRANSITION_FRAMES;
         self.packed = packed;
         true
@@ -161,8 +199,12 @@ impl LiveDsp {
     }
 
     fn process(&mut self, frames: &mut [[f32; 2]]) {
-        if self.bypass() { return; }
-        if self.bands != [0; 10] || self.eq.is_transitioning() { self.eq.process(frames); }
+        if self.bypass() {
+            return;
+        }
+        if self.bands != [0; 10] || self.eq.is_transitioning() {
+            self.eq.process(frames);
+        }
         for frame in frames {
             let transitioning = self.ramp != 0;
             if transitioning {
@@ -171,18 +213,34 @@ impl LiveDsp {
                 self.ceiling += (self.target_ceiling - self.ceiling) / left;
                 self.ramp -= 1;
             }
-            if !frame[0].is_finite() || !frame[1].is_finite() { *frame = [0.0; 2]; continue; }
+            if !frame[0].is_finite() || !frame[1].is_finite() {
+                *frame = [0.0; 2];
+                continue;
+            }
             let protect = self.active || transitioning;
             let peak = frame[0].abs().max(frame[1].abs()) * self.gain;
-            let target = if protect && peak > self.ceiling { self.ceiling / peak } else { 1.0 };
-            self.limiter = if target < self.limiter { target } else {
+            let target = if protect && peak > self.ceiling {
+                self.ceiling / peak
+            } else {
+                1.0
+            };
+            self.limiter = if target < self.limiter {
+                target
+            } else {
                 self.limiter + (target - self.limiter) * StereoMakeup::RELEASE
             };
-            if self.limiter < 0.99999 { self.limited_frames = self.limited_frames.saturating_add(1); }
-            else if target == 1.0 { self.limiter = 1.0; }
+            if self.limiter < 0.99999 {
+                self.limited_frames = self.limited_frames.saturating_add(1);
+            } else if target == 1.0 {
+                self.limiter = 1.0;
+            }
             for sample in frame {
                 let value = *sample * self.gain * self.limiter;
-                *sample = if protect { value.clamp(-self.ceiling, self.ceiling) } else { value };
+                *sample = if protect {
+                    value.clamp(-self.ceiling, self.ceiling)
+                } else {
+                    value
+                };
             }
         }
     }
@@ -279,9 +337,13 @@ pub unsafe extern "C" fn dgx_apo_set_makeup_gain(context: *mut DgxContext, db: f
 /// Exclusively owned valid context; no concurrent calls.
 #[no_mangle]
 pub unsafe extern "C" fn dgx_apo_enable_live(context: *mut DgxContext, packed: u64) -> i32 {
-    if !aligned(context) { return -1; }
+    if !aligned(context) {
+        return -1;
+    }
     let ctx = unsafe { &mut *context };
-    let Some(live) = LiveDsp::new(ctx.channels, packed) else { return -1; };
+    let Some(live) = LiveDsp::new(ctx.channels, packed) else {
+        return -1;
+    };
     ctx.live = Some(Box::new(live));
     ctx.eq = None;
     ctx.makeup = None;
@@ -294,10 +356,18 @@ pub unsafe extern "C" fn dgx_apo_enable_live(context: *mut DgxContext, packed: u
 /// Exclusively owned valid context; no concurrent calls.
 #[no_mangle]
 pub unsafe extern "C" fn dgx_apo_update_live(context: *mut DgxContext, packed: u64) -> i32 {
-    if !aligned(context) { return -1; }
+    if !aligned(context) {
+        return -1;
+    }
     let ctx = unsafe { &mut *context };
-    let Some(live) = &mut ctx.live else { return -1; };
-    if live.update(ctx.channels, packed) { 0 } else { -1 }
+    let Some(live) = &mut ctx.live else {
+        return -1;
+    };
+    if live.update(ctx.channels, packed) {
+        0
+    } else {
+        -1
+    }
 }
 
 /// Read gain-reduction telemetry only after streaming has stopped.
@@ -309,8 +379,11 @@ pub unsafe extern "C" fn dgx_apo_limited_frames(context: *const DgxContext) -> u
         return 0;
     }
     let ctx = unsafe { &*context };
-    if let Some(live) = &ctx.live { live.limited_frames }
-    else { ctx.makeup.as_ref().map_or(0, |stage| stage.limited_frames) }
+    if let Some(live) = &ctx.live {
+        live.limited_frames
+    } else {
+        ctx.makeup.as_ref().map_or(0, |stage| stage.limited_frames)
+    }
 }
 
 /// One call per buffer. Returns overload count, or -1 on invalid arguments.
@@ -365,14 +438,21 @@ pub unsafe extern "C" fn dgx_apo_process(
         for (frame, stereo) in input.as_chunks::<2>().0.iter().zip(output.iter_mut()) {
             *stereo = *frame;
         }
-        if ctx.live.as_ref().is_some_and(|live| live.bypass()) { 0 }
-        else { ctx.stereo_output.process(output) }
+        if ctx.live.as_ref().is_some_and(|live| live.bypass()) {
+            0
+        } else {
+            ctx.stereo_output.process(output)
+        }
     };
     if let Some(live) = &mut ctx.live {
         live.process(output);
     } else {
-        if let Some(eq) = &mut ctx.eq { eq.process(output); }
-        if let Some(stage) = &mut ctx.makeup { stage.process(output); }
+        if let Some(eq) = &mut ctx.eq {
+            eq.process(output);
+        }
+        if let Some(stage) = &mut ctx.makeup {
+            stage.process(output);
+        }
     }
     overloads as i32
 }
@@ -395,7 +475,9 @@ pub unsafe extern "C" fn dgx_apo_reset(context: *mut DgxContext) -> i32 {
     if let Some(stage) = &mut ctx.makeup {
         stage.reset();
     }
-    if let Some(live) = &mut ctx.live { live.reset(); }
+    if let Some(live) = &mut ctx.live {
+        live.reset();
+    }
     0
 }
 
@@ -415,7 +497,9 @@ mod tests {
 
     fn packed(bands: [i8; 10], db: u64, direct: bool) -> u64 {
         let mut p = db << 50 | u64::from(direct) << 55;
-        for (i, b) in bands.iter().enumerate() { p |= ((*b + 12) as u64) << (5 * i); }
+        for (i, b) in bands.iter().enumerate() {
+            p |= ((*b + 12) as u64) << (5 * i);
+        }
         p
     }
 
@@ -444,7 +528,8 @@ mod tests {
     #[test]
     fn live_equalizer_crossfade_retries_latest_snapshot_without_allocating() {
         let flat = packed([0; 10], 0, false);
-        let mut bands = [0; 10]; bands[5] = 12;
+        let mut bands = [0; 10];
+        bands[5] = 12;
         let boosted = packed(bands, 0, false);
         let mut live = LiveDsp::new(2, flat).unwrap();
         assert!(live.update(2, boosted));

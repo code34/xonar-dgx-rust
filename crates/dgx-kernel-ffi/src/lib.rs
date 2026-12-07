@@ -10,9 +10,8 @@ use core::ffi::c_void;
 use core::panic::PanicInfo;
 use dgx_hw::interrupt::OxygenInterruptPlan;
 use dgx_hw::oxygen::{
-    configure_adc_clock, configure_dac_clock, headphone_dac_pair, mic_pga_register,
-    Cs4245Register, DmaEngine, DmaTransferConfig,
-    OxygenController, RegisterIo, SpiError,
+    configure_adc_clock, configure_dac_clock, headphone_dac_pair, mic_pga_register, Cs4245Register,
+    DmaEngine, DmaTransferConfig, OxygenController, RegisterIo, SpiError,
 };
 
 pub type DgxRead8 = extern "system" fn(*mut c_void, u8) -> u8;
@@ -89,8 +88,10 @@ pub extern "system" fn dgx_oxygen_initialize(
 // Only the documented gain registers; never reset the codec or DMA.
 // Serialized with stream/power changes by the caller.
 const LEVEL_REGS: [Cs4245Register; 4] = [
-    Cs4245Register::DacAControl, Cs4245Register::DacBControl,
-    Cs4245Register::PgaAControl, Cs4245Register::PgaBControl,
+    Cs4245Register::DacAControl,
+    Cs4245Register::DacBControl,
+    Cs4245Register::PgaAControl,
+    Cs4245Register::PgaBControl,
 ];
 fn read_levels<I: RegisterIo>(c: &mut OxygenController<I>) -> Result<[u8; 4], SpiError> {
     let mut values = [0; 4];
@@ -104,17 +105,26 @@ fn read_levels<I: RegisterIo>(c: &mut OxygenController<I>) -> Result<[u8; 4], Sp
 #[unsafe(no_mangle)]
 pub extern "system" fn dgx_oxygen_read_levels(callbacks: DgxRegisterIoCallbacks) -> u32 {
     let mut c = OxygenController::new(CallbackRegisterIo { callbacks });
-    read_levels(&mut c).map(u32::from_le_bytes).unwrap_or(u32::MAX)
+    read_levels(&mut c)
+        .map(u32::from_le_bytes)
+        .unwrap_or(u32::MAX)
 }
 
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "system" fn dgx_oxygen_set_levels(
-    callbacks: DgxRegisterIoCallbacks, mode: u32, balance: u32, mic: u32,
+    callbacks: DgxRegisterIoCallbacks,
+    mode: u32,
+    balance: u32,
+    mic: u32,
 ) -> u32 {
-    if mode > 3 || balance > 48 || mic > 48 { return 0; }
+    if mode > 3 || balance > 48 || mic > 48 {
+        return 0;
+    }
     let mut c = OxygenController::new(CallbackRegisterIo { callbacks });
-    let Ok(old) = read_levels(&mut c) else { return 0; };
+    let Ok(old) = read_levels(&mut c) else {
+        return 0;
+    };
     let (a, b) = headphone_dac_pair(mode, balance);
     let pga = mic_pga_register(mic);
     let wanted = [a, b, pga, pga];
@@ -126,7 +136,9 @@ pub extern "system" fn dgx_oxygen_set_levels(
             return 0;
         }
     }
-    if read_levels(&mut c) == Ok(wanted) { return 1; }
+    if read_levels(&mut c) == Ok(wanted) {
+        return 1;
+    }
     for (i, reg) in LEVEL_REGS.iter().copied().enumerate() {
         let _ = c.write_cs4245_register(reg, old[i]);
     }

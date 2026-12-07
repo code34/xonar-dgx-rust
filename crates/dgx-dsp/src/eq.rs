@@ -106,7 +106,14 @@ impl EqPresetBank {
         for hz in frequencies {
             let mut presets = [Filter::IDENTITY; 25];
             for (i, filter) in presets.iter_mut().enumerate() {
-                *filter = Filter::new(rate, Band { hz, q, db: i as f32 - 12.0 })?;
+                *filter = Filter::new(
+                    rate,
+                    Band {
+                        hz,
+                        q,
+                        db: i as f32 - 12.0,
+                    },
+                )?;
             }
             bands.push(presets);
         }
@@ -114,7 +121,9 @@ impl EqPresetBank {
     }
 
     pub fn select(&self, gains: [i8; 10]) -> Option<StereoEq> {
-        if gains.iter().any(|g| !(-12..=12).contains(g)) { return None; }
+        if gains.iter().any(|g| !(-12..=12).contains(g)) {
+            return None;
+        }
         Some(StereoEq {
             filters: core::array::from_fn(|i| self.bands[i][(gains[i] + 12) as usize]),
         })
@@ -186,10 +195,14 @@ impl SmoothEq {
         }
     }
 
-    pub fn is_transitioning(&self) -> bool { self.target.is_some() }
+    pub fn is_transitioning(&self) -> bool {
+        self.target.is_some()
+    }
 
     pub fn reset(&mut self) {
-        if let Some(target) = self.target.take() { self.current = target; }
+        if let Some(target) = self.target.take() {
+            self.current = target;
+        }
         self.current.reset();
         self.remaining = 0;
         self.total = 0;
