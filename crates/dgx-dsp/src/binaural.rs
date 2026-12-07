@@ -1,8 +1,8 @@
 //! Direct causal FIR convolution with externally prepared HRTF coefficients.
 //! Channel order: FL, FR, FC, LFE, BL, BR, SL, SR (Windows 7.1 surround).
 pub struct Binaural<const TAPS: usize> {
-    kernels: Box<[[[f64; TAPS]; 2]; 8]>,
-    history: Box<[[f64; TAPS]; 8]>,
+    kernels: Box<[f64]>,
+    history: Box<[f64]>,
     cursor: usize,
     channels: usize,
 }
@@ -10,45 +10,46 @@ pub struct Binaural<const TAPS: usize> {
 impl<const TAPS: usize> Binaural<TAPS> {
     /// Prepare outside the audio callback. Coefficients must match the sample rate.
     pub fn new(kernels: [[[f64; TAPS]; 2]; 8], channels: usize) -> Option<Self> {
-        Self::from_channels(kernels.into_iter(), channels)
+        Self::from_coefficients(kernels.iter().flatten().flatten().copied(), channels)
     }
 
-    /// Build one channel at a time directly into heap-backed storage. The
-    /// preparation path never materializes the complete coefficient/history
-    /// arrays on an audio-engine thread's stack.
-    pub(crate) fn from_channels(
-        kernels: impl IntoIterator<Item = [[f64; TAPS]; 2]>,
+    /// Build scalar by scalar in heap storage; no aggregate stack temporary.
+    pub(crate) fn from_coefficients(
+        coefficients: impl IntoIterator<Item = f64>,
         channels: usize,
     ) -> Option<Self> {
         if TAPS == 0 || TAPS > 512 || !matches!(channels, 6 | 8) {
             return None;
         }
+        let count = 16 * TAPS;
         let mut stored = Vec::new();
-        stored.try_reserve_exact(8).ok()?;
-        for channel in kernels {
-            if stored.len() == 8
-                || channel.iter().flatten().any(|x| !x.is_finite() || x.abs() > 8.0)
-            {
+        stored.try_reserve_exact(count).ok()?;
+        for tap in coefficients {
+            if stored.len() == count || !tap.is_finite() || tap.abs() > 8.0 {
                 return None;
             }
-            stored.push(channel);
+            stored.push(tap);
         }
-        let kernels: Box<[[[f64; TAPS]; 2]; 8]> = stored.into_boxed_slice().try_into().ok()?;
+        if stored.len() != count {
+            return None;
+        }
         let mut history = Vec::new();
-        history.try_reserve_exact(8).ok()?;
-        for _ in 0..8 {
-            history.push([0.0; TAPS]);
-        }
-        let history: Box<[[f64; TAPS]; 8]> = history.into_boxed_slice().try_into().ok()?;
-        Some(Self { kernels, history, cursor: 0, channels })
+        history.try_reserve_exact(8 * TAPS).ok()?;
+        history.resize(8 * TAPS, 0.0);
+        Some(Self {
+            kernels: stored.into_boxed_slice(),
+            history: history.into_boxed_slice(),
+            cursor: 0,
+            channels,
+        })
     }
 
     /// Conservative peak bound for unit-amplitude inputs on every active channel.
     /// Use a single shared attenuation for both ears to preserve spatial cues.
     pub fn peak_bound(&self) -> f64 {
         let mut bounds = [0.0_f64; 2];
-        for channel in self.kernels.iter().take(self.channels) {
-            for (bound, kernel) in bounds.iter_mut().zip(channel) {
+        for channel in self.kernels.chunks_exact(2 * TAPS).take(self.channels) {
+            for (bound, kernel) in bounds.iter_mut().zip(channel.chunks_exact(TAPS)) {
                 *bound += kernel.iter().map(|x| x.abs()).sum::<f64>();
             }
         }
@@ -63,12 +64,8 @@ impl<const TAPS: usize> Binaural<TAPS> {
         }
         let bound = self.peak_bound();
         let gain = if bound > peak { peak / bound } else { 1.0 };
-        for channel in self.kernels.iter_mut() {
-            for ear in channel {
-                for tap in ear {
-                    *tap *= gain;
-                }
-            }
+        for tap in self.kernels.iter_mut() {
+            *tap *= gain;
         }
         Some(gain)
     }
@@ -86,7 +83,7 @@ impl<const TAPS: usize> Binaural<TAPS> {
     }
 
     pub fn reset(&mut self) {
-        self.history.fill([0.0; TAPS]);
+        self.history.fill(0.0);
         self.cursor = 0;
     }
 
@@ -109,16 +106,16 @@ impl<const TAPS: usize> Binaural<TAPS> {
     fn process_frame(&mut self, frame: &[f32], stereo: &mut [f32; 2]) {
         let mut sum = [0.0_f64; 2];
         for (ch, sample) in frame.iter().take(self.channels).enumerate() {
-            self.history[ch][self.cursor] = if sample.is_finite() {
+            self.history[ch * TAPS + self.cursor] = if sample.is_finite() {
                 f64::from(*sample)
             } else {
                 0.0
             };
             let mut index = self.cursor;
             for tap in 0..TAPS {
-                let x = self.history[ch][index];
+                let x = self.history[ch * TAPS + index];
                 for (ear, acc) in sum.iter_mut().enumerate() {
-                    *acc += x * self.kernels[ch][ear][tap];
+                    *acc += x * self.kernels[(ch * 2 + ear) * TAPS + tap];
                 }
                 index = if index == 0 { TAPS - 1 } else { index - 1 };
             }
