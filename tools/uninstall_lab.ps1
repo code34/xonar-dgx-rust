@@ -38,10 +38,12 @@ $settings = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.Registry
 try {
     $audio = $settings.OpenSubKey('SOFTWARE\code34\XonarDgxRust',$true)
     if ($null -ne $audio) {
-        try { $audio.DeleteValue('MakeupGainDb',$false) } finally { $audio.Dispose() }
+        try {
+            foreach ($name in @('MakeupGainDb','HeadphoneMode','EqBands')) { $audio.DeleteValue($name,$false) }
+        } finally { $audio.Dispose() }
     }
 } finally { $settings.Dispose() }
-Write-Host 'ASUS binding verified; this package certificate and experimental gain setting removed.'
+Write-Host 'ASUS binding verified; this package certificate and experimental audio settings removed.'
 if ($ExitTestMode) {
     & bcdedit.exe /set testsigning off
     if ($LASTEXITCODE -ne 0) { throw 'ASUS restored; disabling test signing failed' }
