@@ -48,6 +48,12 @@ DWORD configured_makeup_db() noexcept {
     return db;
 }
 
+bool configured_direct() noexcept {
+    DWORD value = 0, size = sizeof(value);
+    return RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\code34\\XonarDgxRust", L"DirectStereo",
+        RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6464KEY, nullptr, &value, &size) == ERROR_SUCCESS && value == 1;
+}
+
 bool configured_eq(float (&gains)[10]) noexcept {
     LONG values[10]{};
     DWORD size = sizeof(values);
@@ -294,9 +300,12 @@ public:
             return diagnostic(L"Lock capacity", E_INVALIDARG, cap, out[0]->u32MaxFrameCount);
         const UINT32 ch = a.dwSamplesPerFrame;
         const UINT32 outputCh = b.dwSamplesPerFrame;
-        const DWORD db = configured_makeup_db();
+        // Direct is a stereo-only bypass. Never discard surround input.
+        const bool direct = ch == 2 && configured_direct();
+        const DWORD db = direct ? 0 : configured_makeup_db();
         float gains[10]{};
-        const bool eqActive = configured_eq(gains);
+        const bool eqActive = !direct && configured_eq(gains);
+        diagnostic(L"DirectStereo", S_OK, direct ? 1u : 0u, ch);
         const bool useDsp = ch != 2 || db != 0 || eqActive;
         std::unique_ptr<float[]> stereo;
         if (outputCh == 8 || (ch == 2 && useDsp)) {
