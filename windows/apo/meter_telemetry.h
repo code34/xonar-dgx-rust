@@ -3,6 +3,7 @@
 #include <cmath>
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 
 // Optional level-only telemetry. Audio thread touches only private fixed-size
 // atomics, never the mapping, registry, mutex, timer, or a file. The control
@@ -44,6 +45,13 @@ class DgxMeters {
         if (self->view_) {
             const DWORD wait = WaitForSingleObject(self->mutex_, 0);
             if (wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED) {
+                const DWORD age = GetTickCount() - static_cast<DWORD>(self->view_[Slots]);
+                if (age > 10000) {
+                    ReleaseMutex(self->mutex_);
+                    self->detach();
+                    ReleaseSRWLockExclusive(&self->lock_);
+                    return;
+                }
                 for (unsigned i = 0; i < Slots; ++i) {
                     const LONG v = InterlockedExchange(&self->values_[i], 0);
                     self->view_[i] = (std::max)(self->view_[i], v);
@@ -78,7 +86,7 @@ public:
             }
             mapping_ = OpenFileMappingW(FILE_MAP_WRITE, FALSE, mapName);
             mutex_ = OpenMutexW(SYNCHRONIZE | MUTEX_MODIFY_STATE, FALSE, mutexName);
-            if (mapping_ && mutex_) view_ = static_cast<LONG*>(MapViewOfFile(mapping_, FILE_MAP_WRITE, 0, 0, Slots * sizeof(LONG)));
+            if (mapping_ && mutex_) view_ = static_cast<LONG*>(MapViewOfFile(mapping_, FILE_MAP_WRITE, 0, 0, (Slots + 1) * sizeof(LONG)));
             if (!timer_ && view_) timer_ = CreateThreadpoolTimer(tick, this, nullptr);
             if (view_ && timer_) {
                 CopyMemory(token_, token, sizeof(token_));

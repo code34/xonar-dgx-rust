@@ -2,6 +2,7 @@
 #include "test_media.h"
 #include <mmdeviceapi.h>
 #include <audioclient.h>
+#include <endpointvolume.h>
 #include <functiondiscoverykeys_devpkey.h>
 #include <avrt.h>
 #include <wrl/client.h>
@@ -275,20 +276,221 @@ int test71(IMMDevice* d) {
     return written == total ? 0 : 3;
 }
 
-// Explicit operator-initiated test. No recordings, playback or persistent capture.
-int test_mic(IMMDeviceEnumerator* enumerator) {
+// Unique active DGX endpoints only; refuse ambiguity instead of playing on
+// the system default or capturing a different microphone.
+ComPtr<IMMDevice> unique_dgx(IMMDeviceEnumerator* enumerator, EDataFlow flow) {
     ComPtr<IMMDeviceCollection> devices;
-    require(enumerator->EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE, &devices), "Enumerate microphones");
+    require(enumerator->EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE, &devices), "Enumerate DGX endpoints");
     UINT count = 0;
-    require(devices->GetCount(&count), "Capture endpoint count");
+    require(devices->GetCount(&count), "Endpoint count");
     ComPtr<IMMDevice> selected;
     for (UINT i = 0; i < count; ++i) {
         auto d = device(devices.Get(), i);
         if (name(d.Get()).find(L"Xonar DGX Rust") == std::wstring::npos) continue;
-        if (selected) throw std::runtime_error("Multiple DGX capture endpoints; select microphone in Windows settings.");
+        if (selected) throw std::runtime_error("Multiple DGX endpoints; cannot select safely.");
         selected = d;
     }
-    if (!selected) throw std::runtime_error("No active Xonar DGX Rust microphone.");
+    if (!selected) throw std::runtime_error("No active Xonar DGX Rust endpoint.");
+    return selected;
+}
+
+struct ProcessHandle {
+    HANDLE value;
+    explicit ProcessHandle(DWORD pid) : value(OpenProcess(SYNCHRONIZE, FALSE, pid)) {
+        if (!value) throw std::runtime_error("Control panel process unavailable.");
+    }
+    ~ProcessHandle() { CloseHandle(value); }
+};
+
+ComPtr<IAudioMeterInformation> endpoint_meter(IMMDeviceEnumerator* e, EDataFlow flow) {
+    try {
+        auto d = unique_dgx(e, flow);
+        ComPtr<IAudioMeterInformation> meter;
+        require(d->Activate(__uuidof(IAudioMeterInformation), CLSCTX_ALL, nullptr,
+            reinterpret_cast<void**>(meter.GetAddressOf())), "Endpoint meter");
+        return meter;
+    } catch (...) { return {}; }
+}
+double endpoint_peak(IAudioMeterInformation* meter) {
+    float peak = 0;
+    if (!meter || FAILED(meter->GetPeakValue(&peak)) || !std::isfinite(peak)) return -1.0;
+    return (std::min)(1.0, (std::max)(0.0, double(peak)));
+}
+int meters(IMMDeviceEnumerator* e, DWORD parent) {
+    ProcessHandle owner(parent);
+    auto render = endpoint_meter(e, eRender), capture = endpoint_meter(e, eCapture);
+    unsigned tick = 0;
+    for (;;) {
+        if ((tick++ % 10) == 0) {
+            if (!render) render = endpoint_meter(e, eRender);
+            if (!capture) capture = endpoint_meter(e, eCapture);
+        }
+        const double r = endpoint_peak(render.Get()), c = endpoint_peak(capture.Get());
+        if (r < 0) render.Reset();
+        if (c < 0) capture.Reset();
+        std::printf("METER %.6f %.6f\n", r, c);
+        std::fflush(stdout);
+        const DWORD wait = WaitForSingleObject(owner.value, 100);
+        if (wait == WAIT_OBJECT_0) return 0;
+        if (wait != WAIT_TIMEOUT) return 3;
+    }
+}
+
+WAVEFORMATEXTENSIBLE stereo_float_format(UINT32 rate) {
+    WAVEFORMATEXTENSIBLE f{};
+    f.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+    f.Format.nChannels = 2;
+    f.Format.nSamplesPerSec = rate;
+    f.Format.nBlockAlign = 8;
+    f.Format.nAvgBytesPerSec = rate * 8;
+    f.Format.wBitsPerSample = 32;
+    f.Format.cbSize = 22;
+    f.Samples.wValidBitsPerSample = 32;
+    f.dwChannelMask = 3;
+    f.SubFormat = ieeeFloat;
+    return f;
+}
+Frame capture_frame(const float* pcm, UINT channels) noexcept {
+    const auto clean = [](float x) {
+        return std::isfinite(x) ? std::clamp(x, -1.0f, 1.0f) : 0.0f;
+    };
+    if (!pcm) return {};
+    return {clean(pcm[0]), clean(pcm[channels == 1 ? 0 : 1])};
+}
+void init_mic_render(IAudioClient* play, Event& event, UINT32 rate, UINT32& size) {
+    auto f = stereo_float_format(rate);
+    require(play->Initialize(AUDCLNT_SHAREMODE_SHARED,
+        AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
+        AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, 1000000, 0, &f.Format, nullptr),
+        "Initialize DGX microphone return");
+    require(play->SetEventHandle(event.value), "Microphone return event");
+    require(play->GetBufferSize(&size), "Microphone return buffer size");
+    if (!size || size > 32768) throw std::runtime_error("Unsupported microphone return buffer.");
+}
+void replay_mic(IMMDeviceEnumerator* e, const std::vector<Frame>& recorded, UINT32 rate, UINT level) {
+    auto output = unique_dgx(e, eRender);
+    auto play = client(output.Get());
+    Event event;
+    UINT32 size = 0;
+    init_mic_render(play.Get(), event, rate, size);
+    ComPtr<IAudioRenderClient> render;
+    require(play->GetService(IID_PPV_ARGS(&render)), "Microphone replay service");
+    const float gain = float(level) * 0.0025f; // maximum -12.04 dB diagnostic attenuation
+    BYTE* initial = nullptr;
+    require(render->GetBuffer(size, &initial), "Initial replay buffer");
+    require(render->ReleaseBuffer(size, AUDCLNT_BUFFERFLAGS_SILENT), "Initial replay silence");
+    require(play->Start(), "Start microphone replay");
+    AudioStop stop{play.Get()};
+    const ULONGLONG deadline = GetTickCount64() + 10000;
+    size_t cursor = 0;
+    while (cursor < recorded.size()) {
+        if (GetTickCount64() >= deadline || WaitForSingleObject(event.value, 1000) != WAIT_OBJECT_0)
+            throw std::runtime_error("Microphone replay timed out.");
+        UINT32 padding = 0;
+        require(play->GetCurrentPadding(&padding), "Replay padding");
+        if (padding > size) throw std::runtime_error("Invalid replay padding.");
+        const UINT32 frames = static_cast<UINT32>((std::min)(size_t(size - padding), recorded.size() - cursor));
+        if (!frames) continue;
+        BYTE* data = nullptr;
+        require(render->GetBuffer(frames, &data), "Replay buffer");
+        auto* samples = reinterpret_cast<float*>(data);
+        for (UINT32 i = 0; i < frames; ++i) {
+            samples[2*i] = recorded[cursor+i][0] * gain;
+            samples[2*i+1] = recorded[cursor+i][1] * gain;
+        }
+        require(render->ReleaseBuffer(frames, 0), "Replay release");
+        cursor += frames;
+    }
+    for (unsigned i = 0; i < 100; ++i) {
+        UINT32 padding = 0;
+        require(play->GetCurrentPadding(&padding), "Replay drain");
+        if (!padding) return;
+        Sleep(20);
+    }
+    throw std::runtime_error("Microphone replay did not drain.");
+}
+
+// Live mic monitoring: 30 s maximum, no files, stereo shared-mode return,
+// bounded ring, no feedback cancellation or claim of hardware sidetone.
+int monitor_mic(IMMDeviceEnumerator* e, UINT level, DWORD parent) {
+    ProcessHandle owner(parent);
+    auto input = unique_dgx(e, eCapture), output = unique_dgx(e, eRender);
+    auto cap = client(input.Get()), play = client(output.Get());
+    auto f = mix(cap.Get());
+    const bool isFloat = f->wFormatTag == WAVE_FORMAT_IEEE_FLOAT ||
+        (f->wFormatTag == WAVE_FORMAT_EXTENSIBLE && f->cbSize >= 22 &&
+         reinterpret_cast<const WAVEFORMATEXTENSIBLE&>(*f).SubFormat == ieeeFloat);
+    if (!isFloat || f->wBitsPerSample != 32 || f->nChannels < 1 ||
+        f->nChannels > 2 || f->nSamplesPerSec != Rate || f->nBlockAlign != f->nChannels * 4)
+        throw std::runtime_error("Live monitor requires a 48 kHz float mono/stereo capture mix. Use the record/replay test otherwise.");
+    Event ce, pe;
+    require(cap->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+        1000000, 0, f.get(), nullptr), "Initialize monitor capture");
+    require(cap->SetEventHandle(ce.value), "Monitor capture event");
+    UINT32 size = 0;
+    init_mic_render(play.Get(), pe, Rate, size);
+    ComPtr<IAudioCaptureClient> capture;
+    ComPtr<IAudioRenderClient> render;
+    require(cap->GetService(IID_PPV_ARGS(&capture)), "Monitor capture service");
+    require(play->GetService(IID_PPV_ARGS(&render)), "Monitor render service");
+    Queue q;
+    for (UINT i=0; i<Lead; ++i) q.push({});
+    BYTE* initial = nullptr;
+    require(render->GetBuffer(size, &initial), "Monitor initial buffer");
+    require(render->ReleaseBuffer(size, AUDCLNT_BUFFERFLAGS_SILENT), "Monitor initial silence");
+    const float gain = float(level) * 0.0025f;
+    UINT64 under = 0, over = 0, captured = 0;
+    Mmcss mmcss;
+    require(cap->Start(), "Start monitor capture");
+    AudioStop cs{cap.Get()};
+    require(play->Start(), "Start monitor render");
+    AudioStop ps{play.Get()};
+    HANDLE handles[] = {owner.value, ce.value, pe.value};
+    const ULONGLONG deadline = GetTickCount64() + 30000;
+    while (GetTickCount64() < deadline) {
+        const DWORD event = WaitForMultipleObjects(3, handles, FALSE, 200);
+        if (event == WAIT_OBJECT_0) break;
+        if (event == WAIT_TIMEOUT) continue;
+        if (event != WAIT_OBJECT_0+1 && event != WAIT_OBJECT_0+2)
+            throw std::runtime_error("Monitor wait failed.");
+        UINT32 n = 0;
+        require(capture->GetNextPacketSize(&n), "Monitor packet");
+        while (n && GetTickCount64() < deadline) {
+            BYTE* bytes = nullptr; UINT32 frames = 0; DWORD flags = 0;
+            require(capture->GetBuffer(&bytes, &frames, &flags, nullptr, nullptr), "Monitor capture buffer");
+            const auto* pcm = (flags & AUDCLNT_BUFFERFLAGS_SILENT) || !bytes ? nullptr :
+                reinterpret_cast<const float*>(bytes);
+            for (UINT32 i=0; i<frames; ++i) {
+                Frame frame = capture_frame(pcm ? pcm + i*f->nChannels : nullptr, f->nChannels);
+                if (!q.push(frame)) ++over;
+            }
+            captured += frames;
+            require(capture->ReleaseBuffer(frames), "Monitor capture release");
+            require(capture->GetNextPacketSize(&n), "Monitor next packet");
+        }
+        UINT32 padding = 0;
+        require(play->GetCurrentPadding(&padding), "Monitor render padding");
+        if (padding > size) throw std::runtime_error("Invalid monitor padding.");
+        UINT32 available = size-padding;
+        if (available) {
+            BYTE* bytes = nullptr;
+            require(render->GetBuffer(available, &bytes), "Monitor render buffer");
+            auto* pcm = reinterpret_cast<float*>(bytes);
+            for (UINT32 i=0; i<available; ++i) {
+                Frame frame{};
+                if (!q.pop(frame)) ++under;
+                pcm[i*2] = frame[0]*gain; pcm[i*2+1] = frame[1]*gain;
+            }
+            require(render->ReleaseBuffer(available, 0), "Monitor render release");
+        }
+    }
+    std::printf("MIC_MONITOR frames=%llu underflow=%llu overflow=%llu\n", captured, under, over);
+    return captured ? 0 : 3;
+}
+
+// Explicit operator-initiated measurement and optional RAM-only playback.
+int test_mic(IMMDeviceEnumerator* enumerator, bool replay = false, UINT level = 50) {
+    auto selected = unique_dgx(enumerator, eCapture);
     auto c = client(selected.Get());
     auto f = mix(c.Get());
     const bool isFloat = f->wFormatTag == WAVE_FORMAT_IEEE_FLOAT ||
@@ -307,8 +509,11 @@ int test_mic(IMMDeviceEnumerator* enumerator) {
     require(c->Start(), "Start microphone");
     AudioStop stop{c.Get()};
     const ULONGLONG deadline = GetTickCount64() + 5000;
-    UINT64 frames = 0, samples = 0, discontinuities = 0;
+    UINT64 frames = 0, samples = 0, discontinuities = 0, near_full = 0;
     double sum = 0.0, peak = 0.0;
+    const size_t max_frames = size_t(f->nSamplesPerSec) * 5;
+    std::vector<Frame> recorded;
+    if (replay) recorded.reserve(max_frames);
     while (GetTickCount64() < deadline) {
         const DWORD wait = WaitForSingleObject(event.value, 200);
         if (wait == WAIT_TIMEOUT) continue;
@@ -327,17 +532,31 @@ int test_mic(IMMDeviceEnumerator* enumerator) {
                 for (size_t i = 0; i < total; ++i) {
                     const double v = std::isfinite(pcm[i]) ? double(pcm[i]) : 0.0;
                     peak = (std::max)(peak, std::abs(v));
+                    if (std::abs(v) >= 0.999) ++near_full;
                     sum += v*v;
                 }
+            }
+            if (replay) {
+                const auto* pcm = (flags & AUDCLNT_BUFFERFLAGS_SILENT) || !bytes ? nullptr :
+                    reinterpret_cast<const float*>(bytes);
+                for (UINT32 i = 0; i < n && recorded.size() < max_frames; ++i)
+                    recorded.push_back(capture_frame(pcm ? pcm + i*f->nChannels : nullptr, f->nChannels));
             }
             require(capture->ReleaseBuffer(n), "Release microphone packet");
             require(capture->GetNextPacketSize(&next), "Next microphone packet");
         }
     }
-    std::printf("MIC_TEST frames=%llu peak=%.1f dBFS rms=%.1f dBFS discontinuities=%llu\n",
+    require(c->Stop(), "Stop microphone capture");
+    stop.client = nullptr;
+    std::printf("MIC_TEST frames=%llu peak=%.1f dBFS rms=%.1f dBFS near_full=%llu discontinuities=%llu\n",
         frames, 20.0*std::log10((std::max)(peak,1e-8)),
         20.0*std::log10((std::max)(samples ? std::sqrt(sum/double(samples)) : 0.0,1e-8)),
-        discontinuities);
+        near_full, discontinuities);
+    std::fflush(stdout);
+    if (replay && !recorded.empty()) {
+        std::puts("MIC_REPLAY"); std::fflush(stdout);
+        replay_mic(enumerator, recorded, f->nSamplesPerSec, level);
+    }
     return frames ? 0 : 3;
 }
 
@@ -470,6 +689,13 @@ int wmain(int argc, wchar_t** argv) {
             if (q.push({})) return 1;
             for (UINT i=0;i<Capacity;++i) if (!q.pop(f)||f[0]!=float(i)||f[1]!=-float(i)) return 1;
             if (q.pop(f)||f!=Frame{}||!q.push({1,2})||!q.pop(f)||f!=Frame{1,2}) return 1;
+            const auto f = stereo_float_format(48000);
+            if (f.Format.nAvgBytesPerSec != 384000 || mask(f.Format) != 3) return 1;
+            const float mono[] = {0.5f};
+            const float stereo[] = {2.0f, -2.0f};
+            if (capture_frame(mono,1) != Frame{0.5f,0.5f} ||
+                capture_frame(stereo,2) != Frame{1.0f,-1.0f} ||
+                capture_frame(nullptr,2) != Frame{}) return 1;
             Module dll;
             if (!GetProcAddress(dll.value,"DllGetClassObject")) return 1;
             std::puts("Live host queue and DLL loading: OK");
@@ -479,6 +705,9 @@ int wmain(int argc, wchar_t** argv) {
         ComPtr<IMMDeviceEnumerator> enumerator;
         require(CoCreateInstance(__uuidof(MMDeviceEnumerator),nullptr,CLSCTX_ALL,IID_PPV_ARGS(&enumerator)),"Endpoint enumerator");
         if (argc==2 && !std::wcscmp(argv[1],L"--test-mic")) return test_mic(enumerator.Get());
+        if (argc==3 && !std::wcscmp(argv[1],L"--replay-mic")) return test_mic(enumerator.Get(), true, number(argv[2],100));
+        if (argc==3 && !std::wcscmp(argv[1],L"--meters")) return meters(enumerator.Get(), number(argv[2],MAXDWORD));
+        if (argc==4 && !std::wcscmp(argv[1],L"--monitor-mic")) return monitor_mic(enumerator.Get(), number(argv[2],100), number(argv[3],MAXDWORD));
         ComPtr<IMMDeviceCollection> devices;
         require(enumerator->EnumAudioEndpoints(eRender,DEVICE_STATE_ACTIVE,&devices),"Enumerate outputs");
         UINT count=0; require(devices->GetCount(&count),"Endpoint count");
@@ -488,7 +717,7 @@ int wmain(int argc, wchar_t** argv) {
             SetConsoleCtrlHandler(stop_handler,TRUE);
             return test71(device(devices.Get(),number(argv[2],count-1)).Get());
         }
-        if (argc!=4 || count<2) { std::puts("Usage: DgxLive.exe SOURCE_INDEX OUTPUT_INDEX SECONDS (1..120). Use --list first; --test-71 INDEX plays quiet 7.1 tones; --test-mic measures DGX capture for five seconds."); return 2; }
+        if (argc!=4 || count<2) { std::puts("Usage: DgxLive.exe SOURCE_INDEX OUTPUT_INDEX SECONDS (1..120). Use --list first; --test-71 INDEX plays quiet 7.1 tones; --test-mic measures capture; --replay-mic LEVEL replays five seconds from RAM; --monitor-mic LEVEL PARENT_PID returns audio for at most 30 seconds; --meters PARENT_PID reads endpoint peaks."); return 2; }
         UINT a=number(argv[1],count-1),b=number(argv[2],count-1),seconds=number(argv[3],120);
         if (a==b||!seconds) throw std::runtime_error("Distinct source and output required.");
         SetConsoleCtrlHandler(stop_handler,TRUE);
