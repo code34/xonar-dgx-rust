@@ -843,10 +843,10 @@ STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::DataRangeIntersection(
     const ULONG maximumBits = min(
         client->MaximumBitsPerSample, supported->MaximumBitsPerSample);
 
-    // Prefer 16-bit PCM when both formats intersect; otherwise use the
-    // hardware's 24-valid-bit samples in a 32-bit transport container.
-    const ULONG bits = (minimumBits <= 16 && maximumBits >= 16) ? 16 :
-        ((minimumBits <= 32 && maximumBits >= 32) ? 32 : 0);
+    // Prefer the hardware's 24-valid-bit samples in a 32-bit transport
+    // container when the intersecting ranges permit it. Retain 16-bit fallback.
+    const ULONG bits = (minimumBits <= 32 && maximumBits >= 32) ? 32 :
+        ((minimumBits <= 16 && maximumBits >= 16) ? 16 : 0);
     if (bits == 0) {
         return STATUS_NO_MATCH;
     }
@@ -893,7 +893,8 @@ STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::DataRangeIntersection(
         sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
     result->WaveFormatExt.Samples.wValidBitsPerSample =
         static_cast<WORD>(bits == 32 ? 24 : 16);
-    result->WaveFormatExt.dwChannelMask = channels == 8 ? KSAUDIO_SPEAKER_7POINT1_SURROUND : KSAUDIO_SPEAKER_5POINT1;
+    result->WaveFormatExt.dwChannelMask = channels == 8 ? KSAUDIO_SPEAKER_7POINT1_SURROUND :
+        (channels == 6 ? KSAUDIO_SPEAKER_5POINT1 : KSAUDIO_SPEAKER_STEREO);
     result->WaveFormatExt.SubFormat = KSDATAFORMAT_SUBTYPE_PCM;
 
     *ResultantFormatLength = requiredSize;

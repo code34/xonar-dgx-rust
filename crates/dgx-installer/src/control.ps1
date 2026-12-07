@@ -227,9 +227,9 @@ $page = $pages['Écoute']
 [void](Add-Label 'Réglages essentiels de la sortie casque.' 32 67 650 25 10 $muted)
 [void](Add-Label 'Mode de traitement' 32 110 650 25 12)
 $processing = Add-Combo 32 140 654
-[void]$processing.Items.AddRange([object[]]@('Surround / DSP (automatique)','Direct Hi-Fi (stéréo uniquement)'))
+[void]$processing.Items.AddRange([object[]]@('Surround / DSP (automatique)','Direct Hi-Fi (sans spatialisation)'))
 $processing.SelectedIndex = $currentDirect
-[void](Add-Label 'Pour le mode Direct, configurer Windows en stéréo. Les flux 5.1/7.1 restent traités pour ne perdre aucun canal.' 32 174 655 42 10 $muted)
+[void](Add-Label 'Direct : stéréo sans DSP ; les flux 5.1/7.1 sont mixés en stéréo sans filtre binaural.' 32 174 655 42 10 $muted)
 [void](Add-Label 'Niveau casque · DAC CS4245' 32 230 650 25 12)
 $modeBox = Add-Combo 32 260 654
 [void]$modeBox.Items.AddRange([object[]]@('Réglage actuel (-4 dB)','VOIP (<32 ohms)','Pro-gaming (32-64 ohms)','Exciter (>64 ohms)'))
@@ -258,7 +258,7 @@ Update-DirectUi
 $page = $pages['Égaliseur']
 [void](Add-Label 'Égaliseur' 30 23 650 38 25)
 [void](Add-Label '10 bandes · réglage identique aux deux oreilles.' 32 67 650 25 10 $muted)
-$profiles = [ordered]@{
+$script:eqProfiles = [ordered]@{
     'Neutre' = @(0,0,0,0,0,0,0,0,0,0)
     'Rock' = @(4,3,2,0,-1,-1,1,3,4,3)
     'Jazz' = @(2,2,1,0,1,2,2,1,1,2)
@@ -272,12 +272,14 @@ $profiles = [ordered]@{
 }
 
 [void](Add-Label 'Profil musical' 32 114 200 27 12)
-$presets = Add-Combo 240 110 446
-foreach ($name in $profiles.Keys) { [void]$presets.Items.Add($name) }
-[void]$presets.Items.Add('Personnalisé')
+$script:eqPresets = Add-Combo 240 110 446
+$script:eqNames = @($script:eqProfiles.Keys)
+foreach ($name in $script:eqNames) { [void]$script:eqPresets.Items.Add([string]$name) }
+[void]$script:eqPresets.Items.Add('Personnalisé')
 $freq = @('31.5','63','125','250','500','1k','2k','4k','8k','16k')
-$sliders = @()
-$values = @()
+$script:eqSliders = @()
+$script:eqLabels = @()
+$script:eqLoadingPreset = $false
 for ($i=0; $i -lt 10; $i++) {
     $x = 30 + 66*$i
     [void](Add-Label $freq[$i] $x 170 62 25)
@@ -286,30 +288,45 @@ for ($i=0; $i -lt 10; $i++) {
     $t.Size = New-Object Drawing.Size(45,186)
     $t.Tag = $i
     $v = Add-Label ("$($currentBands[$i]) dB") $x 395 64 25 10 $accent
-    $sliders += $t
-    $values += $v
+    $script:eqSliders += $t
+    $script:eqLabels += $v
     $t.Add_ValueChanged({
         param($sender,$eventArgs)
-        $values[[int]$sender.Tag].Text = "$($sender.Value) dB"
-        if (-not $script:loadingPreset) { $presets.SelectedIndex = $presets.Items.Count-1 }
+        $script:eqLabels[[int]$sender.Tag].Text = "$($sender.Value) dB"
+        if (-not $script:eqLoadingPreset) { $script:eqPresets.SelectedIndex = $script:eqNames.Count }
     })
 }
-$script:loadingPreset = $false
-$presets.SelectedIndex = $presets.Items.Count-1
-foreach ($name in $profiles.Keys) {
-    if (($profiles[$name] -join ',') -eq ($currentBands -join ',')) { $presets.SelectedItem = $name; break }
+function Set-EqPreset([int]$index) {
+    if ($index -lt 0 -or $index -ge $script:eqNames.Count) { return }
+    $name = [string]$script:eqNames[$index]
+    [int[]]$target = $script:eqProfiles[$name]
+    if ($target.Length -ne 10) { throw 'Profil EQ invalide.' }
+    $script:eqLoadingPreset = $true
+    try {
+        $script:eqPresets.SelectedIndex = $index
+        for ($j=0; $j -lt 10; $j++) {
+            $script:eqSliders[$j].Value = $target[$j]
+            $script:eqLabels[$j].Text = "$($target[$j]) dB"
+            $script:eqSliders[$j].Invalidate()
+        }
+        $actual = @($script:eqSliders | ForEach-Object { $_.Value })
+        if (($actual -join ',') -ne ($target -join ',')) { throw 'Profil EQ non chargé.' }
+    } finally { $script:eqLoadingPreset = $false }
 }
-$presets.Add_SelectedIndexChanged({
-    $selected = [string]$presets.SelectedItem
-    if ($profiles.Contains($selected)) {
-        $script:loadingPreset = $true
-        try { for ($j=0; $j -lt 10; $j++) { $sliders[$j].Value = $profiles[$selected][$j] } }
-        finally { $script:loadingPreset = $false }
+$script:eqPresets.SelectedIndex = $script:eqNames.Count
+for ($j=0; $j -lt $script:eqNames.Count; $j++) {
+    $name = [string]$script:eqNames[$j]
+    if (($script:eqProfiles[$name] -join ',') -eq ($currentBands -join ',')) {
+        $script:eqPresets.SelectedIndex = $j; break
     }
+}
+$script:eqPresets.Add_SelectedIndexChanged({
+    param($sender,$eventArgs)
+    if (-not $script:eqLoadingPreset) { Set-EqPreset ([int]$sender.SelectedIndex) }
 })
 $flat = Add-Button 'Réinitialiser' 32 446 144
-$flat.Add_Click({ $presets.SelectedItem = 'Neutre' })
-[void](Add-Label 'Fréquences en Hz · plage ±12 dB · ignoré en Direct stéréo.' 190 452 496 35 10 $muted)
+$flat.Add_Click({ Set-EqPreset 0 })
+[void](Add-Label 'Fréquences en Hz · plage ±12 dB · ignoré en mode Direct.' 190 452 496 35 10 $muted)
 
 $page = $pages['Microphone']
 [void](Add-Label 'Microphone' 30 23 650 38 25)
@@ -391,7 +408,12 @@ $apply.ForeColor = $bg
 $close = Add-Button 'Fermer' 758 556 106 34
 $close.Add_Click({ $form.Close() })
 $apply.Add_Click({
-    if ($slider.Value -gt $current -or $modeBox.SelectedIndex -ne $currentMode -or $mic.Value -gt $currentMic -or $balance.Value -ne $currentBalance -or @($sliders | Where-Object { $_.Value -gt 0 }).Count -gt 0) {
+    try { Set-EqPreset ([int]$script:eqPresets.SelectedIndex) }
+    catch {
+        [void][Windows.Forms.MessageBox]::Show($form,$_.Exception.Message,'Profil EQ','OK','Error')
+        return
+    }
+    if ($slider.Value -gt $current -or $modeBox.SelectedIndex -ne $currentMode -or $mic.Value -gt $currentMic -or $balance.Value -ne $currentBalance -or @($script:eqSliders | Where-Object { $_.Value -gt 0 }).Count -gt 0) {
         $answer = [Windows.Forms.MessageBox]::Show($form,'Le niveau peut augmenter fortement. Baissez le volume Windows avant de continuer.','Réglages audio','OKCancel','Warning')
         if ($answer -ne 'OK') { return }
     }
@@ -401,7 +423,7 @@ $apply.Add_Click({
     $script:codecStatus = 'Codec : commande en cours.'
     Update-Notice
     $notice.Refresh()
-    $bandValues = [int[]]@($sliders | ForEach-Object { $_.Value })
+    $bandValues = [int[]]@($script:eqSliders | ForEach-Object { $_.Value })
     $token = [Guid]::NewGuid().ToByteArray()
     $ackAvailable = $false
     try {

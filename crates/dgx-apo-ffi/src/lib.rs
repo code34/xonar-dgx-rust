@@ -23,12 +23,14 @@ pub struct DgxContext {
 struct StereoMakeup {
     gain: f32,
     envelope: f32,
+    hold: u32,
     limited_frames: u32,
 }
 
 impl StereoMakeup {
-    const CEILING: f32 = 0.5;
-    const RELEASE: f32 = 0.00041658; // 50 ms at 48 kHz
+    const CEILING: f32 = 0.95;
+    const RELEASE: f32 = 0.00010416; // 200 ms at 48 kHz
+    const HOLD_FRAMES: u32 = 1440; // 30 ms; avoid tracking individual waveform peaks
 
     fn new(db: f32) -> Option<Self> {
         if !(0.0..=24.0).contains(&db) {
@@ -38,12 +40,14 @@ impl StereoMakeup {
         Some(Self {
             gain,
             envelope: gain,
+            hold: 0,
             limited_frames: 0,
         })
     }
 
     fn reset(&mut self) {
         self.envelope = self.gain;
+        self.hold = 0;
         self.limited_frames = 0;
     }
 
@@ -59,11 +63,14 @@ impl StereoMakeup {
             } else {
                 self.gain
             };
-            self.envelope = if target < self.envelope {
-                target
+            if target < self.gain && target <= self.envelope {
+                self.envelope = target;
+                self.hold = Self::HOLD_FRAMES;
+            } else if self.hold != 0 {
+                self.hold -= 1;
             } else {
-                self.envelope + (target - self.envelope) * Self::RELEASE
-            };
+                self.envelope += (target - self.envelope) * Self::RELEASE;
+            }
             if self.envelope < self.gain {
                 self.limited_frames = self.limited_frames.saturating_add(1);
             }
@@ -85,7 +92,7 @@ struct LiveSettings {
     db: usize,
 }
 
-fn decode_live(packed: u64, channels: usize) -> Option<LiveSettings> {
+fn decode_live(packed: u64, _channels: usize) -> Option<LiveSettings> {
     if packed >> 56 != 0 {
         return None;
     }
@@ -101,7 +108,7 @@ fn decode_live(packed: u64, channels: usize) -> Option<LiveSettings> {
     if db > 24 {
         return None;
     }
-    if channels == 2 && packed & (1 << 55) != 0 {
+    if packed & (1 << 55) != 0 {
         return Some(LiveSettings {
             bands: [0; 10],
             db: 0,
@@ -122,6 +129,9 @@ struct LiveDsp {
     target_ceiling: f32,
     ramp: u32,
     limiter: f32,
+    hold: u32,
+    direct_mix: f32,
+    target_direct_mix: f32,
     active: bool,
     limited_frames: u32,
 }
@@ -147,6 +157,9 @@ impl LiveDsp {
             target_ceiling: ceiling,
             ramp: 0,
             limiter: 1.0,
+            hold: 0,
+            direct_mix: if packed & (1 << 55) != 0 { 1.0 } else { 0.0 },
+            target_direct_mix: if packed & (1 << 55) != 0 { 1.0 } else { 0.0 },
             active,
             limited_frames: 0,
         })
@@ -180,6 +193,7 @@ impl LiveDsp {
         } else {
             1.0
         };
+        self.target_direct_mix = if packed & (1 << 55) != 0 { 1.0 } else { 0.0 };
         self.ramp = TRANSITION_FRAMES;
         self.packed = packed;
         true
@@ -195,7 +209,28 @@ impl LiveDsp {
         self.ceiling = self.target_ceiling;
         self.ramp = 0;
         self.limiter = 1.0;
+        self.hold = 0;
+        self.direct_mix = self.target_direct_mix;
         self.limited_frames = 0;
+    }
+
+    // Mix in a conventional non-spatial downmix, keeping the binaural history
+    // running. The same 10 ms control ramp is used in both paths.
+    fn mix_direct(&mut self, input: &[f32], output: &mut [[f32; 2]], channels: usize) {
+        if self.direct_mix == 0.0 && self.target_direct_mix == 0.0 {
+            return;
+        }
+        let mut left = self.ramp;
+        for (frame, stereo) in input.chunks_exact(channels).zip(output.iter_mut()) {
+            if left != 0 {
+                self.direct_mix += (self.target_direct_mix - self.direct_mix) / left as f32;
+                left -= 1;
+            }
+            let direct = downmix(frame);
+            for (sample, dry) in stereo.iter_mut().zip(direct) {
+                *sample += (dry - *sample) * self.direct_mix;
+            }
+        }
     }
 
     fn process(&mut self, frames: &mut [[f32; 2]]) {
@@ -224,11 +259,14 @@ impl LiveDsp {
             } else {
                 1.0
             };
-            self.limiter = if target < self.limiter {
-                target
+            if target < 1.0 && target <= self.limiter {
+                self.limiter = target;
+                self.hold = StereoMakeup::HOLD_FRAMES;
+            } else if self.hold != 0 {
+                self.hold -= 1;
             } else {
-                self.limiter + (target - self.limiter) * StereoMakeup::RELEASE
-            };
+                self.limiter += (target - self.limiter) * StereoMakeup::RELEASE;
+            }
             if self.limiter < 0.99999 {
                 self.limited_frames = self.limited_frames.saturating_add(1);
             } else if target == 1.0 {
@@ -244,6 +282,27 @@ impl LiveDsp {
             }
         }
     }
+}
+
+// WAVEFORMATEXTENSIBLE canonical order: FL FR FC LFE BL BR [SL SR].
+// Normalize both channels by their common worst-case sum, retaining all
+// input channels without clipping or changing the stereo image.
+fn downmix(frame: &[f32]) -> [f32; 2] {
+    const SURROUND: f32 = core::f32::consts::FRAC_1_SQRT_2;
+    let clean = |i: usize| {
+        let v = frame[i];
+        if v.is_finite() { v.clamp(-1.0, 1.0) } else { 0.0 }
+    };
+    let center = SURROUND * clean(2) + 0.5 * clean(3);
+    let mut left = clean(0) + center + SURROUND * clean(4);
+    let mut right = clean(1) + center + SURROUND * clean(5);
+    let mut bound = 1.5 + 2.0 * SURROUND;
+    if frame.len() == 8 {
+        left += SURROUND * clean(6);
+        right += SURROUND * clean(7);
+        bound += SURROUND;
+    }
+    [left / bound, right / bound]
 }
 
 fn aligned<T>(p: *const T) -> bool {
@@ -452,6 +511,9 @@ pub unsafe extern "C" fn dgx_apo_process(
         let Some(overloads) = dsp.process(input, output) else {
             return -1;
         };
+        if let Some(live) = &mut ctx.live {
+            live.mix_direct(input, output, ctx.channels);
+        }
         overloads
     } else {
         for (frame, stereo) in input.as_chunks::<2>().0.iter().zip(output.iter_mut()) {
@@ -541,7 +603,8 @@ mod tests {
         assert!(live.bypass());
         assert!(!live.update(2, u64::MAX));
         let surround = decode_live(direct, 8).unwrap();
-        assert_eq!(surround.db, 24); // direct cannot discard surround processing
+        assert_eq!(surround.db, 0);
+        assert_eq!(surround.bands, [0; 10]);
     }
 
     #[test]
@@ -609,13 +672,76 @@ mod tests {
         assert!((quiet[0][0] + 2.0 * quiet[0][1]).abs() < 1e-6);
         let mut loud = [[1.0, -0.5], [0.1, -0.05]];
         stage.process(&mut loud);
-        assert_eq!(loud[0], [0.5, -0.25]);
-        assert!(loud.iter().flatten().all(|v| v.abs() <= 0.5));
+        assert_eq!(loud[0], [0.95, -0.475]);
+        assert!(loud.iter().flatten().all(|v| v.abs() <= StereoMakeup::CEILING));
         assert_eq!(stage.limited_frames, 2);
         stage.reset();
         assert_eq!(stage.limited_frames, 0);
         assert!(StereoMakeup::new(25.0).is_none());
         assert!(StereoMakeup::new(f32::NAN).is_none());
+    }
+
+    #[test]
+    fn moderate_gain_preserves_amplitude_and_waveform_below_new_ceiling() {
+        for (db, amplitude) in [(5, 0.3_f32), (10, 0.25_f32)] {
+            let gain = 10.0_f32.powf(db as f32 / 20.0);
+            let mut live = LiveDsp::new(2, packed([0; 10], db, false)).unwrap();
+            let mut frames = [[0.0; 2]; 480];
+            for (i, frame) in frames.iter_mut().enumerate() {
+                let v = amplitude * (core::f32::consts::TAU * i as f32 / 48.0).sin();
+                *frame = [v, -v];
+            }
+            let original = frames;
+            live.process(&mut frames);
+            for (actual, input) in frames.iter().zip(original) {
+                assert!((actual[0] - gain * input[0]).abs() < 1e-6);
+                assert!((actual[1] - gain * input[1]).abs() < 1e-6);
+            }
+            assert_eq!(live.limited_frames, 0);
+        }
+    }
+
+    #[test]
+    fn peak_hold_preserves_steady_loud_sine_shape_after_attack() {
+        let mut live = LiveDsp::new(2, packed([0; 10], 10, false)).unwrap();
+        let mut frames = [[0.0; 2]; 480];
+        for (i, frame) in frames.iter_mut().enumerate() {
+            let v = 0.8 * (core::f32::consts::TAU * i as f32 / 48.0).sin();
+            *frame = [v, -v];
+        }
+        let original = frames;
+        live.process(&mut frames);
+        let expected_gain = StereoMakeup::CEILING / 0.8;
+        let error = frames[48..].iter().zip(&original[48..]).map(|(out, input)| {
+            let residual = out[0] - expected_gain * input[0];
+            residual * residual
+        }).sum::<f32>();
+        let signal = frames[48..].iter().map(|f| f[0] * f[0]).sum::<f32>();
+        assert!((error / signal).sqrt() < 1e-5);
+        assert!(frames.iter().flatten().all(|v| v.abs() <= StereoMakeup::CEILING));
+    }
+
+    #[test]
+    fn direct_downmix_retains_each_channel_and_switches_smoothly() {
+        for channels in [6, 8] {
+            for i in 0..channels {
+                let mut frame = vec![0.0; channels];
+                frame[i] = 1.0;
+                let out = downmix(&frame);
+                assert!(out[0] > 0.0 || out[1] > 0.0);
+            }
+            assert!(downmix(&vec![1.0; channels]).iter().all(|v| *v <= 1.000001));
+        }
+        let mut live = LiveDsp::new(8, packed([0; 10], 0, false)).unwrap();
+        assert!(live.update(8, packed([0; 10], 0, true)));
+        let mut input = [0.0; 480 * 8];
+        for frame in input.chunks_exact_mut(8) { frame[0] = 1.0; }
+        let mut out = [[0.0; 2]; 480];
+        live.mix_direct(&input, &mut out, 8);
+        live.process(&mut out);
+        assert!(out[0][0] < 0.01);
+        assert!((out[479][0] - downmix(&input[..8])[0]).abs() < 1e-6);
+        assert!(live.bypass());
     }
 
     #[test]

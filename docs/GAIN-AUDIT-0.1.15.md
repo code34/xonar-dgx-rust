@@ -1,0 +1,15 @@
+# Gain and EQ audit, 0.1.15
+
+Physical observations on 0.1.14: front-panel headphones, ASUS markedly louder in Exciter; Rust readback DAC A/B 00/00, live acknowledgment received. Rust signal clean at 0 dB digital gain, audible distortion at +5 to +10 dB; 16-bit only visible in Windows; preset selection did not load sliders or change sound, manual EQ worked.
+
+ASUS manual E7798 p.24 (PDF page 30) specifies relative 0, +9, +16 dB settings for headphone and front-panel headphone. Cirrus DS656F5 section 6.11.1 documents DAC A/B attenuation only, 0 to -127 dB. Linux xonar_dg_mixer.c implements headphone volume with the CS4245 registers; it does not demonstrate a separate programmable Exciter amplifier mode. The Rust DAC presets reproduce relative attenuation only, not verified absolute analog output. Do not write undocumented GPIO/codec registers or enable mic boost on playback.
+
+Sources:
+- https://dlcdnet.asus.com/pub/ASUS/Audio_Card/Xonar_DGX/E7798_Xonar_DGX.pdf
+- https://statics.cirrus.com/pubs/proDatasheet/CS4245_F5.pdf
+- https://github.com/torvalds/linux/blob/master/sound/pci/oxygen/xonar_dg_mixer.c
+- https://arstechnica.com/gadgets/2012/08/music-to-your-ears-reviewing-asus-budget-xonar-dgx-and-dsx-sound-cards/
+
+This changes sample-peak protection from 0.5 to 0.95 with a 30 ms peak hold and 200 ms release; no added audio buffer or lookahead. It does not guarantee transparent gain under overload. A full-scale input cannot be made louder digitally without compression/clipping. Direct multichannel uses a bounded stereo matrix, not binaural filters; this conservative matrix may attenuate correlated/front-only content and is not Dolby emulation. The original binaural normalization stays intact pending measured calibration.
+
+Next hardware comparison: identical source file, volume, front panel jack, same output format, EQ disabled, all ASUS DSP effects disabled, three modes; measure RMS voltage into a suitable dummy load with an external audio interface or meter, not the user's ears. Check CS4245 signal select, DAC control and clock registers, Oxygen GPIO/route/PCM format against actual ASUS state if obtainable by documented read-only means. Do not introduce raw arbitrary register access or install a second driver on the live device. Distinguish relative mode gain from absolute output and compare at low listening volume. No claim of hardware equivalence or physical validation in this commit.
