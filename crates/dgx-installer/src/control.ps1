@@ -8,6 +8,80 @@ $devices = @(Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -like 'PC
 if ($devices.Count -ne 1) { throw 'Exact DGX device not found' }
 $service = (Get-PnpDeviceProperty -InstanceId $devices[0].InstanceId -KeyName DEVPKEY_Device_Service).Data
 if ($service -ne 'xonar_dgx_probe') { throw 'Experimental DGX driver must be active' }
+# Use the exact present PCI device, not a guessed endpoint path. The custom
+# KS property accepts only mode/balance/mic settings and reads physical levels.
+Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+public static class DgxCodecControl {
+    [DllImport("cfgmgr32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+    static extern uint CM_Get_Device_Interface_List_SizeW(out uint n, ref Guid cls, string id, uint flags);
+    [DllImport("cfgmgr32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+    static extern uint CM_Get_Device_Interface_ListW(ref Guid cls, string id, IntPtr list, uint n, uint flags);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true, ExactSpelling=true)]
+    static extern SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr sec, uint creation, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    static extern bool DeviceIoControl(SafeFileHandle h, uint code, byte[] input, uint inputSize,
+        [In, Out] byte[] value, uint valueSize, out uint returned, IntPtr overlapped);
+    static SafeFileHandle Open(string id) {
+        Guid cls = new Guid("DDA54A40-1E4C-11D1-A050-405705C10000");
+        uint n;
+        if (CM_Get_Device_Interface_List_SizeW(out n, ref cls, id, 0) != 0 || n < 2 || n > 65536)
+            throw new InvalidOperationException("DGX topology unavailable.");
+        IntPtr p = Marshal.AllocHGlobal(checked((int)n * 2));
+        try {
+            if (CM_Get_Device_Interface_ListW(ref cls, id, p, n, 0) != 0)
+                throw new InvalidOperationException("DGX topology enumeration failed.");
+            string[] paths = Marshal.PtrToStringUni(p, (int)n).Split(new char[]{'\0'}, StringSplitOptions.RemoveEmptyEntries);
+            string selected = null;
+            foreach (string path in paths) {
+                if (!path.EndsWith("\\DgxVirtualTopology", StringComparison.OrdinalIgnoreCase)) continue;
+                if (selected != null) throw new InvalidOperationException("Ambiguous DGX topology.");
+                selected = path;
+            }
+            if (selected == null) throw new InvalidOperationException("DGX topology not found.");
+            SafeFileHandle h = CreateFileW(selected, 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+            if (h.IsInvalid) { int error = Marshal.GetLastWin32Error(); h.Dispose(); throw new Win32Exception(error); }
+            return h;
+        } finally { Marshal.FreeHGlobal(p); }
+    }
+    static void Property(SafeFileHandle h, uint verb, byte[] value) {
+        byte[] input = new byte[24];
+        Buffer.BlockCopy(new Guid("a3eb9481-31a7-4c58-a72d-8c55d19af260").ToByteArray(),0,input,0,16);
+        Buffer.BlockCopy(BitConverter.GetBytes(verb),0,input,20,4);
+        uint returned;
+        if (!DeviceIoControl(h, 0x002f0003, input, 24, value, (uint)value.Length, out returned, IntPtr.Zero))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        if (verb == 1 && returned != 4) throw new InvalidOperationException("Invalid codec readback length.");
+    }
+    public static byte[] Read(string id) {
+        using (SafeFileHandle h = Open(id)) {
+            byte[] value = new byte[4];
+            Property(h, 1, value);
+            return value;
+        }
+    }
+    public static byte[] Apply(string id, int mode, int balance, int mic) {
+        if (mode < 0 || mode > 3 || balance < 0 || balance > 48 || mic < 0 || mic > 48)
+            throw new ArgumentOutOfRangeException();
+        using (SafeFileHandle h = Open(id)) {
+            byte[] value = new byte[12];
+            Buffer.BlockCopy(new int[]{mode,balance,mic},0,value,0,12);
+            Property(h, 2, value);
+            byte[] actual = new byte[4];
+            Property(h, 1, actual);
+            int gain = new int[]{8,32,14,0}[mode];
+            int a = gain + Math.Max(0,balance-24), b = gain + Math.Max(0,24-balance);
+            int pga = (mic-24)&63;
+            if (actual[0]!=a || actual[1]!=b || actual[2]!=pga || actual[3]!=pga)
+                throw new InvalidOperationException("Codec readback differs from requested levels.");
+            return actual;
+        }
+    }
+}
+'@
 $root = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine,[Microsoft.Win32.RegistryView]::Registry64)
 $keyName = 'SOFTWARE\code34\XonarDgxRust'
 $current = 0
@@ -234,7 +308,7 @@ $page = $pages['Microphone']
 $micDisplay = Add-Label ("{0:+0.0;-0.0;0.0} dB" -f (($currentMic-24)/2)) 550 110 136 32 16 $accent
 $mic = Add-Track 28 151 658 50 0 48 $currentMic 12
 $mic.Add_ValueChanged({ $micDisplay.Text = "{0:+0.0;-0.0;0.0} dB" -f (($mic.Value-24)/2) })
-[void](Add-Label 'Plage ±12 dB, par pas de 0,5 dB. Redémarrage requis pour le codec.' 32 208 655 34 10 $muted)
+[void](Add-Label 'Plage ±12 dB, par pas de 0,5 dB. Appliqué directement au codec.' 32 208 655 34 10 $muted)
 $test = Add-Button 'Tester le micro (5 s)' 32 258 214
 $inputSettings = Add-Button 'Entrées Windows' 260 258 194
 $inputSettings.Add_Click({ Start-Process -FilePath "$env:SystemRoot\System32\control.exe" -ArgumentList 'mmsys.cpl,,1' })
@@ -276,7 +350,7 @@ $sound.Add_Click({ Start-Process -FilePath "$env:SystemRoot\System32\control.exe
 [void](Add-Label 'Monitoring matériel et réglage DMA : non exposés tant que routage et stabilité ne sont pas validés.' 32 391 654 55 10 $muted)
 
 $page = $form
-$notice = Add-Label 'Appliquer en volume Windows bas. DSP : nouveau graphe. DAC/PGA : redémarrage.' 204 515 662 38 10 $muted
+$notice = Add-Label 'Appliquer en volume Windows bas. DAC/PGA : immédiat. DSP : nouveau graphe.' 204 515 662 38 10 $muted
 $apply = Add-Button 'Appliquer' 640 556 106 34
 $apply.BackColor = $accent
 $apply.ForeColor = $bg
@@ -288,6 +362,7 @@ $apply.Add_Click({
         if ($answer -ne 'OK') { return }
     }
     try {
+        $codec = [DgxCodecControl]::Apply($devices[0].InstanceId,$modeBox.SelectedIndex,$balance.Value,$mic.Value)
         $write = $root.CreateSubKey($keyName)
         try {
             $write.SetValue('MakeupGainDb',[int]$slider.Value,[Microsoft.Win32.RegistryValueKind]::DWord)
@@ -304,11 +379,17 @@ $apply.Add_Click({
         $script:currentMode = $modeBox.SelectedIndex
         $script:currentMic = $mic.Value
         $script:currentBalance = $balance.Value
-        $notice.Text = 'Réglages enregistrés. Relancer les applications audio ; redémarrer Windows si modification du codec.'
+        $notice.Text = ('Codec confirmé : DAC A/B {0:X2}/{1:X2}, PGA A/B {2:X2}/{3:X2}. DSP : relancer le flux.' -f $codec[0],$codec[1],$codec[2],$codec[3])
     } catch { [void][Windows.Forms.MessageBox]::Show($form,$_.Exception.Message,'Erreur','OK','Error') }
 })
 $pages['Écoute'].Visible = $true
 $buttons['Écoute'].BackColor = $accent
 $buttons['Écoute'].ForeColor = $bg
-try { [void]$form.ShowDialog() }
+try {
+    try {
+        $actual = [DgxCodecControl]::Read($devices[0].InstanceId)
+        $notice.Text = ('Codec actuel : DAC A/B {0:X2}/{1:X2}, PGA A/B {2:X2}/{3:X2}.' -f $actual[0],$actual[1],$actual[2],$actual[3])
+    } catch { $notice.Text = 'Lecture codec indisponible : ' + $_.Exception.Message }
+    [void]$form.ShowDialog()
+}
 finally { $form.Dispose(); $root.Dispose() }

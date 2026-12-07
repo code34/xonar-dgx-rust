@@ -284,9 +284,18 @@ static PCCONNECTION_DESCRIPTOR g_DgxTopologyConnections[] = {
     { PCFILTER_NODE, 2, PCFILTER_NODE, 3 }
 };
 
+// Private bounded audio-control property; no raw register addresses exposed.
+static const GUID kDgxLevelsProperty = {0xa3eb9481, 0x31a7, 0x4c58, {0xa7,0x2d,0x8c,0x55,0xd1,0x9a,0xf2,0x60}};
+static NTSTATUS DgxLevelsProperty(PPCPROPERTY_REQUEST Request);
+static PCPROPERTY_ITEM g_DgxLevelProperties[] = {
+    { &kDgxLevelsProperty, 0, PCPROPERTY_ITEM_FLAG_GET | PCPROPERTY_ITEM_FLAG_SET |
+        PCPROPERTY_ITEM_FLAG_BASICSUPPORT, DgxLevelsProperty }
+};
+DEFINE_PCAUTOMATION_TABLE_PROP(g_DgxLevelsAutomation, g_DgxLevelProperties);
+
 static PCFILTER_DESCRIPTOR g_DgxTopologyFilterDescriptor = {
     0,
-    nullptr,
+    &g_DgxLevelsAutomation,
     sizeof(PCPIN_DESCRIPTOR),
     RTL_NUMBER_OF(g_DgxTopologyPins),
     g_DgxTopologyPins,
@@ -393,7 +402,61 @@ STDMETHODIMP_(NTSTATUS) DgxAdapterUnknown::QueryDeviceCapabilities(
 
 class DgxTopologyMiniport final : public IMiniportTopology {
 public:
-    DgxTopologyMiniport() noexcept : m_References(1), m_UnknownAdapter(nullptr) {}
+    explicit DgxTopologyMiniport(PDGX_ADAPTER_CONTEXT Context) noexcept
+        : m_References(1), m_UnknownAdapter(nullptr), m_Context(Context) {}
+
+    NTSTATUS Levels(PPCPROPERTY_REQUEST request)
+    {
+        if (KeGetCurrentIrql() != PASSIVE_LEVEL || !m_Context)
+            return STATUS_INVALID_DEVICE_STATE;
+        if (request->Verb & KSPROPERTY_TYPE_BASICSUPPORT) {
+            if (request->ValueSize == 0) {
+                request->ValueSize = sizeof(ULONG);
+                return STATUS_BUFFER_OVERFLOW;
+            }
+            if (!request->Value || request->ValueSize < sizeof(ULONG))
+                return STATUS_BUFFER_TOO_SMALL;
+            const ULONG flags = KSPROPERTY_TYPE_GET | KSPROPERTY_TYPE_SET | KSPROPERTY_TYPE_BASICSUPPORT;
+            RtlCopyMemory(request->Value, &flags, sizeof(flags));
+            request->ValueSize = sizeof(flags);
+            return STATUS_SUCCESS;
+        }
+        const bool set = (request->Verb & KSPROPERTY_TYPE_SET) != 0;
+        const bool get = (request->Verb & KSPROPERTY_TYPE_GET) != 0;
+        if (set == get) return STATUS_INVALID_DEVICE_REQUEST;
+        const ULONG needed = set ? 3 * sizeof(ULONG) : sizeof(ULONG);
+        if (!request->ValueSize) { request->ValueSize = needed; return STATUS_BUFFER_OVERFLOW; }
+        if (!request->Value || request->ValueSize < needed) return STATUS_BUFFER_TOO_SMALL;
+        ULONG values[3] = {};
+        if (set) {
+            RtlCopyMemory(values, request->Value, needed);
+            if (values[0] > 3 || values[1] > 48 || values[2] > 48)
+                return STATUS_INVALID_PARAMETER;
+        }
+        auto* context = m_Context;
+        KeWaitForSingleObject(&context->StreamStateMutex, Executive, KernelMode, FALSE, nullptr);
+        NTSTATUS status = STATUS_DEVICE_NOT_READY;
+        if (context->ResourcesValidated && context->HardwareReady &&
+            context->PowerState == PowerDeviceD0 && context->InterruptState.HardwareAccessible) {
+            if (set) {
+                if (dgx_oxygen_set_levels(DgxBuildRegisterIo(context), values[0], values[1], values[2]) == 1) {
+                    context->HeadphoneMode = values[0];
+                    context->DacBalance = values[1];
+                    context->MicGain = values[2];
+                    status = STATUS_SUCCESS;
+                } else status = STATUS_IO_DEVICE_ERROR;
+            } else {
+                const ULONG levels = dgx_oxygen_read_levels(DgxBuildRegisterIo(context));
+                if (levels != MAXULONG) {
+                    RtlCopyMemory(request->Value, &levels, sizeof(levels));
+                    request->ValueSize = sizeof(levels);
+                    status = STATUS_SUCCESS;
+                } else status = STATUS_IO_DEVICE_ERROR;
+            }
+        }
+        KeReleaseMutex(&context->StreamStateMutex, FALSE);
+        return status;
+    }
 
     virtual ~DgxTopologyMiniport()
     {
@@ -498,14 +561,25 @@ public:
 private:
     volatile LONG m_References;
     PUNKNOWN m_UnknownAdapter;
+    PDGX_ADAPTER_CONTEXT m_Context;
 };
+
+namespace {
+static NTSTATUS DgxLevelsProperty(PPCPROPERTY_REQUEST Request)
+{
+    if (!Request || !Request->MajorTarget) return STATUS_INVALID_PARAMETER;
+    return static_cast<DgxTopologyMiniport*>(
+        static_cast<IMiniportTopology*>(Request->MajorTarget))->Levels(Request);
+}
+}
 
 static NTSTATUS DgxInstallTopologyFilter(
     PDEVICE_OBJECT DeviceObject,
     PIRP Irp,
     PRESOURCELIST ResourceList,
     PPORT WavePort,
-    PUNKNOWN AdapterUnknown)
+    PUNKNOWN AdapterUnknown,
+    PDGX_ADAPTER_CONTEXT Context)
 {
     PAGED_CODE();
     if (DeviceObject == nullptr || Irp == nullptr ||
@@ -519,7 +593,7 @@ static NTSTATUS DgxInstallTopologyFilter(
         return status;
     }
 
-    auto* miniport = new (POOL_FLAG_NON_PAGED, kPoolTag) DgxTopologyMiniport();
+    auto* miniport = new (POOL_FLAG_NON_PAGED, kPoolTag) DgxTopologyMiniport(Context);
     if (miniport == nullptr) {
         topologyPort->Release();
         return STATUS_INSUFFICIENT_RESOURCES;
@@ -982,7 +1056,7 @@ NTSTATUS DgxInstallWaveFilter(
     }
     if (NT_SUCCESS(status)) {
         status = DgxInstallTopologyFilter(
-            DeviceObject, Irp, ResourceList, port, adapterUnknown);
+            DeviceObject, Irp, ResourceList, port, adapterUnknown, Context);
     }
 
     miniport->Release();

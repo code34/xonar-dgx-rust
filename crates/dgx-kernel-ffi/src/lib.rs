@@ -10,7 +10,8 @@ use core::ffi::c_void;
 use core::panic::PanicInfo;
 use dgx_hw::interrupt::OxygenInterruptPlan;
 use dgx_hw::oxygen::{
-    configure_adc_clock, configure_dac_clock, Cs4245Register, DmaEngine, DmaTransferConfig,
+    configure_adc_clock, configure_dac_clock, headphone_dac_pair, mic_pga_register,
+    Cs4245Register, DmaEngine, DmaTransferConfig,
     OxygenController, RegisterIo, SpiError,
 };
 
@@ -83,6 +84,53 @@ pub extern "system" fn dgx_oxygen_initialize(
         Err(SpiError::Timeout) => 0,
         Err(SpiError::UnexpectedDeviceId) => 2,
     }
+}
+
+// Only the documented gain registers; never reset the codec or DMA.
+// Serialized with stream/power changes by the caller.
+const LEVEL_REGS: [Cs4245Register; 4] = [
+    Cs4245Register::DacAControl, Cs4245Register::DacBControl,
+    Cs4245Register::PgaAControl, Cs4245Register::PgaBControl,
+];
+fn read_levels<I: RegisterIo>(c: &mut OxygenController<I>) -> Result<[u8; 4], SpiError> {
+    let mut values = [0; 4];
+    for (i, reg) in LEVEL_REGS.iter().copied().enumerate() {
+        values[i] = c.read_cs4245_register(reg)?;
+    }
+    Ok(values)
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "system" fn dgx_oxygen_read_levels(callbacks: DgxRegisterIoCallbacks) -> u32 {
+    let mut c = OxygenController::new(CallbackRegisterIo { callbacks });
+    read_levels(&mut c).map(u32::from_le_bytes).unwrap_or(u32::MAX)
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "system" fn dgx_oxygen_set_levels(
+    callbacks: DgxRegisterIoCallbacks, mode: u32, balance: u32, mic: u32,
+) -> u32 {
+    if mode > 3 || balance > 48 || mic > 48 { return 0; }
+    let mut c = OxygenController::new(CallbackRegisterIo { callbacks });
+    let Ok(old) = read_levels(&mut c) else { return 0; };
+    let (a, b) = headphone_dac_pair(mode, balance);
+    let pga = mic_pga_register(mic);
+    let wanted = [a, b, pga, pga];
+    for (i, reg) in LEVEL_REGS.iter().copied().enumerate() {
+        if c.write_cs4245_register(reg, wanted[i]).is_err() {
+            for (j, restore) in LEVEL_REGS.iter().copied().enumerate() {
+                let _ = c.write_cs4245_register(restore, old[j]);
+            }
+            return 0;
+        }
+    }
+    if read_levels(&mut c) == Ok(wanted) { return 1; }
+    for (i, reg) in LEVEL_REGS.iter().copied().enumerate() {
+        let _ = c.write_cs4245_register(reg, old[i]);
+    }
+    0
 }
 
 /// Apply the CS4245 DAC speed-family and MCLK settings for a supported rate.
