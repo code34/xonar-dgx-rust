@@ -340,6 +340,24 @@ pub const fn headphone_dac_attenuation(mode: u32) -> u8 {
     }
 }
 
+/// Bounded 0..48 encoding, with 24 representing 0 dB. PGA uses six-bit two's complement.
+pub const fn mic_pga_register(code: u32) -> u8 {
+    if code > 48 {
+        return 0;
+    }
+    ((code as i32 - 24) & 0x3f) as u8
+}
+
+/// Balance attenuates only the opposite channel; never boosts above the selected DAC level.
+pub const fn headphone_dac_pair(mode: u32, balance: u32) -> (u8, u8) {
+    let base = headphone_dac_attenuation(mode);
+    match balance {
+        0..=23 => (base, base + (24 - balance) as u8),
+        25..=48 => (base + (balance - 24) as u8, base),
+        _ => (base, base),
+    }
+}
+
 pub const fn cs4245_initial_overrides() -> [Option<u8>; 17] {
     let mut values = [None; 17];
     values[0x02] = Some(0x00);
@@ -429,15 +447,23 @@ impl Cs4245Shadow {
 
 impl<I: RegisterIo> OxygenController<I> {
     pub fn initialize_dgx_cs4245(&mut self) -> Result<Cs4245Shadow, SpiError> {
-        self.initialize_dgx_cs4245_with_mode(0)
+        self.initialize_dgx_cs4245_with_settings(0, 24, 24)
     }
 
-    fn initialize_dgx_cs4245_with_mode(&mut self, mode: u32) -> Result<Cs4245Shadow, SpiError> {
+    fn initialize_dgx_cs4245_with_settings(
+        &mut self,
+        mode: u32,
+        balance: u32,
+        mic_gain: u32,
+    ) -> Result<Cs4245Shadow, SpiError> {
         let mut shadow = Cs4245Shadow::read_from(self)?;
         shadow.apply_dgx_defaults();
-        let attenuation = headphone_dac_attenuation(mode);
-        shadow.values[Cs4245Register::DacAControl as usize] = attenuation;
-        shadow.values[Cs4245Register::DacBControl as usize] = attenuation;
+        let (left, right) = headphone_dac_pair(mode, balance);
+        shadow.values[Cs4245Register::DacAControl as usize] = left;
+        shadow.values[Cs4245Register::DacBControl as usize] = right;
+        let pga = mic_pga_register(mic_gain);
+        shadow.values[Cs4245Register::PgaAControl as usize] = pga;
+        shadow.values[Cs4245Register::PgaBControl as usize] = pga;
         shadow.write_to(self)?;
         Ok(shadow)
     }
@@ -449,6 +475,15 @@ impl<I: RegisterIo> OxygenController<I> {
     }
 
     pub fn initialize_dgx_with_mode(&mut self, mode: u32) -> Result<Cs4245Shadow, SpiError> {
+        self.initialize_dgx_with_settings(mode, 24, 24)
+    }
+
+    pub fn initialize_dgx_with_settings(
+        &mut self,
+        mode: u32,
+        balance: u32,
+        mic_gain: u32,
+    ) -> Result<Cs4245Shadow, SpiError> {
         // Put the Oxygen controller into the same quiescent baseline used by
         // the upstream Linux driver before touching the board codecs.
         let function = self.io.read8(reg::FUNCTION);
@@ -479,7 +514,7 @@ impl<I: RegisterIo> OxygenController<I> {
         self.io.write8(reg::ADC_MONITOR, 0x00);
         self.io.write8(reg::A_MONITOR_ROUTING, 0xE4);
 
-        let shadow = self.initialize_dgx_cs4245_with_mode(mode)?;
+        let shadow = self.initialize_dgx_cs4245_with_settings(mode, balance, mic_gain)?;
         self.io
             .write16(reg::GPIO_CONTROL, DGX_POWER_ON_PLAN.gpio_direction);
         self.io
@@ -1212,4 +1247,14 @@ fn headphone_presets_are_bounded_and_keep_default() {
         [0, 1, 2, 3, 4, u32::MAX].map(headphone_dac_attenuation),
         [8, 32, 14, 0, 8, 8]
     );
+}
+
+#[cfg(test)]
+#[test]
+fn codec_gain_encodings_preserve_neutral_and_bounds() {
+    assert_eq!([0, 24, 48, 49].map(mic_pga_register), [40, 0, 24, 0]);
+    assert_eq!(headphone_dac_pair(3, 0), (0, 24));
+    assert_eq!(headphone_dac_pair(3, 48), (24, 0));
+    assert_eq!(headphone_dac_pair(0, 24), (8, 8));
+    assert_eq!(headphone_dac_pair(1, u32::MAX), (32, 32));
 }
