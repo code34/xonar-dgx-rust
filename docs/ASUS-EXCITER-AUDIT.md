@@ -82,3 +82,27 @@ Exact original cmudaxp64.sys hash rechecked: 29f539a3ce770d9b719fcdf055fccd46353
 - Dedicated Rust protocol CI run 47930054013 job 147015760627 passed for commit ba27a6ce1ea58f856964595b4459329701e2e611. Native APO and historical INF jobs passed; integrated package failed at the existing modern WHQL gate. No hardware equivalence demonstrated.
 
 Conclusion: the examined equal-width exclusive copy path does not contain a fixed sample attenuation; the two driver initialization sequences differ, but a specific cause of the absolute amplitude discrepancy is still not established. Static findings cannot substitute for live register state or analog voltage measurement. No speculative hardware programming or deployment in this pass.
+
+
+## 2026-12-08: verified impedance dispatch and independent master/trim consumer
+
+Re-extracted original user-supplied ASUS 8.1.8.1823 archive (SHA256 7fe05a2cb526c91e48d9a0791f6f9305100e604659a6822fcd34b93fe2ac3f27); cmudaxp64.sys SHA256 29f539a3ce770d9b719fcdf055fccd46353fc2a3752dcae95f3c171cb40d1a44; CmDevice.dll SHA256 5ac8a61aa02cee6620c85e7b94f7de3850e89a305f82e59b59b6138e680632d5. Static inspection only. Addresses are linked VAs.
+
+### Impedance property dispatch
+- DLL vtable 0x1004dcb4 slot +0x10 -> 0x1001f9a0 passes ID 0x76 and a four-byte value. Transport at 0x10006020..0x10006032 is IOCTL_KS_PROPERTY 0x2f0003, SET flag 2. Kernel property table at 0x255238 is (GUID pointer 0x1f7cb8, ID 0x76, flags 3, handler 0x300918). GUID 51d0011f-cc76-4a8b-9098-d637d44b60cd occurs in both images; exact DLL runtime parent GUID selection remains unverified.
+- Kernel handler 0x300918 selects SET 0x22 (0x300975) or GET 0x21 (0x30099b), via hardware vtable +0x58. Topology initialization slot 0x20df80 -> 0x2f71ec queries the hardware IID at 0x2f7254 and stores the interface at full topology object +0x1d8. Hardware QI returns full object +0x10 at 0x33a8c; vtable 0x2113a0 slot +0x58 -> 0x35848. Selector 0x22 branches at 0x35c70 to 0x35f3b.
+- Handler stores rear/front mode at interface +0x7fc/+0x800. DG/DGX subsystem flag selects 0x36018..0x36059. With headphone state active (+0x6cc == 1), ASUS mode 0/1/2 selects -32/-14/0 half-dB attenuation. CS4245 callback +0x60 (slot 0x211d30 -> 0x3310e8) writes DAC A/B. Rust's attenuation mapping already matches. No positive gain in this specific command.
+
+### Master volume and independent channel trims
+- Registry table entry 0x2553a0 -> UTF16 MasterVol at 0x1f7ae8 (internal ID 0x14). Registration at 0x2f9ee5..0x2f9f36 requests 0x14 through hardware slot +0x48 (0x2113e8 -> 0x32d944) and calls 0x30a5a0.
+- Default hardware callback selected from interface +0xe8 (full +0xf8), constructed at 0x329b0d..0x329b43 with vtable 0x211790. Slot +0x20 -> 0x32dcf8 dispatches ID 0x14 to 0x32def4. DG/DGX initialization associates CS4245 with that control table at 0x32a7df..0x32a837.
+- Generic codec volume calls slots +0x20 and +0x18. CS4245 targets 0x331a44 (xor al,al; ret) and 0x3316c0 (ret 0) are no-ops. This is NOT proof that master volume has no effect: another registered consumer exists.
+- Independent object created via 0x3128ec at 0x302630..0x30264d. Vtable 0x20f290, slot +0x20 -> 0x312bb8. Registration 0x3129a2..0x3129c8 subscribes to both master mute 0x15 and volume 0x14. Handler saves left/right master values at +0x44/+0x48 and mute at +0x3c/+0x40, then calls 0x312e48.
+- Registry reads at 0x312a45..0x312b86 populate WaveOutVolL/R, RearVolL/R, SideVolL/R, CentreVol, LfeVol (UTF16 strings 0x20f1d0..0x20f278). Routine 0x312e48 clamps master to <=0 and each trim to <=0xc0000 (+12 dB in Q16.16). Depending on a per-channel mask, adds master attenuation to trim with mute/overflow protection. At 0x312fe9 passes eight signed values to virtual slot +0x50 of object at +0x28; optionally calls another interface +0x20 at 0x313014.
+- This is a separate positive trim control capability, not a proven Exciter-specific boost. Actual registry values, downstream implementation, routing through the exclusive DMA path, and electrical gain remain unverified. External topology node 0xb cannot be equated to internal ID 0x14 without runtime node mapping. Do not copy +12 dB into Rust DSP or change hardware on this evidence.
+
+### Debug flag
+Dump_BM8788 string referenced at 0x32acc3 and value stored at 0x32ad07 (full hardware +0x724). Direct displacement search of the full disassembly found no other access; aliasing/indirect access not excluded. No verified safe live register dump interface. Do not enable undocumented key.
+
+### Verification
+15 local static anchor checks passed against the exact kernel image, including eight-channel trim dispatch and independent CS4245 generic callback targets. No installation, binary redistribution, hardware writes or gain change. Separate SPI protocol CI for a92443f passed (run 47939693418); Windows native APO run 47939693522 failed, cause not established in this audit.
