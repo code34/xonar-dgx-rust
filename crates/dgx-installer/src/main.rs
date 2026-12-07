@@ -77,6 +77,12 @@ echo No unverified package may be removed. Keep the ASUS backup.
 exit /b 1
 "#;
 
+const REBOOT_REQUIRED: &str = "PnP operation accepted; restart Windows and verify the binding before continuing.";
+
+fn pnp_reboot_required(code: Option<i32>) -> bool {
+    matches!(code, Some(3010 | 1641))
+}
+
 fn main() {
     if !cfg!(windows) {
         eprintln!("Windows x64 only");
@@ -118,6 +124,10 @@ fn main() {
         }
     };
     if let Err(error) = result {
+        if error == REBOOT_REQUIRED {
+            println!("{REBOOT_REQUIRED}");
+            std::process::exit(3010);
+        }
         eprintln!("ERROR: {error}");
         std::process::exit(1);
     }
@@ -416,6 +426,12 @@ fn install(inf: &Path, component: Option<&Path>, lab: bool) -> Result<(), String
         .output()
         .map_err(err)?;
     show(&output);
+    // A pending PnP installation is not a failure. The durable recovery
+    // manifest is already written; do not start a competing rollback.
+    if pnp_reboot_required(output.status.code()) {
+        println!("Recovery backup: {}", recovery.display());
+        return Err(REBOOT_REQUIRED.into());
+    }
     if !output.status.success() {
         restore(&recovery)?;
         return Err("Windows rejected package; ASUS driver restored.".into());
@@ -752,6 +768,9 @@ fn restore(directory: &Path) -> Result<(), String> {
         .output()
         .map_err(err)?;
     show(&remove);
+    if pnp_reboot_required(remove.status.code()) {
+        return Err(REBOOT_REQUIRED.into());
+    }
     if !remove.status.success() {
         return Err("Could not remove our package; ASUS package untouched.".into());
     }
@@ -766,6 +785,9 @@ fn restore(directory: &Path) -> Result<(), String> {
     // cannot establish whether the original driver is active.
     let add_exit = add.status.code();
     println!("PnPUtil ASUS installation exit code: {add_exit:?}");
+    if pnp_reboot_required(add_exit) {
+        return Err(REBOOT_REQUIRED.into());
+    }
     let _ = Command::new("pnputil.exe").args(["/scan-devices"]).output();
     if let Err(error) = wait_binding(&original_inf, "cmudaxp")
         .and_then(|()| verify_active_original(&original_inf, &saved_inf_path))
@@ -774,11 +796,6 @@ fn restore(directory: &Path) -> Result<(), String> {
             "ASUS binding not verified ({error}); PnPUtil exit {add_exit:?}. Backup: {}",
             directory.display()
         ));
-    }
-    if add_exit == Some(3010) || add_exit == Some(1641) {
-        println!(
-            "Warning: PnPUtil reported a reboot requirement. Verify audio after a controlled reboot."
-        );
     }
     if let Some(name) = &component_inf {
         remove_recorded_package(name, &directory.join("component-staged.inf"), true)?;
@@ -799,6 +816,9 @@ fn remove_recorded_package(name: &str, saved: &Path, uninstall: bool) -> Result<
     }
     let output = command.output().map_err(err)?;
     show(&output);
+    if pnp_reboot_required(output.status.code()) {
+        return Err(REBOOT_REQUIRED.into());
+    }
     if !output.status.success() {
         return Err(format!(
             "Removal failed for recorded package {name}. Backup retained."
@@ -918,6 +938,17 @@ fn err(error: impl std::fmt::Display) -> String {
 #[cfg(test)]
 mod tests {
     use super::{binding_matches, original_catalog_declared, valid_published_inf};
+
+    #[test]
+    fn pnp_reboot_codes_are_distinct_from_success_and_failure() {
+        for code in [3010, 1641] {
+            assert!(super::pnp_reboot_required(Some(code)));
+        }
+        for code in [0, 1, 259, 5] {
+            assert!(!super::pnp_reboot_required(Some(code)));
+        }
+        assert!(!super::pnp_reboot_required(None));
+    }
 
     #[test]
     fn live_binding_requires_inf_service_and_no_problem() {
