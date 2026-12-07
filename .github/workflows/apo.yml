@@ -53,6 +53,19 @@ jobs:
             $lines += '};'
           }
           $lines | Set-Content -Encoding ascii artifacts/apo/generated/dgx_profiles.h
+      - name: Validate embedded control panel and package version
+        shell: powershell
+        run: |
+          $tokens = $null
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile("$PWD/crates/dgx-installer/src/control.ps1", [ref]$tokens, [ref]$errors)
+          if ($errors.Count -ne 0) { $errors | Out-String | Write-Host; throw 'Audio control script parsing failed' }
+          $manifest = Get-Content -Raw crates/dgx-installer/Cargo.toml
+          $version = [regex]::Match($manifest, '(?m)^version = "(\d+\.\d+\.\d+)"').Groups[1].Value
+          if (-not $version) { throw 'Missing installer package version' }
+          foreach ($inf in @('windows/apo/package/xonar_dgx.inf','windows/apo/package/dgx_apo.inf')) {
+            if ((Get-Content -Raw $inf) -notmatch ('(?m)^DriverVer=.*,' + [regex]::Escape($version) + '\.0\s*$')) { throw "Version mismatch: $inf" }
+          }
       - run: cargo test -p dgx-apo-ffi
       - run: cargo build --release -p dgx-apo-ffi
       - name: Build native DLL and COM test

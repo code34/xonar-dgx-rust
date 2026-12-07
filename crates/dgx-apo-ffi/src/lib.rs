@@ -579,13 +579,22 @@ mod tests {
             assert_eq!(dgx_apo_update_live(ctx, boosted), 0);
             assert_eq!(dgx_apo_live_settled(ctx), u64::MAX);
             assert_eq!(dgx_apo_update_live(ctx, gain), 0); // deferred
-            assert_eq!(dgx_apo_process(ctx, input.as_ptr(), output.as_mut_ptr(), 240), 0);
+            assert_eq!(
+                dgx_apo_process(ctx, input.as_ptr(), output.as_mut_ptr(), 240),
+                0
+            );
             assert_eq!(dgx_apo_live_settled(ctx), u64::MAX);
-            assert_eq!(dgx_apo_process(ctx, input.as_ptr(), output.as_mut_ptr(), 240), 0);
+            assert_eq!(
+                dgx_apo_process(ctx, input.as_ptr(), output.as_mut_ptr(), 240),
+                0
+            );
             assert_eq!(dgx_apo_live_settled(ctx), boosted);
             assert_eq!(dgx_apo_update_live(ctx, gain), 0);
             assert_eq!(dgx_apo_live_settled(ctx), u64::MAX);
-            assert_eq!(dgx_apo_process(ctx, input.as_ptr(), output.as_mut_ptr(), 480), 0);
+            assert_eq!(
+                dgx_apo_process(ctx, input.as_ptr(), output.as_mut_ptr(), 480),
+                0
+            );
             assert_eq!(dgx_apo_live_settled(ctx), gain);
             dgx_apo_destroy(ctx);
         }
