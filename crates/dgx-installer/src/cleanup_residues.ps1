@@ -196,6 +196,17 @@ $remaining = @(Get-DgxInventory)
 if ($remaining.Count -ne 0) { throw ('DGX packages remain: ' + ($remaining.Driver -join ', ')) }
 if (@(Get-DgxChildren).Count -ne 0) { throw 'DGX APO device nodes remain; cleanup incomplete.' }
 Remove-VerifiedGlobals @()
+# PnP owns the service registration; do not delete it by hand. A service
+# marked for deletion can persist until reboot, notably while audiodg holds it.
+$service = @(Get-CimInstance Win32_SystemDriver -Filter "Name='xonar_dgx_probe'")
+$serviceKey = 'HKLM:\SYSTEM\CurrentControlSet\Services\xonar_dgx_probe'
+if ($service.Count -ne 0 -or (Test-Path -LiteralPath $serviceKey)) {
+    if (@($service | Where-Object { $_.Started -or $_.State -eq 'Running' }).Count -ne 0) {
+        throw 'DGX kernel service still running; cleanup incomplete, trust retained.'
+    }
+    Write-Host 'DGX service registration remains after package removal. Restart and rerun cleanup; certificate trust retained.'
+    exit 3010
+}
 $settings = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine,[Microsoft.Win32.RegistryView]::Registry64)
 try {
     $audio = $settings.OpenSubKey('SOFTWARE\code34\XonarDgxRust',$true)
@@ -229,4 +240,4 @@ if ($mode -ne 'rollback') {
         }
     }
 }
-Write-Host 'CLEANUP VERIFIED: ASUS healthy; no DGX driver or APO packages, DGX component nodes, or known global APO registration remain. Recovery backups preserved.'
+Write-Host 'CLEANUP VERIFIED: ASUS healthy; no DGX driver or APO packages, DGX component nodes, kernel service or known global APO registration remain. Recovery backups preserved.'

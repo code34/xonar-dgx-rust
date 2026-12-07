@@ -457,12 +457,12 @@ fn install(inf: &Path, component: Option<&Path>, lab: bool) -> Result<(), String
         return Err(REBOOT_REQUIRED.into());
     }
     if !output.status.success() {
-        restore(&recovery)?;
+        restore(&recovery, "rollback")?;
         return Err("Windows rejected package; ASUS driver restored.".into());
     }
 
     if let Err(error) = wait_binding(&staged_inf, "xonar_dgx_probe") {
-        return match restore(&recovery) {
+        return match restore(&recovery, "rollback") {
             Ok(()) => Err(format!(
                 "Experimental binding failed ({error}); ASUS restored."
             )),
@@ -479,7 +479,7 @@ fn install(inf: &Path, component: Option<&Path>, lab: bool) -> Result<(), String
     verify_published_inf(&staged_inf, &recovery.join("driver-staged.inf"))?;
     if let Some(name) = component_inf {
         if let Err(error) = verify_component(&name, lab) {
-            return match restore(&recovery) {
+            return match restore(&recovery, "rollback") {
                 Ok(()) => Err(format!(
                     "APO component verification failed ({error}); ASUS restored."
                 )),
@@ -779,14 +779,10 @@ fn restore_latest() -> Result<(), String> {
             })
         })
         .ok_or("No recovery manifest matching the active experimental package.")?;
-    restore(&directory)?;
-    if cfg!(feature = "lab-install") {
-        cleanup_residues("uninstall")?;
-    }
-    Ok(())
+    restore(&directory, "uninstall")
 }
 
-fn restore(directory: &Path) -> Result<(), String> {
+fn restore(directory: &Path, cleanup_mode: &str) -> Result<(), String> {
     let manifest = fs::read_to_string(directory.join("manifest.txt")).map_err(err)?;
     let value = |key: &str| {
         manifest
@@ -837,7 +833,7 @@ fn restore(directory: &Path) -> Result<(), String> {
     if current.0.eq_ignore_ascii_case(&original_inf) {
         verify_active_original(&original_inf, &saved_inf_path)?;
         if cfg!(feature = "lab-install") {
-            return cleanup_residues("rollback");
+            return cleanup_residues(cleanup_mode);
         }
         if let Some(name) = &staged_inf {
             remove_recorded_package(name, &directory.join("driver-staged.inf"), false)?;
@@ -903,7 +899,7 @@ fn restore(directory: &Path) -> Result<(), String> {
         ));
     }
     if cfg!(feature = "lab-install") {
-        cleanup_residues("rollback")?;
+        cleanup_residues(cleanup_mode)?;
     } else if let Some(name) = &component_inf {
         remove_recorded_package(name, &directory.join("component-staged.inf"), true)?;
     }
