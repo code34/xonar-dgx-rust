@@ -6,6 +6,7 @@ on:
       - 'crates/dgx-apo-ffi/**'
       - 'crates/dgx-dsp/**'
       - 'tools/import_hrtf.py'
+      - 'tools/audio_measure.py'
       - 'tools/sign_lab.ps1'
       - 'tools/install_lab_cert.ps1'
       - 'tools/uninstall_lab.ps1'
@@ -34,6 +35,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install numpy h5py
+      - run: python tools/audio_measure.py self-test
       - name: Prepare embedded measured HRTFs
         shell: pwsh
         run: |
@@ -182,7 +184,7 @@ jobs:
           }
           Copy-Item artifacts/apo-validated/LICENSE-SADIE.txt,artifacts/apo-validated/NOTICE.txt artifacts/integrated/
           New-Item -ItemType Directory -Force artifacts/integrated/diagnostics | Out-Null
-          Copy-Item artifacts/apo-validated/DgxApoSmoke.exe,artifacts/apo-validated/DgxLive.exe,artifacts/apo-validated/DgxApo-imports.txt,tools/trace_apo.ps1 artifacts/integrated/diagnostics/
+          Copy-Item artifacts/apo-validated/DgxApoSmoke.exe,artifacts/apo-validated/DgxLive.exe,artifacts/apo-validated/DgxApo-imports.txt,tools/trace_apo.ps1,tools/audio_measure.py artifacts/integrated/diagnostics/
           'UNSIGNED LAB BUILD - DO NOT INSTALL. Historical Windows 10 universal INF validation passed; modern WHQL gate runs separately below and may fail. Physical tests, test-signing in an isolated environment, and rollback validation are outstanding.' | Set-Content artifacts/integrated/README.txt
       - uses: actions/upload-artifact@v4
         with:

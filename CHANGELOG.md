@@ -4,6 +4,8 @@ Development versions are test-signed laboratory builds, not Microsoft-signed rel
 
 ## 0.1.18 — development (physical validation pending)
 
+- Add read-only PCM precision/container, OEM default, configured endpoint and device period diagnostics. Add offline 24-bit stimulus, THD/THD+N proxy, calibrated voltage and synchronous relative-delay analysis; synthetic CI validation. No physical measurements claimed.
+
 - Add live HRTF blend 0–100% for multichannel audio; Direct remains independent. Versioned 72-byte live settings, backward-compatible reader for older records.
 - Resolve prior EQ headroom Clippy failure. Kernel implementation unchanged.
 - Optional bounded level-only APO telemetry: eight input channel peaks, stereo output peak and maximal block RMS, limiter activity, near-full-scale flags. Per-stream maxima aggregated, no raw audio exported; no allocation, locks, registry or IPC in audio callback.

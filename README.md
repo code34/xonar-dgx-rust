@@ -16,7 +16,7 @@ Rust-first research project for an independent ASUS Xonar DGX audio driver and a
 | Installation / removal | ASUS restoration observed; 0.1.16 complete cleanup still needs physical validation |
 | WHQL / production signing | Not obtained; modern INF gate rejects APO (2661) |
 
-See [CHANGELOG.md](CHANGELOG.md), [physical evidence](docs/PHYSICAL-TEST-PLAN.md) and [laboratory procedure](docs/LAB-TEST.md). Do not reinstall 0.1.15, install unsigned artifacts or use lab builds on daily-use Windows. No measured latency advantage or guarantee against bugchecks.
+See [audio measurement procedure](docs/AUDIO-MEASUREMENT.md) and [CHANGELOG.md](CHANGELOG.md), [physical evidence](docs/PHYSICAL-TEST-PLAN.md) and [laboratory procedure](docs/LAB-TEST.md). Do not reinstall 0.1.15, install unsigned artifacts or use lab builds on daily-use Windows. No measured latency advantage or guarantee against bugchecks.
 
 ## Confirmed target identity
 

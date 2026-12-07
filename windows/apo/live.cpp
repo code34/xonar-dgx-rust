@@ -15,6 +15,7 @@
 #include <cwchar>
 #include <iterator>
 #include <cmath>
+#include <cstring>
 using Microsoft::WRL::ComPtr;
 
 namespace {
@@ -124,6 +125,19 @@ std::wstring name(IMMDevice* d) {
     PropVariantClear(&v);
     return result;
 }
+void print_format(const wchar_t* label, const WAVEFORMATEX& f, size_t bytes) {
+    if (bytes < sizeof(WAVEFORMATEX)) return;
+    UINT valid = f.wBitsPerSample;
+    DWORD speakerMask = 0;
+    if (f.wFormatTag == WAVE_FORMAT_EXTENSIBLE && f.cbSize >= 22 &&
+        bytes >= sizeof(WAVEFORMATEXTENSIBLE)) {
+        const auto& ext = reinterpret_cast<const WAVEFORMATEXTENSIBLE&>(f);
+        valid = ext.Samples.wValidBitsPerSample;
+        speakerMask = ext.dwChannelMask;
+    }
+    std::wprintf(L"   %ls: %u ch %lu Hz, %u valid / %u container bits, tag 0x%x, mask 0x%lx\n",
+        label, f.nChannels, f.nSamplesPerSec, valid, f.wBitsPerSample, f.wFormatTag, speakerMask);
+}
 // Read-only format probes: do not Initialize or Start an audio stream.
 // An exclusive-mode refusal may also mean that the device is busy.
 void report_formats(IMMDevice* d, IAudioClient* c) {
@@ -139,7 +153,28 @@ void report_formats(IMMDevice* d, IAudioClient* c) {
             std::wprintf(L"   Speaker configuration mask unavailable (0x%08lx, type %u)\n",
                 static_cast<unsigned long>(hr), static_cast<unsigned>(value.vt));
         PropVariantClear(&value);
+        const PROPERTYKEY configured = {{0xf19f064d,0x082c,0x4e27,
+            {0xbc,0x73,0x68,0x82,0xa1,0xbb,0x8e,0x4c}},0};
+        const PROPERTYKEY oem = {{0xe4870e26,0x3cc5,0x4cd2,
+            {0xba,0x46,0xca,0x0a,0x9a,0x70,0xed,0x04}},3};
+        const PROPERTYKEY keys[] = {configured, oem};
+        const wchar_t* labels[] = {L"Configured endpoint PCM", L"OEM default"};
+        for (unsigned i=0; i<2; ++i) {
+            PROPVARIANT blob{};
+            if (SUCCEEDED(store->GetValue(keys[i], &blob)) && blob.vt == VT_BLOB &&
+                blob.blob.pBlobData && blob.blob.cbSize >= sizeof(WAVEFORMATEX)) {
+                WAVEFORMATEXTENSIBLE copy{};
+                std::memcpy(&copy, blob.blob.pBlobData,
+                    (std::min)(size_t(blob.blob.cbSize), sizeof(copy)));
+                print_format(labels[i], copy.Format, blob.blob.cbSize);
+            } else std::wprintf(L"   %ls: unavailable\n", labels[i]);
+            PropVariantClear(&blob);
+        }
     }
+    REFERENCE_TIME nominal = 0, minimum = 0;
+    if (SUCCEEDED(c->GetDevicePeriod(&nominal, &minimum)))
+        std::wprintf(L"   Engine period %.3f ms; minimum %.3f ms (not measured latency)\n",
+            nominal/10000.0, minimum/10000.0);
     const GUID pcm = {1,0,0x0010,{0x80,0,0,0xaa,0,0x38,0x9b,0x71}};
     for (UINT16 channels : {UINT16(2),UINT16(8)}) {
         for (UINT16 bits : {UINT16(16),UINT16(32)}) {
@@ -157,6 +192,8 @@ void report_formats(IMMDevice* d, IAudioClient* c) {
             WAVEFORMATEX* alternative = nullptr;
             const HRESULT shared = c->IsFormatSupported(AUDCLNT_SHAREMODE_SHARED,
                 &candidate.Format, &alternative);
+            if (alternative) print_format(L"Closest shared format", *alternative,
+                sizeof(WAVEFORMATEX) + alternative->cbSize);
             CoTaskMemFree(alternative);
             const HRESULT exclusive = c->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE,
                 &candidate.Format, nullptr);
@@ -176,6 +213,7 @@ void list(IMMDeviceCollection* devices, UINT count) {
             std::wprintf(L"%u: %ls | %u channels %lu Hz | mask 0x%lx | %ls\n", i,
                 name(d.Get()).c_str(), f->nChannels, f->nSamplesPerSec,
                 mask(*f), float48(*f) ? L"float48" : L"not supported");
+            print_format(L"Engine mix", *f, sizeof(WAVEFORMATEX) + f->cbSize);
             report_formats(d.Get(), c.Get());
         } catch (const std::exception& e) { std::fprintf(stderr, "%u: %s\n", i, e.what()); }
     }
