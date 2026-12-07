@@ -4,7 +4,7 @@ Signature="$WINDOWS NT$"
 Class=SoftwareComponent
 ClassGuid={5C4C3332-344D-483C-8739-259E934C9CC8}
 Provider=%Provider%
-DriverVer=12/07/2026,0.1.11.0
+DriverVer=12/07/2026,0.1.12.0
 CatalogFile=dgx_apo.cat
 PnpLockdown=1
 
@@ -25,6 +25,7 @@ AddService=,2
 DgxApo.dll
 
 [DgxApo_AddReg]
+; Fresh device-relative CLSID, intentionally no global COM registration.
 HKR,Classes\CLSID\%SfxClsid%,,,%Description%
 HKR,Classes\CLSID\%SfxClsid%\InProcServer32,,0x00020000,%13%\DgxApo.dll
 HKR,Classes\CLSID\%SfxClsid%\InProcServer32,ThreadingModel,,"Both"
@@ -60,4 +61,4 @@ PETrust=true
 Provider="code34"
 Description="DGX Binaural SFX (experimental)"
 DiskName="DGX APO component package"
-SfxClsid="{87A9FA55-136B-4E77-9333-27D397AA6106}"
+SfxClsid="{B71D4A28-7C95-4B5F-9A2E-D1C60F8843AB}"
