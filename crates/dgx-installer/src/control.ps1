@@ -148,6 +148,7 @@ public sealed class DgxChild : IDisposable {
     public string Last { get { lock(sync) return last; } }
     public string Result { get { lock(sync) return result; } }
     public bool Done { get { return process == null || process.HasExited; } }
+    public void Finish() { if (process != null && process.HasExited) process.WaitForExit(); }
     public int ExitCode { get { return process == null ? -1 : process.ExitCode; } }
     public DgxChild(string path, string arguments) {
         process = new Process();
@@ -215,7 +216,7 @@ public sealed class DgxMeterDisplay : Control {
         near=lastNear!=0 && unchecked(now-lastNear)<1500;
         Invalidate();
     }
-    static string Level(double v) { return v<0 ? "N/D" : (v<0.001 ? "-60 dBFS" : Db(v).ToString("0.0")+" dBFS"); }
+    static string Level(double v) { return v<0 ? "N/D" : (v<0.001 ? "<= -60 dBFS" : Db(v).ToString("0.0")+" dBFS"); }
     Color Signal(double v) { return v>=0.999?red:v>=0.707?amber:teal; }
     void TextAt(Graphics g,string value,float x,float y,Color color) {
         using(var brush=new SolidBrush(color)) g.DrawString(value,Font,brush,x,y);
@@ -810,6 +811,9 @@ finally { Stop-Mic; Stop-Meters; $meterTimer.Dispose(); Close-DspAck; $ackTimer.
         $text = $script:micChild.Result
         if ($text) { $micResult.Text = $text.Replace('MIC_REPLAY','Réécoute en cours...') }
         if ($script:micChild.Done) {
+            $script:micChild.Finish()
+            $text = $script:micChild.Result
+            if ($text) { $micResult.Text = $text.Replace('MIC_REPLAY','Réécoute terminée.') }
             $code = $script:micChild.ExitCode
             if ($code -ne 0) { $micResult.Text = 'Test non concluant (' + $code + ') : ' + $text }
             elseif (-not $text) { $micResult.Text = 'Test terminé.' }

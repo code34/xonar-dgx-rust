@@ -61,8 +61,12 @@ jobs:
         run: |
           $tokens = $null
           $errors = $null
-          [void][System.Management.Automation.Language.Parser]::ParseFile("$PWD/crates/dgx-installer/src/control.ps1", [ref]$tokens, [ref]$errors)
-          if ($errors.Count -ne 0) { $errors | Out-String | Write-Host; throw 'Audio control script parsing failed' }
+          $source = Get-Content -Raw -Encoding UTF8 crates/dgx-installer/src/control.ps1
+          [void][System.Management.Automation.Language.Parser]::ParseInput($source, [ref]$tokens, [ref]$errors)
+          if ($errors.Count -ne 0) {
+            $errors | ForEach-Object { Write-Host ("Line {0}: {1}" -f $_.Extent.StartLineNumber,$_.Message) }
+            throw 'Audio control script parsing failed'
+          }
           $manifest = Get-Content -Raw crates/dgx-installer/Cargo.toml
           $version = [regex]::Match($manifest, '(?m)^version = "(\d+\.\d+\.\d+)"').Groups[1].Value
           if (-not $version) { throw 'Missing installer package version' }
