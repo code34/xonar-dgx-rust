@@ -179,8 +179,7 @@ fn frontal_pair_bound(source: &[[u8; 8]], taps: usize) -> f64 {
         }
     }
     let margin = core::f64::consts::PI / (2.0 * GRID as f64);
-    (peaks[0] + (slopes[0] + slopes[2]) * margin)
-        .max(peaks[1] + (slopes[1] + slopes[3]) * margin)
+    (peaks[0] + (slopes[0] + slopes[2]) * margin).max(peaks[1] + (slopes[1] + slopes[3]) * margin)
         + 1e-10
 }
 
