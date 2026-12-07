@@ -49,7 +49,7 @@ impl<const TAPS: usize> Binaural<TAPS> {
     pub fn peak_bound(&self) -> f64 {
         let mut bounds = [0.0_f64; 2];
         for channel in self.kernels.chunks_exact(2 * TAPS).take(self.channels) {
-            for (bound, kernel) in bounds.iter_mut().zip(channel.chunks_exact(TAPS)) {
+            for (bound, kernel) in bounds.iter_mut().zip(channel.as_chunks::<TAPS>().0) {
                 *bound += kernel.iter().map(|x| x.abs()).sum::<f64>();
             }
         }
@@ -97,7 +97,7 @@ impl<const TAPS: usize> Binaural<TAPS> {
         if output.len().checked_mul(self.channels) != Some(input.len()) {
             return false;
         }
-        for (frame, stereo) in input.chunks(self.channels).zip(output) {
+        for (frame, stereo) in input.chunks_exact(self.channels).zip(output) {
             self.process_frame(frame, stereo);
         }
         true
