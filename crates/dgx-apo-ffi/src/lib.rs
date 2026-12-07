@@ -847,6 +847,111 @@ mod tests {
     }
 
     #[test]
+    fn measured_profile_level_sweep_and_impulse() {
+        let Some(path) = std::env::var_os("DGX_MEASURED_PROFILE") else {
+            return;
+        };
+        let profile = std::fs::read(path).unwrap();
+        let gains = [0.0; 10];
+        unsafe {
+            let ctx = dgx_apo_create(
+                48000,
+                8,
+                0x63f,
+                480,
+                profile.as_ptr(),
+                profile.len(),
+                gains.as_ptr(),
+                0.0,
+            );
+            assert!(!ctx.is_null());
+            assert_eq!(dgx_apo_enable_live(ctx, packed([0; 10], 0, false)), 0);
+            let mut input = [0.0; 480 * 8];
+            let mut out = [0.0; 480 * 2];
+            input[0] = 0.1;
+            assert_eq!(
+                dgx_apo_process(ctx, input.as_ptr(), out.as_mut_ptr(), 480),
+                0
+            );
+            let peak = out.iter().map(|x| x.abs()).fold(0.0_f32, f32::max);
+            assert!(peak > 0.000001);
+            for (ear, label) in ["L", "R"].iter().enumerate() {
+                let peak_index = (0..480)
+                    .max_by(|a, b| {
+                        out[a * 2 + ear]
+                            .abs()
+                            .total_cmp(&out[b * 2 + ear].abs())
+                    })
+                    .unwrap();
+                println!(
+                    "DSP impulse {label}: peak index {} frames ({:.3} ms), peak {:.7}",
+                    peak_index,
+                    peak_index as f64 / 48.0,
+                    out[peak_index * 2 + ear].abs()
+                );
+            }
+            // Coherent 1 kHz stimulus, 10 cycles/block. The first block
+            // settles FIR history; later blocks quantify broadband sine
+            // residual including any limiter modulation (not analog THD+N).
+            for all in [false, true] {
+                for level in [-24.0_f64, -12.0, -6.0, -1.0] {
+                    assert_eq!(dgx_apo_reset(ctx), 0);
+                    let amplitude = 10.0_f64.powf(level / 20.0);
+                    for (i, frame) in input.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+                        let v = (amplitude * (core::f64::consts::TAU * i as f64 / 48.0).sin())
+                            as f32;
+                        *frame = if all {
+                            [v; 8]
+                        } else {
+                            [v, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+                        };
+                    }
+                    let mut peak = 0.0_f32;
+                    let mut squared = [0.0_f64; 2];
+                    let mut sine = [0.0_f64; 2];
+                    let mut cosine = [0.0_f64; 2];
+                    let mut count = 0;
+                    for block in 0..5 {
+                        let overloads =
+                            dgx_apo_process(ctx, input.as_ptr(), out.as_mut_ptr(), 480);
+                        assert_eq!(overloads, 0);
+                        assert!(out.iter().all(|x| x.is_finite() && x.abs() <= 1.0));
+                        peak = peak.max(out.iter().map(|x| x.abs()).fold(0.0_f32, f32::max));
+                        if block == 0 {
+                            continue;
+                        }
+                        for (i, pair) in out.as_chunks::<2>().0.iter().enumerate() {
+                            let (s, c) = (core::f64::consts::TAU * i as f64 / 48.0).sin_cos();
+                            for (ear, x) in pair.iter().map(|x| f64::from(*x)).enumerate() {
+                                squared[ear] += x * x;
+                                sine[ear] += x * s;
+                                cosine[ear] += x * c;
+                            }
+                            count += 1;
+                        }
+                    }
+                    let limited = dgx_apo_limited_frames(ctx);
+                    let residual_db = core::array::from_fn::<_, 2, _>(|ear| {
+                        let fundamental = 2.0 * (sine[ear].powi(2) + cosine[ear].powi(2))
+                            / f64::from(count);
+                        let residual = (squared[ear] - fundamental).max(0.0);
+                        10.0 * (residual / fundamental.max(1e-30)).max(1e-30).log10()
+                    });
+                    println!(
+                        "DSP sweep all={all} input={level:.1} dBFS peak={peak:.6} limited_frames={limited} residual_L/R={:.1}/{:.1} dB",
+                        residual_db[0], residual_db[1]
+                    );
+                    if !all && level == -24.0 {
+                        assert_eq!(limited, 0);
+                        assert!(residual_db.iter().all(|v| *v < -85.0));
+                    }
+                }
+            }
+            dgx_apo_destroy(ctx);
+        }
+    }
+
+    #[test]
     fn measured_profile_reference_recovery_preserves_quiet_waveforms() {
         let Some(path) = std::env::var_os("DGX_MEASURED_PROFILE") else {
             // The Windows APO workflow supplies the checksum-verified SADIE II

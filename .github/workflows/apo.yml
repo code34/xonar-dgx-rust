@@ -88,7 +88,7 @@ jobs:
         shell: pwsh
         run: |
           $env:DGX_MEASURED_PROFILE = "$PWD/artifacts/apo/generated/71.raw"
-          cargo test -p dgx-apo-ffi -- --nocapture
+          cargo test --release -p dgx-apo-ffi -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - run: cargo build --release -p dgx-apo-ffi
       - name: Build native DLL and COM test

@@ -21,3 +21,5 @@ No automatic playback or capture is performed by the Python tool. Requires Pytho
 ## Acceptance
 
 Record relative gain of each mode, output voltage if calibrated, THD/THD+N and relative delay at matched output levels. A known 997 Hz synthetic tone with -60 dB second harmonic and 384-sample delay is the analyzer self-test, not DGX measurement. Physical data still needed. Do not label Exciter fixed or certify driver performance based on this tool.
+
+The Windows diagnostic also reports master scalar/dB, mute, endpoint per-channel dB and whether Windows advertises hardware volume/mute/meter support. These are control-plane values, not DAC voltage or amplifier proof. Collect these on ASUS at all three HP settings and on Rust before drawing a hardware conclusion. The measured-HRTF CI sweep reports 1 kHz residual at -24/-12/-6/-1 dBFS for a frontal channel and all-channel coherent stress, limiter-frame counts and impulse peak delay in the DSP only. These are digital metrics; peak timing is not round-trip latency or a claim that the physical output is distortion-free.

@@ -140,6 +140,37 @@ void print_format(const wchar_t* label, const WAVEFORMATEX& f, size_t bytes) {
 }
 // Read-only format probes: do not Initialize or Start an audio stream.
 // An exclusive-mode refusal may also mean that the device is busy.
+void report_gain(IMMDevice* d) {
+    ComPtr<IAudioEndpointVolume> volume;
+    if (FAILED(d->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr,
+        reinterpret_cast<void**>(volume.GetAddressOf())))) {
+        std::wprintf(L"   Endpoint volume: unavailable\n");
+        return;
+    }
+    float scalar = 0, db = 0, low = 0, high = 0, step = 0;
+    BOOL muted = FALSE;
+    DWORD hardware = 0;
+    if (SUCCEEDED(volume->GetMasterVolumeLevelScalar(&scalar)) &&
+        SUCCEEDED(volume->GetMasterVolumeLevel(&db)) && SUCCEEDED(volume->GetMute(&muted)))
+        std::wprintf(L"   Endpoint master: %.2f%%, %.2f dB, mute=%u (Windows reported)\n",
+            scalar*100.0, double(db), muted ? 1u : 0u);
+    if (SUCCEEDED(volume->GetVolumeRange(&low, &high, &step)))
+        std::wprintf(L"   Endpoint volume range %.2f..%.2f dB, step %.2f dB\n",
+            double(low), double(high), double(step));
+    if (SUCCEEDED(volume->QueryHardwareSupport(&hardware)))
+        std::wprintf(L"   Endpoint hardware support: volume=%u mute=%u meter=%u\n",
+            (hardware & ENDPOINT_HARDWARE_SUPPORT_VOLUME) ? 1u : 0u,
+            (hardware & ENDPOINT_HARDWARE_SUPPORT_MUTE) ? 1u : 0u,
+            (hardware & ENDPOINT_HARDWARE_SUPPORT_METER) ? 1u : 0u);
+    UINT channels = 0;
+    if (SUCCEEDED(volume->GetChannelCount(&channels)) && channels <= 32) {
+        for (UINT i=0; i<channels; ++i) {
+            float level = 0;
+            if (SUCCEEDED(volume->GetChannelVolumeLevel(i, &level)))
+                std::wprintf(L"   Channel %u level %.2f dB (Windows reported)\n", i, double(level));
+        }
+    }
+}
 void report_formats(IMMDevice* d, IAudioClient* c) {
     const PROPERTYKEY physical = {{0x1da5d803,0xd492,0x4edd,
         {0x8c,0x23,0xe0,0xc0,0xff,0xee,0x7f,0x0e}},3};
@@ -215,6 +246,7 @@ void list(IMMDeviceCollection* devices, UINT count) {
                 mask(*f), float48(*f) ? L"float48" : L"not supported");
             print_format(L"Engine mix", *f, sizeof(WAVEFORMATEX) + f->cbSize);
             report_formats(d.Get(), c.Get());
+            report_gain(d.Get());
         } catch (const std::exception& e) { std::fprintf(stderr, "%u: %s\n", i, e.what()); }
     }
 }
