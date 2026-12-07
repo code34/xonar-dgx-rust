@@ -1,0 +1,27 @@
+name: Exciter standalone reference
+on:
+  push:
+    branches: [audit/exciter-asus]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile independent user-mode diagnostic
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
+          if errorlevel 1 exit /b 1
+          mkdir artifact
+          cl /nologo /std:c++17 /EHsc /O2 /W4 /MD tools\exciter_reference.cpp /link /OUT:artifact\DgxExciterReference.exe ole32.lib propsys.lib uuid.lib
+          if errorlevel 1 exit /b 1
+          artifact\DgxExciterReference.exe --self-test
+          if errorlevel 1 exit /b 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dgx-exciter-reference-x64
+          path: artifact/DgxExciterReference.exe
+          if-no-files-found: error
