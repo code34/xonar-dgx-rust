@@ -256,9 +256,15 @@ public:
         if (raw_mode_) return diagnostic(L"Lock RAW", APOERR_FORMAT_NOT_SUPPORTED);
         if (ni != 1 || no != 1 || !in || !out || !in[0] || !out[0])
             return diagnostic(L"Lock connections", E_INVALIDARG, ni, no);
+        diagnostic(L"Lock descriptors validated", S_OK, in[0]->u32MaxFrameCount, out[0]->u32MaxFrameCount);
         UNCOMPRESSEDAUDIOFORMAT a{}, b{};
-        if (!format(in[0]->pFormat, a, true) || !format(out[0]->pFormat, b, false))
+        diagnostic(L"Lock input format enter", S_OK);
+        const bool inputOk = format(in[0]->pFormat, a, true);
+        diagnostic(L"Lock input format", inputOk ? S_OK : APOERR_FORMAT_NOT_SUPPORTED, a.dwSamplesPerFrame, a.dwChannelMask);
+        diagnostic(L"Lock output format enter", S_OK);
+        if (!inputOk || !format(out[0]->pFormat, b, false))
             return diagnostic(L"Lock format", APOERR_FORMAT_NOT_SUPPORTED, a.dwSamplesPerFrame, b.dwSamplesPerFrame);
+        diagnostic(L"Lock output format", S_OK, b.dwSamplesPerFrame, b.dwChannelMask);
         UINT32 cap = in[0]->u32MaxFrameCount;
         if (!cap || cap > 16384 || out[0]->u32MaxFrameCount < cap)
             return diagnostic(L"Lock capacity", E_INVALIDARG, cap, out[0]->u32MaxFrameCount);
@@ -275,7 +281,9 @@ public:
             const float gains[10]{};
             const auto* profile = ch == 6 ? kProfile51 : kProfile71;
             const size_t size = ch == 6 ? sizeof(kProfile51) : sizeof(kProfile71);
+            diagnostic(L"Lock DSP create enter", S_OK, ch, cap);
             context_ = dgx_apo_create(48000, ch, a.dwChannelMask, cap, profile, size, gains, 0.0f);
+            diagnostic(L"Lock DSP create return", context_ ? S_OK : E_FAIL, ch, cap);
             if (!context_) return diagnostic(L"Lock DSP creation", E_FAIL, ch, outputCh);
             silence_ = std::move(zero);
         }
