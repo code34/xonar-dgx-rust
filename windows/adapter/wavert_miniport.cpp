@@ -855,7 +855,8 @@ STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::Init(
     }
 
     const ULONG initializeResult =
-        dgx_oxygen_initialize(DgxBuildRegisterIo(m_Context), m_Context->HeadphoneMode);
+        dgx_oxygen_initialize(DgxBuildRegisterIo(m_Context), m_Context->HeadphoneMode,
+                              m_Context->DacBalance, m_Context->MicGain);
     if (initializeResult != 1) {
         DgxDisconnectInterruptSync(&m_Context->InterruptSync, &m_Context->InterruptState);
         m_UnknownAdapter->Release();
