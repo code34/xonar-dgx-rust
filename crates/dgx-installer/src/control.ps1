@@ -136,7 +136,7 @@ for ($i=0; $i -lt $names.Count; $i++) {
         }
     })
 }
-[void](Add-Label '0.1.11 · LAB' 22 546 135 30 9 $muted)
+[void](Add-Label '0.1.12 · LAB' 22 546 135 30 9 $muted)
 
 $page = $pages['Écoute']
 [void](Add-Label 'Écoute' 30 23 650 38 25)
