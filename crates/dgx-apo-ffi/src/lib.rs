@@ -877,11 +877,7 @@ mod tests {
             assert!(peak > 0.000001);
             for (ear, label) in ["L", "R"].iter().enumerate() {
                 let peak_index = (0..480)
-                    .max_by(|a, b| {
-                        out[a * 2 + ear]
-                            .abs()
-                            .total_cmp(&out[b * 2 + ear].abs())
-                    })
+                    .max_by(|a, b| out[a * 2 + ear].abs().total_cmp(&out[b * 2 + ear].abs()))
                     .unwrap();
                 println!(
                     "DSP impulse {label}: peak index {} frames ({:.3} ms), peak {:.7}",
@@ -898,8 +894,8 @@ mod tests {
                     assert_eq!(dgx_apo_reset(ctx), 0);
                     let amplitude = 10.0_f64.powf(level / 20.0);
                     for (i, frame) in input.as_chunks_mut::<8>().0.iter_mut().enumerate() {
-                        let v = (amplitude * (core::f64::consts::TAU * i as f64 / 48.0).sin())
-                            as f32;
+                        let v =
+                            (amplitude * (core::f64::consts::TAU * i as f64 / 48.0).sin()) as f32;
                         *frame = if all {
                             [v; 8]
                         } else {
@@ -912,8 +908,7 @@ mod tests {
                     let mut cosine = [0.0_f64; 2];
                     let mut count = 0;
                     for block in 0..5 {
-                        let overloads =
-                            dgx_apo_process(ctx, input.as_ptr(), out.as_mut_ptr(), 480);
+                        let overloads = dgx_apo_process(ctx, input.as_ptr(), out.as_mut_ptr(), 480);
                         assert_eq!(overloads, 0);
                         assert!(out.iter().all(|x| x.is_finite() && x.abs() <= 1.0));
                         peak = peak.max(out.iter().map(|x| x.abs()).fold(0.0_f32, f32::max));
@@ -932,8 +927,8 @@ mod tests {
                     }
                     let limited = dgx_apo_limited_frames(ctx);
                     let residual_db = core::array::from_fn::<_, 2, _>(|ear| {
-                        let fundamental = 2.0 * (sine[ear].powi(2) + cosine[ear].powi(2))
-                            / f64::from(count);
+                        let fundamental =
+                            2.0 * (sine[ear].powi(2) + cosine[ear].powi(2)) / f64::from(count);
                         let residual = (squared[ear] - fundamental).max(0.0);
                         10.0 * (residual / fundamental.max(1e-30)).max(1e-30).log10()
                     });
