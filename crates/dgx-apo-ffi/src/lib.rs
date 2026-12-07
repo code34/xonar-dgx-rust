@@ -293,14 +293,15 @@ mod tests {
         let mut gains = [0.0; 10];
         gains[5] = 6.0;
         unsafe {
-            let context = dgx_apo_create(
-                48000, 2, 3, 96, ptr::null(), 0, gains.as_ptr(), 0.0,
-            );
+            let context = dgx_apo_create(48000, 2, 3, 96, ptr::null(), 0, gains.as_ptr(), 0.0);
             assert!(!context.is_null());
             assert_eq!(dgx_apo_set_makeup_gain(context, 9.0), 0);
             let input = [0.02, -0.01];
             let mut output = [0.0; 2];
-            assert_eq!(dgx_apo_process(context, input.as_ptr(), output.as_mut_ptr(), 1), 0);
+            assert_eq!(
+                dgx_apo_process(context, input.as_ptr(), output.as_mut_ptr(), 1),
+                0
+            );
             assert!(output[0] > 0.05);
             assert!((output[0] + 2.0 * output[1]).abs() < 1e-6);
             assert_eq!(dgx_apo_reset(context), 0);
