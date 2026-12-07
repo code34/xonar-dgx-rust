@@ -1,8 +1,8 @@
 //! Direct causal FIR convolution with externally prepared HRTF coefficients.
 //! Channel order: FL, FR, FC, LFE, BL, BR, SL, SR (Windows 7.1 surround).
 pub struct Binaural<const TAPS: usize> {
-    kernels: [[[f64; TAPS]; 2]; 8],
-    history: [[f64; TAPS]; 8],
+    kernels: Box<[[[f64; TAPS]; 2]; 8]>,
+    history: Box<[[f64; TAPS]; 8]>,
     cursor: usize,
     channels: usize,
 }
@@ -10,23 +10,37 @@ pub struct Binaural<const TAPS: usize> {
 impl<const TAPS: usize> Binaural<TAPS> {
     /// Prepare outside the audio callback. Coefficients must match the sample rate.
     pub fn new(kernels: [[[f64; TAPS]; 2]; 8], channels: usize) -> Option<Self> {
-        if TAPS == 0
-            || TAPS > 512
-            || !matches!(channels, 6 | 8)
-            || kernels
-                .iter()
-                .flatten()
-                .flatten()
-                .any(|x| !x.is_finite() || x.abs() > 8.0)
-        {
+        Self::from_channels(kernels.into_iter(), channels)
+    }
+
+    /// Build one channel at a time directly into heap-backed storage. The
+    /// preparation path never materializes the complete coefficient/history
+    /// arrays on an audio-engine thread's stack.
+    pub(crate) fn from_channels(
+        kernels: impl IntoIterator<Item = [[f64; TAPS]; 2]>,
+        channels: usize,
+    ) -> Option<Self> {
+        if TAPS == 0 || TAPS > 512 || !matches!(channels, 6 | 8) {
             return None;
         }
-        Some(Self {
-            kernels,
-            history: [[0.0; TAPS]; 8],
-            cursor: 0,
-            channels,
-        })
+        let mut stored = Vec::new();
+        stored.try_reserve_exact(8).ok()?;
+        for channel in kernels {
+            if stored.len() == 8
+                || channel.iter().flatten().any(|x| !x.is_finite() || x.abs() > 8.0)
+            {
+                return None;
+            }
+            stored.push(channel);
+        }
+        let kernels: Box<[[[f64; TAPS]; 2]; 8]> = stored.into_boxed_slice().try_into().ok()?;
+        let mut history = Vec::new();
+        history.try_reserve_exact(8).ok()?;
+        for _ in 0..8 {
+            history.push([0.0; TAPS]);
+        }
+        let history: Box<[[f64; TAPS]; 8]> = history.into_boxed_slice().try_into().ok()?;
+        Some(Self { kernels, history, cursor: 0, channels })
     }
 
     /// Conservative peak bound for unit-amplitude inputs on every active channel.
@@ -49,7 +63,7 @@ impl<const TAPS: usize> Binaural<TAPS> {
         }
         let bound = self.peak_bound();
         let gain = if bound > peak { peak / bound } else { 1.0 };
-        for channel in &mut self.kernels {
+        for channel in self.kernels.iter_mut() {
             for ear in channel {
                 for tap in ear {
                     *tap *= gain;
