@@ -275,6 +275,72 @@ int test71(IMMDevice* d) {
     return written == total ? 0 : 3;
 }
 
+// Explicit operator-initiated test. No recordings, playback or persistent capture.
+int test_mic(IMMDeviceEnumerator* enumerator) {
+    ComPtr<IMMDeviceCollection> devices;
+    require(enumerator->EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE, &devices), "Enumerate microphones");
+    UINT count = 0;
+    require(devices->GetCount(&count), "Capture endpoint count");
+    ComPtr<IMMDevice> selected;
+    for (UINT i = 0; i < count; ++i) {
+        auto d = device(devices.Get(), i);
+        if (name(d.Get()).find(L"Xonar DGX Rust") == std::wstring::npos) continue;
+        if (selected) throw std::runtime_error("Multiple DGX capture endpoints; select microphone in Windows settings.");
+        selected = d;
+    }
+    if (!selected) throw std::runtime_error("No active Xonar DGX Rust microphone.");
+    auto c = client(selected.Get());
+    auto f = mix(c.Get());
+    const bool isFloat = f->wFormatTag == WAVE_FORMAT_IEEE_FLOAT ||
+        (f->wFormatTag == WAVE_FORMAT_EXTENSIBLE && f->cbSize >= 22 &&
+         reinterpret_cast<const WAVEFORMATEXTENSIBLE&>(*f).SubFormat == ieeeFloat);
+    if (!isFloat || f->wBitsPerSample != 32 || f->nChannels < 1 ||
+        f->nChannels > 2 || f->nBlockAlign != f->nChannels * sizeof(float) ||
+        f->nSamplesPerSec < 8000 || f->nSamplesPerSec > 96000)
+        throw std::runtime_error("Unsupported capture mix format; use Windows microphone test.");
+    Event event;
+    require(c->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+        1000000, 0, f.get(), nullptr), "Initialize microphone");
+    require(c->SetEventHandle(event.value), "Microphone event");
+    ComPtr<IAudioCaptureClient> capture;
+    require(c->GetService(IID_PPV_ARGS(&capture)), "Capture service");
+    require(c->Start(), "Start microphone");
+    AudioStop stop{c.Get()};
+    const ULONGLONG deadline = GetTickCount64() + 5000;
+    UINT64 frames = 0, samples = 0, discontinuities = 0;
+    double sum = 0.0, peak = 0.0;
+    while (GetTickCount64() < deadline) {
+        const DWORD wait = WaitForSingleObject(event.value, 200);
+        if (wait == WAIT_TIMEOUT) continue;
+        if (wait != WAIT_OBJECT_0) throw std::runtime_error("Microphone wait failed.");
+        UINT32 next = 0;
+        require(capture->GetNextPacketSize(&next), "Next microphone packet");
+        while (next && GetTickCount64() < deadline) {
+            BYTE* bytes = nullptr; UINT32 n = 0; DWORD flags = 0;
+            require(capture->GetBuffer(&bytes, &n, &flags, nullptr, nullptr), "Microphone buffer");
+            frames += n;
+            const size_t total = size_t(n) * f->nChannels;
+            samples += total;
+            if (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) ++discontinuities;
+            if (!(flags & AUDCLNT_BUFFERFLAGS_SILENT) && bytes) {
+                const auto* pcm = reinterpret_cast<const float*>(bytes);
+                for (size_t i = 0; i < total; ++i) {
+                    const double v = std::isfinite(pcm[i]) ? double(pcm[i]) : 0.0;
+                    peak = (std::max)(peak, std::abs(v));
+                    sum += v*v;
+                }
+            }
+            require(capture->ReleaseBuffer(n), "Release microphone packet");
+            require(capture->GetNextPacketSize(&next), "Next microphone packet");
+        }
+    }
+    std::printf("MIC_TEST frames=%llu peak=%.1f dBFS rms=%.1f dBFS discontinuities=%llu\\n",
+        frames, 20.0*std::log10((std::max)(peak,1e-8)),
+        20.0*std::log10((std::max)(samples ? std::sqrt(sum/double(samples)) : 0.0,1e-8)),
+        discontinuities);
+    return frames ? 0 : 3;
+}
+
 int run(IMMDevice* source, IMMDevice* sink, UINT seconds) {
     auto cap = client(source), play = client(sink);
     auto in = mix(cap.Get()), out = mix(play.Get());
@@ -412,6 +478,7 @@ int wmain(int argc, wchar_t** argv) {
         ComScope com;
         ComPtr<IMMDeviceEnumerator> enumerator;
         require(CoCreateInstance(__uuidof(MMDeviceEnumerator),nullptr,CLSCTX_ALL,IID_PPV_ARGS(&enumerator)),"Endpoint enumerator");
+        if (argc==2 && !std::wcscmp(argv[1],L"--test-mic")) return test_mic(enumerator.Get());
         ComPtr<IMMDeviceCollection> devices;
         require(enumerator->EnumAudioEndpoints(eRender,DEVICE_STATE_ACTIVE,&devices),"Enumerate outputs");
         UINT count=0; require(devices->GetCount(&count),"Endpoint count");
@@ -421,7 +488,7 @@ int wmain(int argc, wchar_t** argv) {
             SetConsoleCtrlHandler(stop_handler,TRUE);
             return test71(device(devices.Get(),number(argv[2],count-1)).Get());
         }
-        if (argc!=4 || count<2) { std::puts("Usage: DgxLive.exe SOURCE_INDEX OUTPUT_INDEX SECONDS (1..120). Use --list first; --test-71 INDEX plays quiet 7.1 tones via Windows."); return 2; }
+        if (argc!=4 || count<2) { std::puts("Usage: DgxLive.exe SOURCE_INDEX OUTPUT_INDEX SECONDS (1..120). Use --list first; --test-71 INDEX plays quiet 7.1 tones; --test-mic measures DGX capture for five seconds."); return 2; }
         UINT a=number(argv[1],count-1),b=number(argv[2],count-1),seconds=number(argv[3],120);
         if (a==b||!seconds) throw std::runtime_error("Distinct source and output required.");
         SetConsoleCtrlHandler(stop_handler,TRUE);
