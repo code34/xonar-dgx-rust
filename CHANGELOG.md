@@ -2,6 +2,12 @@
 
 Development versions are test-signed laboratory builds, not Microsoft-signed releases. Physical observations and CI results are distinguished below.
 
+## 0.1.17 — development (physical validation pending)
+
+- Distinct octave-band listening profiles and automatic cascade-aware EQ headroom for live settings, without extra audio buffering. See [EQ-PROFILES.md](docs/EQ-PROFILES.md).
+- 0.1.16 migration cleanup physically removed both residual APOs; the new GUI was reached and preset sliders moved. Complete uninstall of an active 0.1.16 remains to be tested.
+- Exciter remains an unverified analog-output equivalence issue. No undocumented hardware writes.
+
 ## 0.1.16 — 2026-12-07 (physical validation pending)
 
 - Restore the 0.1.14 kernel source after 0.1.15 startup failure. Defer 24-bit intersection and extended topology snapshot; retain original four-register readback.

@@ -232,7 +232,7 @@ $processing.SelectedIndex = $currentDirect
 [void](Add-Label 'Direct : stéréo sans DSP ; les flux 5.1/7.1 sont mixés en stéréo sans filtre binaural.' 32 174 655 42 10 $muted)
 [void](Add-Label 'Niveau casque · DAC CS4245' 32 230 650 25 12)
 $modeBox = Add-Combo 32 260 654
-[void]$modeBox.Items.AddRange([object[]]@('Réglage actuel (-4 dB)','VOIP (<32 ohms)','Pro-gaming (32-64 ohms)','Exciter (>64 ohms)'))
+[void]$modeBox.Items.AddRange([object[]]@('Réglage actuel (-4 dB)','VOIP (<32 ohms)','Pro-gaming (32-64 ohms)','Exciter : DAC 0 dB (ampli non vérifié)'))
 $modeBox.SelectedIndex = $currentMode
 [void](Add-Label 'Gain général DSP' 32 322 460 25 12)
 $display = Add-Label ("+" + $current + " dB") 590 318 96 30 16 $accent
@@ -257,18 +257,23 @@ Update-DirectUi
 
 $page = $pages['Égaliseur']
 [void](Add-Label 'Égaliseur' 30 23 650 38 25)
-[void](Add-Label '10 bandes · réglage identique aux deux oreilles.' 32 67 650 25 10 $muted)
+[void](Add-Label '10 bandes · marge EQ automatique · profils musicaux non calibrés.' 32 67 650 25 10 $muted)
+# Independent octave-band listening profiles; see docs/EQ-PROFILES.md.
 $script:eqProfiles = [ordered]@{
     'Neutre' = @(0,0,0,0,0,0,0,0,0,0)
-    'Rock' = @(4,3,2,0,-1,-1,1,3,4,3)
-    'Jazz' = @(2,2,1,0,1,2,2,1,1,2)
-    'Techno' = @(5,4,2,0,-2,-1,1,3,4,3)
-    'Rap / Hip-hop' = @(5,4,2,0,-1,0,1,2,2,1)
-    'Drum and Bass' = @(5,4,1,-1,-2,0,2,3,3,2)
-    'Pop' = @(1,2,2,1,0,1,2,2,1,1)
-    'Classique' = @(2,1,0,0,0,0,0,1,2,2)
-    'Voix' = @(-3,-2,-1,0,2,3,3,2,0,-1)
-    'Jeux' = @(0,1,0,-1,0,1,3,3,2,1)
+    'Rock' = @(5,4,0,-4,-3,1,4,6,5,3)
+    'Jazz' = @(4,4,1,-3,-2,1,3,4,2,1)
+    'Techno' = @(7,6,2,-3,-4,-1,2,4,5,3)
+    'Rap / Hip-hop' = @(7,6,3,-2,-3,0,3,3,1,0)
+    'Drum and Bass' = @(8,6,1,-3,-4,-2,2,5,4,2)
+    'Pop' = @(-2,1,3,4,3,0,-1,-2,-1,-2)
+    'Classique' = @(0,0,0,0,0,-1,-3,-4,-4,-5)
+    'Voix' = @(-6,-5,-3,-1,2,4,5,4,1,-2)
+    'Jeux' = @(-4,-3,-2,-2,0,2,5,6,3,0)
+    'Basses profondes' = @(8,7,3,0,-2,-2,-1,0,0,0)
+    'Acoustique' = @(1,2,2,-2,-1,1,3,4,2,0)
+    'Douceur' = @(2,2,1,0,0,-1,-3,-5,-5,-4)
+    'Écoute en V' = @(6,5,1,-4,-5,-2,2,5,6,4)
 }
 
 [void](Add-Label 'Profil musical' 32 114 200 27 12)
@@ -326,7 +331,7 @@ $script:eqPresets.Add_SelectedIndexChanged({
 })
 $flat = Add-Button 'Réinitialiser' 32 446 144
 $flat.Add_Click({ Set-EqPreset 0 })
-[void](Add-Label 'Fréquences en Hz · plage ±12 dB · ignoré en mode Direct.' 190 452 496 35 10 $muted)
+[void](Add-Label '±12 dB · marge EQ automatique ; ignoré en mode Direct.' 190 452 496 35 10 $muted)
 
 $page = $pages['Microphone']
 [void](Add-Label 'Microphone' 30 23 650 38 25)

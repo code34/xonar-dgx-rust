@@ -43,6 +43,18 @@ impl Filter {
             z: [[0.0; 2]; 2],
         })
     }
+    // Magnitude of the actual digital biquad, computed only at preparation.
+    fn response_db(&self, rate: f32, hz: f64) -> f32 {
+        let w = 2.0 * core::f64::consts::PI * hz / f64::from(rate);
+        let (s, c) = w.sin_cos();
+        let (s2, c2) = (2.0 * w).sin_cos();
+        let nr = self.b[0] + self.b[1] * c + self.b[2] * c2;
+        let ni = self.b[1] * s + self.b[2] * s2;
+        let dr = 1.0 + self.a[0] * c + self.a[1] * c2;
+        let di = self.a[0] * s + self.a[1] * s2;
+        (10.0 * ((nr * nr + ni * ni) / (dr * dr + di * di)).log10()) as f32
+    }
+
     fn tick(&mut self, channel: usize, x: f64) -> f64 {
         let z = &mut self.z[channel];
         let y = self.b[0] * x + z[0];
@@ -97,12 +109,27 @@ impl StereoEq {
 
 /// Immutable preset coefficients, allocated and computed off the audio thread.
 /// Selection copies ten stable filters; it performs no allocation or trigonometry.
+const RESPONSE_INTERVALS: usize = 64;
+
 pub struct EqPresetBank {
     bands: Vec<[Filter; 25]>,
+    // Per-band upper bounds in dB over each frequency interval.
+    bounds: Vec<[f32; RESPONSE_INTERVALS]>,
 }
 impl EqPresetBank {
     pub fn new(rate: f32, frequencies: [f32; 10], q: f32) -> Option<Self> {
         let mut bands = Vec::with_capacity(10);
+        let mut bounds = Vec::with_capacity(250);
+        // Octave-like spacing, plus explicit DC and Nyquist boundaries.
+        let edges: [f64; RESPONSE_INTERVALS + 1] = core::array::from_fn(|i| {
+            if i == 0 {
+                0.0
+            } else if i == RESPONSE_INTERVALS {
+                f64::from(rate) * 0.5
+            } else {
+                10.0 * (f64::from(rate) * 0.05).powf((i - 1) as f64 / 62.0)
+            }
+        });
         for hz in frequencies {
             let mut presets = [Filter::IDENTITY; 25];
             for (i, filter) in presets.iter_mut().enumerate() {
@@ -114,10 +141,43 @@ impl EqPresetBank {
                         db: i as f32 - 12.0,
                     },
                 )?;
+                // Peaking EQ magnitude is monotonic on either side of its
+                // center; maxima lie at an endpoint or at the center.
+                bounds.push(core::array::from_fn(|j| {
+                    let lo = edges[j];
+                    let hi = edges[j + 1];
+                    let center = f64::from(hz).clamp(lo, hi);
+                    filter
+                        .response_db(rate, lo)
+                        .max(filter.response_db(rate, hi))
+                        .max(filter.response_db(rate, center))
+                }));
             }
             bands.push(presets);
         }
-        Some(Self { bands })
+        Some(Self { bands, bounds })
+    }
+
+    /// Whole-cascade gain bound, rounded upward to integer dB with a
+    /// small numerical margin. No trigonometry, heap allocation or locks
+    /// on the audio thread; only used when the settings snapshot changes.
+    pub fn headroom_db(&self, gains: [i8; 10]) -> Option<usize> {
+        if gains.iter().any(|g| !(-12..=12).contains(g)) {
+            return None;
+        }
+        if gains.iter().all(|g| *g <= 0) {
+            return Some(0);
+        }
+        let mut max_db = 0.0_f32;
+        for j in 0..RESPONSE_INTERVALS {
+            let total: f32 = gains
+                .iter()
+                .enumerate()
+                .map(|(i, g)| self.bounds[i * 25 + (*g + 12) as usize][j])
+                .sum();
+            max_db = max_db.max(total);
+        }
+        Some(((max_db + 0.5).ceil() as usize).min(120))
     }
 
     pub fn select(&self, gains: [i8; 10]) -> Option<StereoEq> {
@@ -146,6 +206,30 @@ mod tests {
         eq.process(&mut frames);
         assert_eq!(frames, original);
     }
+    #[test]
+    fn cascade_headroom_includes_overlapping_bands() {
+        let frequencies = [
+            31.5, 63.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0,
+        ];
+        let bank = EqPresetBank::new(48000.0, frequencies, 1.4).unwrap();
+        assert_eq!(bank.headroom_db([0; 10]), Some(0));
+        assert_eq!(bank.headroom_db([-6; 10]), Some(0));
+        let gains = [8, 6, 1, -3, -4, -2, 2, 5, 4, 2];
+        let bound = bank.headroom_db(gains).unwrap() as f32;
+        assert!(bound >= 8.0 && bound <= 16.0);
+        let eq = bank.select(gains).unwrap();
+        for i in 0..10001 {
+            let hz = 24000.0 * f64::from(i) / 10000.0;
+            let response: f32 = eq
+                .filters
+                .iter()
+                .map(|f| f.response_db(48000.0, hz))
+                .sum();
+            assert!(response <= bound);
+        }
+        assert_eq!(bank.headroom_db([13; 10]), None);
+    }
+
     #[test]
     fn rejects_invalid() {
         assert!(StereoEq::new(

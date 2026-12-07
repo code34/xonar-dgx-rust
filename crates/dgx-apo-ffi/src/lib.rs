@@ -122,7 +122,7 @@ struct LiveDsp {
     eq: SmoothEq,
     packed: u64,
     bands: [i8; 10],
-    gain_table: [f32; 25],
+    gain_table: [f32; 145],
     gain: f32,
     target_gain: f32,
     ceiling: f32,
@@ -141,9 +141,9 @@ impl LiveDsp {
         let config = decode_live(packed, channels)?;
         let bank = EqPresetBank::new(48000.0, EQ_FREQUENCIES, 1.4)?;
         let eq = SmoothEq::new(bank.select(config.bands)?);
-        let gain_table = core::array::from_fn(|i| 10.0_f32.powf(i as f32 / 20.0));
+        let gain_table = core::array::from_fn(|i| 10.0_f32.powf((i as f32 - 120.0) / 20.0));
         let active = config.db != 0 || config.bands != [0; 10];
-        let gain = gain_table[config.db];
+        let gain = gain_table[120 + config.db - bank.headroom_db(config.bands)?];
         let ceiling = if active { StereoMakeup::CEILING } else { 1.0 };
         Some(Self {
             bank,
@@ -187,7 +187,10 @@ impl LiveDsp {
             self.bands = config.bands;
         }
         self.active = config.db != 0 || config.bands != [0; 10];
-        self.target_gain = self.gain_table[config.db];
+        let Some(headroom) = self.bank.headroom_db(config.bands) else {
+            return false;
+        };
+        self.target_gain = self.gain_table[120 + config.db - headroom];
         self.target_ceiling = if self.active {
             StereoMakeup::CEILING
         } else {
