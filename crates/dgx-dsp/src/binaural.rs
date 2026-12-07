@@ -111,13 +111,16 @@ impl<const TAPS: usize> Binaural<TAPS> {
             } else {
                 0.0
             };
-            let mut index = self.cursor;
-            for tap in 0..TAPS {
-                let x = self.history[ch * TAPS + index];
-                for (ear, acc) in sum.iter_mut().enumerate() {
-                    *acc += x * self.kernels[(ch * 2 + ear) * TAPS + tap];
+            // Two contiguous spans of the cyclic history, newest first.
+            // Retain the original per-ear accumulation order without a wrap
+            // branch or coefficient indexing inside the convolution loop.
+            let history = &self.history[ch * TAPS..(ch + 1) * TAPS];
+            let (newest, oldest) = history.split_at(self.cursor + 1);
+            for (ear, acc) in sum.iter_mut().enumerate() {
+                let kernel = &self.kernels[(ch * 2 + ear) * TAPS..(ch * 2 + ear + 1) * TAPS];
+                for (&x, &h) in newest.iter().rev().chain(oldest.iter().rev()).zip(kernel) {
+                    *acc += x * h;
                 }
-                index = if index == 0 { TAPS - 1 } else { index - 1 };
             }
         }
         for (sample, value) in stereo.iter_mut().zip(sum) {
@@ -130,6 +133,39 @@ impl<const TAPS: usize> Binaural<TAPS> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ring_matches_direct_convolution_across_wraps() {
+        const N: usize = 7;
+        for channels in [6, 8] {
+            let kernels = core::array::from_fn(|ch| {
+                core::array::from_fn(|ear| {
+                    core::array::from_fn(|tap| ((ch + 1 + ear + tap) as f64) / 128.0)
+                })
+            });
+            let input: [[f32; 8]; 31] = core::array::from_fn(|i| {
+                core::array::from_fn(|ch| (((i * 13 + ch * 7) % 17) as f32 - 8.0) / 16.0)
+            });
+            let mut dsp = Binaural::<N>::new(kernels, channels).unwrap();
+            let mut output = [[0.0; 2]; 31];
+            for (frames, stereo) in input.chunks(4).zip(output.chunks_mut(4)) {
+                assert!(dsp.process(frames, stereo));
+            }
+            for (i, stereo) in output.iter().enumerate() {
+                for (ear, sample) in stereo.iter().enumerate() {
+                    let mut expected = 0.0;
+                    for (ch, kernel) in kernels.iter().take(channels).enumerate() {
+                        for (tap, &h) in kernel[ear].iter().enumerate() {
+                            if i >= tap {
+                                expected += f64::from(input[i - tap][ch]) * h;
+                            }
+                        }
+                    }
+                    assert_eq!(*sample, expected as f32);
+                }
+            }
+        }
+    }
 
     #[test]
     fn impulse_preserves_interaural_delay_across_blocks() {
