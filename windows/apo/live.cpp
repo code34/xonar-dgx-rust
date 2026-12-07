@@ -719,6 +719,53 @@ int run(IMMDevice* source, IMMDevice* sink, UINT seconds) {
     return packets ? 0 : 3;
 }
 }
+// Deliberate, silent exclusive-mode format trial. Not a measurement of
+// effective analog bit depth, and no endpoint settings are changed.
+int probe_pcm(IMMDevice* d, UINT channels, UINT valid) {
+    if ((channels != 2 && channels != 8) || (valid != 16 && valid != 24))
+        throw std::runtime_error("Probe requires 2/8 channels and 16/24 valid bits.");
+    const UINT bits = valid == 24 ? 32 : 16;
+    WAVEFORMATEXTENSIBLE f{};
+    f.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+    f.Format.nChannels = static_cast<WORD>(channels);
+    f.Format.nSamplesPerSec = Rate;
+    f.Format.wBitsPerSample = static_cast<WORD>(bits);
+    f.Format.nBlockAlign = static_cast<WORD>(channels * (bits / 8));
+    f.Format.nAvgBytesPerSec = Rate * f.Format.nBlockAlign;
+    f.Format.cbSize = 22;
+    f.Samples.wValidBitsPerSample = static_cast<WORD>(valid);
+    f.dwChannelMask = channels == 8 ? 0x63f : 3;
+    const GUID pcm = {1,0,0x0010,{0x80,0,0xaa,0,0x38,0x9b,0x71}};
+    f.SubFormat = pcm;
+    auto c = client(d);
+    const HRESULT support = c->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &f.Format, nullptr);
+    if (support != S_OK) {
+        std::printf("Exclusive format not accepted: 0x%08lx\n", static_cast<unsigned long>(support));
+        return 3;
+    }
+    require(c->Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE, 0, 1000000, 0, &f.Format, nullptr),
+        "Initialize exclusive PCM");
+    UINT32 frames = 0;
+    require(c->GetBufferSize(&frames), "PCM buffer size");
+    if (!frames || frames > Rate) throw std::runtime_error("Unexpected probe buffer size.");
+    REFERENCE_TIME reported = 0;
+    const HRESULT latency = c->GetStreamLatency(&reported);
+    ComPtr<IAudioRenderClient> render;
+    require(c->GetService(IID_PPV_ARGS(&render)), "PCM render service");
+    BYTE* bytes = nullptr;
+    require(render->GetBuffer(frames, &bytes), "PCM initial buffer");
+    require(render->ReleaseBuffer(frames, AUDCLNT_BUFFERFLAGS_SILENT), "PCM silence");
+    require(c->Start(), "Start silent PCM trial");
+    AudioStop stop{c.Get()};
+    Sleep(20);
+    require(c->Stop(), "Stop silent PCM trial");
+    stop.client = nullptr;
+    std::printf("PCM trial: %u ch, %u valid / %u container bits, %u frames; opened and started with silence\n",
+        channels, valid, bits, frames);
+    if (SUCCEEDED(latency)) std::printf("Reported maximum stream latency %.3f ms (not measured)\n", reported / 10000.0);
+    return 0;
+}
+
 int wmain(int argc, wchar_t** argv) {
     try {
         if (argc==2 && !std::wcscmp(argv[1],L"--self-test")) {
@@ -750,6 +797,11 @@ int wmain(int argc, wchar_t** argv) {
         require(enumerator->EnumAudioEndpoints(eRender,DEVICE_STATE_ACTIVE,&devices),"Enumerate outputs");
         UINT count=0; require(devices->GetCount(&count),"Endpoint count");
         if (argc==1 || (argc==2&&!std::wcscmp(argv[1],L"--list"))) { list(devices.Get(),count); return 0; }
+        if (argc==5 && !std::wcscmp(argv[1],L"--probe-pcm")) {
+            if (!count) throw std::runtime_error("No active endpoints");
+            return probe_pcm(device(devices.Get(),number(argv[2],count-1)).Get(),
+                number(argv[3],8),number(argv[4],24));
+        }
         if (argc==3 && !std::wcscmp(argv[1],L"--test-71")) {
             if (!count) throw std::runtime_error("No active endpoints");
             SetConsoleCtrlHandler(stop_handler,TRUE);
