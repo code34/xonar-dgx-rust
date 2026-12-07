@@ -4,10 +4,12 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 $source = Get-Content -Raw -Encoding UTF8 (Join-Path $PSScriptRoot '../crates/dgx-installer/src/control.ps1')
-$start = $source.IndexOf('$page = $pages[''Égaliseur'']')
+$eqName = [string][char]0xC9 + 'galiseur'
+$start = $source.IndexOf(('$page = $pages[''' + $eqName + ''']'))
 $end = $source.IndexOf('$page = $pages[''Microphone'']')
 if ($start -lt 0 -or $end -le $start) { throw 'EQ page boundary not found' }
-$pages = @{'Égaliseur' = New-Object Windows.Forms.Panel}
+$pages = @{}
+$pages[$eqName] = New-Object Windows.Forms.Panel
 $muted = [Drawing.Color]::Gray
 $accent = [Drawing.Color]::White
 $currentBands = [int[]]::new(10)

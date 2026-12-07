@@ -749,7 +749,7 @@ mod tests {
         let mut live = LiveDsp::new(8, packed([0; 10], 0, false)).unwrap();
         assert!(live.update(8, packed([0; 10], 0, true)));
         let mut input = [0.0; 480 * 8];
-        for frame in input.chunks_exact_mut(8) {
+        for frame in input.as_chunks_mut::<8>().0 {
             frame[0] = 1.0;
         }
         let mut out = [[0.0; 2]; 480];
