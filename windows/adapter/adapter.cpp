@@ -16,6 +16,27 @@ PDGX_ADAPTER_CONTEXT GetDeviceContext(PDEVICE_OBJECT DeviceObject)
         extension + PORT_CLASS_DEVICE_EXTENSION_SIZE);
 }
 
+// Read the bounded project-owned setting during device start only.
+ULONG DgxReadHeadphoneMode()
+{
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL) return 0;
+    UNICODE_STRING path = RTL_CONSTANT_STRING(L"\\Registry\\Machine\\SOFTWARE\\code34\\XonarDgxRust");
+    UNICODE_STRING name = RTL_CONSTANT_STRING(L"HeadphoneMode");
+    OBJECT_ATTRIBUTES attributes;
+    InitializeObjectAttributes(&attributes, &path, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, nullptr, nullptr);
+    HANDLE key = nullptr;
+    if (!NT_SUCCESS(ZwOpenKey(&key, KEY_QUERY_VALUE, &attributes))) return 0;
+    alignas(KEY_VALUE_PARTIAL_INFORMATION) UCHAR bytes[FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data) + sizeof(ULONG)] = {};
+    ULONG returned = 0, mode = 0;
+    const NTSTATUS status = ZwQueryValueKey(key, &name, KeyValuePartialInformation, bytes, sizeof(bytes), &returned);
+    ZwClose(key);
+    const auto* value = reinterpret_cast<const KEY_VALUE_PARTIAL_INFORMATION*>(bytes);
+    if (NT_SUCCESS(status) && returned >= sizeof(bytes) && value->Type == REG_DWORD && value->DataLength == sizeof(mode)) {
+        RtlCopyMemory(&mode, value->Data, sizeof(mode));
+    }
+    return mode <= 3 ? mode : 0;
+}
+
 NTSTATUS DgxStartDevice(
     PDEVICE_OBJECT DeviceObject,
     PIRP Irp,
@@ -51,6 +72,7 @@ NTSTATUS DgxStartDevice(
     auto* context = GetDeviceContext(DeviceObject);
     RtlZeroMemory(context, sizeof(*context));
     context->PortBase = portBase;
+    context->HeadphoneMode = DgxReadHeadphoneMode();
     context->PortLength = portLength;
     context->Interrupt = interruptDescriptor;
     context->DeviceObject = DeviceObject;
