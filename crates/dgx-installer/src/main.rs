@@ -88,6 +88,7 @@ fn main() {
         Some("control") if args.len() == 1 => control(),
         Some("preflight") if args.len() == 2 => preflight(Path::new(&args[1])),
         Some("status") => status(),
+        Some("apo-status") if args.len() == 1 => native_apo_status(),
         Some("lab-check") => lab_check(),
         Some("install-lab") if args.len() == 3 && args[2] == "--isolated-test-system" => {
             let root = Path::new(&args[1]);
@@ -111,7 +112,7 @@ fn main() {
         }
         Some("restore") | Some("uninstall") => restore_latest(),
         _ => {
-            println!("XonarDgxInstaller [gui | control | status | preflight <folder> | lab-check | backup | install <inf> | install-integrated <folder> | uninstall]");
+            println!("XonarDgxInstaller [gui | control | status | apo-status | preflight <folder> | lab-check | backup | install <inf> | install-integrated <folder> | uninstall]");
             Ok(())
         }
     };
@@ -432,7 +433,7 @@ fn install(inf: &Path, component: Option<&Path>, lab: bool) -> Result<(), String
     }
     verify_published_inf(&staged_inf, &recovery.join("driver-staged.inf"))?;
     if let Some(name) = component_inf {
-        if let Err(error) = verify_component(&name) {
+        if let Err(error) = verify_component(&name, lab) {
             return match restore(&recovery) {
                 Ok(()) => Err(format!(
                     "APO component verification failed ({error}); ASUS restored."
@@ -448,23 +449,47 @@ fn install(inf: &Path, component: Option<&Path>, lab: bool) -> Result<(), String
     Ok(())
 }
 
-fn verify_component(name: &str) -> Result<(), String> {
-    if !valid_published_inf(name) {
+fn native_apo_command(name: &str, lab: bool) -> Result<String, String> {
+    if !name.is_empty() && !valid_published_inf(name) {
         return Err("Invalid component INF.".into());
     }
-    // Query live PnP properties. WMI Win32_PnPSignedDriver can lag a binding
-    // change and incorrectly report IsSigned=false for catalog-signed packages.
-    let command = format!(
-        "$ErrorActionPreference='Stop'; $p=@(Get-PnpDevice -PresentOnly | Where-Object {{$_.InstanceId -like '{}*'}}); if ($p.Count -ne 1) {{ exit 7 }}; $found=@(foreach($node in (Get-PnpDevice -PresentOnly -Class SoftwareComponent)) {{ if($node.Status -ne 'OK') {{ continue }}; $ids=(Get-PnpDeviceProperty -InstanceId $node.InstanceId -KeyName DEVPKEY_Device_HardwareIds -ErrorAction SilentlyContinue).Data; $parent=(Get-PnpDeviceProperty -InstanceId $node.InstanceId -KeyName DEVPKEY_Device_Parent -ErrorAction SilentlyContinue).Data; $inf=(Get-PnpDeviceProperty -InstanceId $node.InstanceId -KeyName DEVPKEY_Device_DriverInfPath -ErrorAction SilentlyContinue).Data; if($ids -contains '{}' -and $parent -eq $p[0].InstanceId -and $inf -eq '{}') {{ $node }} }}); if($found.Count -ne 1) {{ exit 8 }}; 'OK'",
-        ID, COMPONENT_ID, name
-    );
+    let thumbprint = if lab {
+        LAB_CERT.ok_or("Missing embedded lab certificate thumbprint.")?
+    } else {
+        ""
+    };
+    if !thumbprint.is_empty()
+        && (thumbprint.len() != 40 || !thumbprint.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Err("Invalid embedded lab certificate identity.".into());
+    }
+    ps(&format!(
+        "$expectedInf='{name}'; $expectedThumb='{thumbprint}';\n{}",
+        include_str!("native_apo.ps1")
+    ))
+}
+
+fn native_apo_status() -> Result<(), String> {
+    admin()?;
+    println!("{}", native_apo_command("", cfg!(feature = "lab-install"))?);
+    println!("Local registration verified. Actual audio-graph activation requires playback testing.");
+    Ok(())
+}
+
+fn verify_component(name: &str, lab: bool) -> Result<(), String> {
+    let mut last_error = String::new();
     for _ in 0..15 {
-        if ps(&command).is_ok_and(|value| value.trim() == "OK") {
-            return Ok(());
+        match native_apo_command(name, lab) {
+            Ok(value) if value.lines().last() == Some("OK") => {
+                println!("{value}");
+                return Ok(());
+            }
+            Ok(value) => last_error = value,
+            Err(error) => last_error = error,
         }
         std::thread::sleep(std::time::Duration::from_secs(1));
     }
-    Err("Recorded APO component is not active on the DGX parent.".into())
+    Err(format!("Native APO registration verification failed: {last_error}"))
 }
 
 fn read_inf_text(path: &Path) -> Result<String, String> {
