@@ -32,20 +32,13 @@ impl PreparedHeadphone {
         if rate != 48000 || profile.len() != PROFILE_BYTES {
             return None;
         }
-        let mut kernels = [[[0.0_f64; 512]; 2]; 8];
         let mut last_nonzero = 0;
-        for (i, (tap, bytes)) in kernels
-            .iter_mut()
-            .flatten()
-            .flatten()
-            .zip(profile.as_chunks::<8>().0)
-            .enumerate()
-        {
-            *tap = f64::from_le_bytes(*bytes);
+        for (i, bytes) in profile.as_chunks::<8>().0.iter().enumerate() {
+            let tap = f64::from_le_bytes(*bytes);
             if !tap.is_finite() || tap.abs() > 8.0 {
                 return None;
             }
-            if *tap != 0.0 {
+            if tap != 0.0 {
                 last_nonzero = last_nonzero.max(i % 512 + 1);
             }
         }
@@ -55,9 +48,9 @@ impl PreparedHeadphone {
         let eq = StereoEq::new(48000.0, bands)?;
         let output = OutputStage::new(output_headroom_db)?;
         let engine = match last_nonzero {
-            1..=128 => Engine::Short(Box::new(prepare::<128>(&kernels, layout, eq, output)?)),
-            129..=256 => Engine::Medium(Box::new(prepare::<256>(&kernels, layout, eq, output)?)),
-            _ => Engine::Long(Box::new(prepare::<512>(&kernels, layout, eq, output)?)),
+            1..=128 => Engine::Short(Box::new(prepare::<128>(profile, layout, eq, output)?)),
+            129..=256 => Engine::Medium(Box::new(prepare::<256>(profile, layout, eq, output)?)),
+            _ => Engine::Long(Box::new(prepare::<512>(profile, layout, eq, output)?)),
         };
         Some(Self { layout, engine })
     }
@@ -92,15 +85,18 @@ impl PreparedHeadphone {
 }
 
 fn prepare<const TAPS: usize>(
-    source: &[[[f64; 512]; 2]; 8],
+    source: &[u8],
     layout: SurroundLayout,
     eq: StereoEq,
     output: OutputStage,
 ) -> Option<HeadphonePipeline<TAPS>> {
-    let kernels = core::array::from_fn(|ch| {
-        core::array::from_fn(|ear| core::array::from_fn(|tap| source[ch][ear][tap]))
+    let coefficients = source.as_chunks::<8>().0;
+    let kernels = (0..8).map(|ch| {
+        core::array::from_fn(|ear| {
+            core::array::from_fn(|tap| f64::from_le_bytes(coefficients[(ch * 2 + ear) * 512 + tap]))
+        })
     });
-    let mut binaural = Binaural::new(kernels, layout.channels())?;
+    let mut binaural = Binaural::<TAPS>::from_channels(kernels, layout.channels())?;
     binaural.reserve_headroom(0.95)?;
     Some(HeadphonePipeline::new(binaural, eq, output))
 }
@@ -131,6 +127,26 @@ mod tests {
             assert_eq!(output[delay], [0.5, 0.0]);
             assert_eq!(output.iter().map(|frame| frame[0]).sum::<f32>(), 0.5);
         }
+    }
+
+    #[test]
+    fn prepares_full_length_profile_on_small_stack() {
+        let mut profile = vec![0_u8; PROFILE_BYTES];
+        profile[511 * 8..512 * 8].copy_from_slice(&0.5_f64.to_le_bytes());
+        std::thread::Builder::new()
+            .stack_size(128 * 1024)
+            .spawn(move || {
+                let mut dsp = PreparedHeadphone::new(
+                    48000, SurroundLayout::SevenOne, &profile, [FLAT; 10], 0.0
+                ).unwrap();
+                assert_eq!(dsp.taps(), 512);
+                let mut input = vec![0.0; 512 * 8];
+                input[0] = 1.0;
+                let mut output = vec![[0.0; 2]; 512];
+                assert_eq!(dsp.process(&input, &mut output), Some(0));
+                assert_eq!(output[511], [0.5, 0.0]);
+            })
+            .unwrap().join().unwrap();
     }
 
     #[test]
