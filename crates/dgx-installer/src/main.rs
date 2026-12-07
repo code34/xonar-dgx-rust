@@ -142,6 +142,7 @@ fn control() -> Result<(), String> {
             "-Command",
             include_str!("control.ps1"),
         ])
+        .env("DGX_INSTALLER_EXE", env::current_exe().map_err(err)?)
         .status()
         .map_err(err)?;
     if !result.success() {
