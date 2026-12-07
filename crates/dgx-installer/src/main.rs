@@ -423,6 +423,9 @@ fn install(inf: &Path, component: Option<&Path>, lab: bool) -> Result<(), String
     };
     let staged_inf = record_stage(&recovery, &inf, "experimental_inf", "driver-staged.inf")?;
     verify_active_original(&current.0, &original)?;
+    if lab {
+        ps(r#"$ErrorActionPreference='Stop'; $root=[Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine,[Microsoft.Win32.RegistryView]::Registry64); try { $key=$root.CreateSubKey('SOFTWARE\code34\XonarDgxRust'); $key.Dispose() } finally { $root.Dispose() }"#)?;
+    }
     let output = Command::new("pnputil.exe")
         .args(["/add-driver", inf_path, "/install"])
         .output()

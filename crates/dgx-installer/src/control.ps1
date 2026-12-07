@@ -350,7 +350,7 @@ $sound.Add_Click({ Start-Process -FilePath "$env:SystemRoot\System32\control.exe
 [void](Add-Label 'Monitoring matériel et réglage DMA : non exposés tant que routage et stabilité ne sont pas validés.' 32 391 654 55 10 $muted)
 
 $page = $form
-$notice = Add-Label 'Appliquer en volume Windows bas. DAC/PGA : immédiat. DSP : nouveau graphe.' 204 515 662 38 10 $muted
+$notice = Add-Label 'Appliquer en volume Windows bas. Matériel et DSP à chaud (lab).' 204 515 662 38 10 $muted
 $apply = Add-Button 'Appliquer' 640 556 106 34
 $apply.BackColor = $accent
 $apply.ForeColor = $bg
@@ -374,12 +374,16 @@ $apply.Add_Click({
             $bytes = [byte[]]::new(40)
             [Buffer]::BlockCopy($bandValues,0,$bytes,0,40)
             $write.SetValue('EqBands',$bytes,[Microsoft.Win32.RegistryValueKind]::Binary)
+            [int[]]$liveValues = @(1; $processing.SelectedIndex; $slider.Value; $bandValues)
+            $liveBytes = [byte[]]::new(52)
+            [Buffer]::BlockCopy($liveValues,0,$liveBytes,0,52)
+            $write.SetValue('LiveDspSettings',$liveBytes,[Microsoft.Win32.RegistryValueKind]::Binary)
         } finally { $write.Dispose() }
         $script:current = $slider.Value
         $script:currentMode = $modeBox.SelectedIndex
         $script:currentMic = $mic.Value
         $script:currentBalance = $balance.Value
-        $notice.Text = ('Codec confirmé : DAC A/B {0:X2}/{1:X2}, PGA A/B {2:X2}/{3:X2}. DSP : relancer le flux.' -f $codec[0],$codec[1],$codec[2],$codec[3])
+        $notice.Text = ('Codec confirmé : DAC A/B {0:X2}/{1:X2}, PGA A/B {2:X2}/{3:X2}. DSP : paramètres publiés.' -f $codec[0],$codec[1],$codec[2],$codec[3])
     } catch { [void][Windows.Forms.MessageBox]::Show($form,$_.Exception.Message,'Erreur','OK','Error') }
 })
 $pages['Écoute'].Visible = $true

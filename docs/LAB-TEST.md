@@ -1,3 +1,19 @@
+# Version 0.1.14 laboratory update
+
+This update retains the 0.1.13 verified codec controls and Windows 10 global
+COM compatibility. EQ, digital gain and stereo-only direct bypass now use
+one versioned registry snapshot. An event-driven non-real-time registry watcher
+publishes a single atomic settings word to the processing owner. All EQ
+coefficients and gain scalars are prepared at graph lock. Changes crossfade
+over 480 frames (10 ms at 48 kHz), without extra audio buffering, registry I/O,
+allocation or blocking waits on the processing path. The registry watcher is
+disarmed and drained before the APO is destroyed. The installer creates the
+settings key before first binding; uninstall removes the new settings value.
+Actual graph activation, hardware gain response, notification delivery and
+audible transitions must still be verified on a recoverable Windows 10 test OS.
+The GUI's DSP message means that a settings snapshot was published, not that
+every active audio graph acknowledged it.
+
 # Version 0.1.13 laboratory update
 
 The 0.1.13 Windows 10 22H2 **test-signed laboratory** route verifies the signed

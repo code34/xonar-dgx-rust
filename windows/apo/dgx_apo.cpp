@@ -14,7 +14,7 @@
 #include "dgx_profiles.h"
 
 namespace {
-// New local-only COM identity; never register it in HKCR.
+// Project COM identity. Global registration is restricted to the verified Win10 lab installer.
 const GUID kClass = {0xb71d4a28, 0x7c95, 0x4b5f, {0x9a,0x2e,0xd1,0xc6,0x0f,0x88,0x43,0xab}};
 const GUID kFloat = {3,0,0x0010,{0x80,0,0,0xaa,0,0x38,0x9b,0x71}};
 const GUID kPcm = {1,0,0x0010,{0x80,0,0,0xaa,0,0x38,0x9b,0x71}};
@@ -70,6 +70,87 @@ bool configured_eq(float (&gains)[10]) noexcept {
     return active;
 }
 
+// One versioned, atomic registry value is published by the control panel.
+uint64_t pack_settings(bool direct, DWORD db, const float (&gains)[10]) noexcept {
+    uint64_t p = (static_cast<uint64_t>(direct) << 55) | (static_cast<uint64_t>(db) << 50);
+    for (unsigned i = 0; i < 10; ++i) {
+        p |= static_cast<uint64_t>(static_cast<int>(gains[i]) + 12) << (5 * i);
+    }
+    return p;
+}
+
+class LiveSettings {
+    alignas(8) volatile LONG64 published_ = 0;
+    SRWLOCK lock_ = SRWLOCK_INIT;
+    HKEY key_ = nullptr;
+    HANDLE event_ = nullptr;
+    PTP_WAIT wait_ = nullptr;
+    bool closing_ = true;
+
+    void read() noexcept {
+        LONG settings[13]{};
+        DWORD size = sizeof(settings), type = 0;
+        if (RegQueryValueExW(key_, L"LiveDspSettings", nullptr, &type,
+            reinterpret_cast<BYTE*>(settings), &size) != ERROR_SUCCESS ||
+            type != REG_BINARY || size != sizeof(settings) || settings[0] != 1 ||
+            settings[1] < 0 || settings[1] > 1 || settings[2] < 0 || settings[2] > 24) return;
+        float gains[10]{};
+        for (unsigned i = 0; i < 10; ++i) {
+            if (settings[i + 3] < -12 || settings[i + 3] > 12) return;
+            gains[i] = static_cast<float>(settings[i + 3]);
+        }
+        const auto value = pack_settings(settings[1] != 0, static_cast<DWORD>(settings[2]), gains);
+        const auto old = InterlockedExchange64(&published_, static_cast<LONG64>(value));
+        if (static_cast<uint64_t>(old) != value)
+            diagnostic(L"Live settings published", S_OK, static_cast<UINT32>(value), static_cast<UINT32>(value >> 32));
+    }
+    bool arm() noexcept {
+        return RegNotifyChangeKeyValue(key_, FALSE,
+            REG_NOTIFY_CHANGE_LAST_SET | 0x10000000u /* REG_NOTIFY_THREAD_AGNOSTIC */,
+            event_, TRUE) == ERROR_SUCCESS;
+    }
+    static void CALLBACK changed(PTP_CALLBACK_INSTANCE, PVOID context, PTP_WAIT, TP_WAIT_RESULT reason) noexcept {
+        auto* self = static_cast<LiveSettings*>(context);
+        AcquireSRWLockExclusive(&self->lock_);
+        if (!self->closing_ && reason == WAIT_OBJECT_0 && self->arm()) {
+            self->read();
+            SetThreadpoolWait(self->wait_, self->event_, nullptr);
+        }
+        ReleaseSRWLockExclusive(&self->lock_);
+    }
+public:
+    bool start(uint64_t initial) noexcept {
+        stop();
+        InterlockedExchange64(&published_, static_cast<LONG64>(initial));
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\code34\\XonarDgxRust", 0,
+            KEY_QUERY_VALUE | KEY_NOTIFY | KEY_WOW64_64KEY, &key_) != ERROR_SUCCESS) return false;
+        event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        wait_ = event_ ? CreateThreadpoolWait(changed, this, nullptr) : nullptr;
+        if (!wait_) { read(); stop(); return false; }
+        closing_ = false;
+        if (!arm()) { read(); stop(); return false; }
+        read();
+        SetThreadpoolWait(wait_, event_, nullptr);
+        return true;
+    }
+    uint64_t snapshot() noexcept {
+        return static_cast<uint64_t>(InterlockedCompareExchange64(&published_, 0, 0));
+    }
+    void stop() noexcept {
+        AcquireSRWLockExclusive(&lock_);
+        closing_ = true;
+        if (wait_) SetThreadpoolWait(wait_, nullptr, nullptr);
+        ReleaseSRWLockExclusive(&lock_);
+        if (wait_) {
+            WaitForThreadpoolWaitCallbacks(wait_, TRUE);
+            CloseThreadpoolWait(wait_);
+            wait_ = nullptr;
+        }
+        if (key_) { RegCloseKey(key_); key_ = nullptr; }
+        if (event_) { CloseHandle(event_); event_ = nullptr; }
+    }
+};
+
 bool format(IAudioMediaType* type, UNCOMPRESSEDAUDIOFORMAT& f, bool input) noexcept {
     if (!type || FAILED(type->GetUncompressedAudioFormat(&f)) ||
         f.guidFormatType != kFloat || f.dwBytesPerSampleContainer != 4 ||
@@ -100,6 +181,7 @@ class DgxApo final : public IAudioProcessingObject,
     InnerUnknown inner_{this};
     IUnknown* controller_; // borrowed; the outer owns the inner, not vice versa
     DgxContext* context_ = nullptr;
+    LiveSettings settings_;
     std::unique_ptr<float[]> silence_;
     std::unique_ptr<float[]> stereo_;
     UINT32 channels_ = 0;
@@ -113,6 +195,7 @@ class DgxApo final : public IAudioProcessingObject,
     UINT32 processing_errors_ = 0;
 
     void clear() noexcept {
+        settings_.stop();
         dgx_apo_destroy(context_);
         context_ = nullptr;
         silence_.reset();
@@ -301,35 +384,29 @@ public:
             return diagnostic(L"Lock capacity", E_INVALIDARG, cap, out[0]->u32MaxFrameCount);
         const UINT32 ch = a.dwSamplesPerFrame;
         const UINT32 outputCh = b.dwSamplesPerFrame;
-        // Direct is a stereo-only bypass. Never discard surround input.
-        const bool direct = ch == 2 && configured_direct();
-        const DWORD db = direct ? 0 : configured_makeup_db();
-        float gains[10]{};
-        const bool eqActive = !direct && configured_eq(gains);
-        diagnostic(L"DirectStereo", S_OK, direct ? 1u : 0u, ch);
-        const bool useDsp = ch != 2 || db != 0 || eqActive;
-        std::unique_ptr<float[]> stereo;
-        if (outputCh == 8 || (ch == 2 && useDsp)) {
-            stereo.reset(new (std::nothrow) float[cap * 2]{});
-            if (!stereo) return diagnostic(L"Lock stereo allocation", E_OUTOFMEMORY);
+        // Keep a prepared context even when stereo EQ/gain are neutral, so
+        // live controls never need to create an engine on the audio thread.
+        float oldGains[10]{};
+        configured_eq(oldGains);
+        const uint64_t initial = pack_settings(configured_direct(), configured_makeup_db(), oldGains);
+        float flat[10]{};
+        std::unique_ptr<float[]> stereo(new (std::nothrow) float[cap * 2]{});
+        if (!stereo) return diagnostic(L"Lock stereo allocation", E_OUTOFMEMORY);
+        std::unique_ptr<float[]> zero(new (std::nothrow) float[cap * ch]{});
+        if (!zero) return diagnostic(L"Lock silence allocation", E_OUTOFMEMORY);
+        const auto* profile = ch == 6 ? kProfile51 : kProfile71;
+        const size_t size = ch == 6 ? sizeof(kProfile51) : sizeof(kProfile71);
+        diagnostic(L"Lock DSP create enter", S_OK, ch, cap);
+        context_ = dgx_apo_create(48000, ch, a.dwChannelMask, cap, profile, size, flat, 0.0f);
+        diagnostic(L"Lock DSP create return", context_ ? S_OK : E_FAIL, ch, cap);
+        if (!context_) return diagnostic(L"Lock DSP creation", E_FAIL, ch, outputCh);
+        const bool watching = settings_.start(initial);
+        if (dgx_apo_enable_live(context_, settings_.snapshot()) != 0) {
+            clear();
+            return diagnostic(L"Lock live control preparation", E_FAIL);
         }
-        if (useDsp) {
-            std::unique_ptr<float[]> zero(new (std::nothrow) float[cap * ch]{});
-            if (!zero) return diagnostic(L"Lock silence allocation", E_OUTOFMEMORY);
-            const auto* profile = ch == 6 ? kProfile51 : kProfile71;
-            const size_t size = ch == 6 ? sizeof(kProfile51) : sizeof(kProfile71);
-            diagnostic(L"Lock DSP create enter", S_OK, ch, cap);
-            context_ = dgx_apo_create(48000, ch, a.dwChannelMask, cap, profile, size, gains, 0.0f);
-            diagnostic(L"Lock DSP create return", context_ ? S_OK : E_FAIL, ch, cap);
-            if (!context_) return diagnostic(L"Lock DSP creation", E_FAIL, ch, outputCh);
-            if (dgx_apo_set_makeup_gain(context_, static_cast<float>(db)) != 0) {
-                dgx_apo_destroy(context_);
-                context_ = nullptr;
-                return diagnostic(L"Lock gain configuration", E_FAIL, db);
-            }
-            diagnostic(L"Lock gain configuration", S_OK, db, eqActive ? 1u : 0u);
-            silence_ = std::move(zero);
-        }
+        diagnostic(L"Live settings watch", watching ? S_OK : S_FALSE);
+        silence_ = std::move(zero);
         stereo_ = std::move(stereo);
         channels_ = ch;
         output_channels_ = outputCh;
@@ -376,6 +453,8 @@ public:
             std::memmove(binaural, input, n * 2 * sizeof(float));
         } else {
             if (src.u32BufferFlags == BUFFER_SILENT) input = silence_.get();
+            // Single atomic read; the watcher never touches DSP state.
+            (void)dgx_apo_update_live(context_, settings_.snapshot());
             if (dgx_apo_process(context_, input, binaural, n) < 0) {
                 if (processing_errors_ != UINT32_MAX) ++processing_errors_;
                 dst.u32ValidFrameCount = n;

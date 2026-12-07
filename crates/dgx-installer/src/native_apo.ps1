@@ -40,7 +40,7 @@ $globalPaths = @("SOFTWARE\Classes\CLSID\$id","SOFTWARE\Classes\AudioEngine\Audi
 $relativePaths = @("Classes\CLSID\$id","AudioEngine\AudioProcessingObjects\$id")
 if ($action -notin @('verify','register','remove','preflight')) { throw 'Invalid APO action.' }
 $lab = -not [string]::IsNullOrEmpty($expectedThumb)
-if ($action -ne 'verify' -and (-not $lab -or [Environment]::OSVersion.Version.Build -ne 19045)) {
+if ($action -ne 'verify' -and (-not $lab -or (Get-CimInstance Win32_OperatingSystem).BuildNumber -ne '19045')) {
     throw 'Global registration is restricted to the signed Windows 10 22H2 lab route.'
 }
 if ($action -in @('remove','preflight')) {

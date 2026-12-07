@@ -95,6 +95,32 @@ impl StereoEq {
     }
 }
 
+/// Immutable preset coefficients, allocated and computed off the audio thread.
+/// Selection copies ten stable filters; it performs no allocation or trigonometry.
+pub struct EqPresetBank {
+    bands: Vec<[Filter; 25]>,
+}
+impl EqPresetBank {
+    pub fn new(rate: f32, frequencies: [f32; 10], q: f32) -> Option<Self> {
+        let mut bands = Vec::with_capacity(10);
+        for hz in frequencies {
+            let mut presets = [Filter::IDENTITY; 25];
+            for (i, filter) in presets.iter_mut().enumerate() {
+                *filter = Filter::new(rate, Band { hz, q, db: i as f32 - 12.0 })?;
+            }
+            bands.push(presets);
+        }
+        Some(Self { bands })
+    }
+
+    pub fn select(&self, gains: [i8; 10]) -> Option<StereoEq> {
+        if gains.iter().any(|g| !(-12..=12).contains(g)) { return None; }
+        Some(StereoEq {
+            filters: core::array::from_fn(|i| self.bands[i][(gains[i] + 12) as usize]),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,6 +184,15 @@ impl SmoothEq {
             remaining: 0,
             total: 0,
         }
+    }
+
+    pub fn is_transitioning(&self) -> bool { self.target.is_some() }
+
+    pub fn reset(&mut self) {
+        if let Some(target) = self.target.take() { self.current = target; }
+        self.current.reset();
+        self.remaining = 0;
+        self.total = 0;
     }
 
     /// Reject overlapping transitions; the caller can retry at the next block.

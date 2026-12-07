@@ -17,6 +17,8 @@ int32_t dgx_apo_process(DgxContext* context, const float* input, float* output,
 int32_t dgx_apo_reset(DgxContext* context);
 // Non-real-time configuration and telemetry; exclusive context ownership.
 int32_t dgx_apo_set_makeup_gain(DgxContext* context, float db);
+int32_t dgx_apo_enable_live(DgxContext* context, uint64_t packed);
+int32_t dgx_apo_update_live(DgxContext* context, uint64_t packed);
 uint32_t dgx_apo_limited_frames(const DgxContext* context);
 void dgx_apo_destroy(DgxContext* context);
 
