@@ -29,7 +29,7 @@ try {
         if ($LASTEXITCODE -ne 0) { Write-Warning "ETW stop failed; inspect session $session" }
     }
     if (Test-Path -LiteralPath $etl) {
-        & tracerpt.exe $etl -of XML -o (Join-Path $root 'apo.xml') -y
+        & tracerpt.exe $etl -of XML -o (Join-Path $root 'apo.xml') -lr -y
         if ($LASTEXITCODE -ne 0) { Write-Warning 'ETW decode failed; raw ETL preserved' }
     }
     try {
@@ -39,7 +39,18 @@ try {
     } catch {
         $_ | Out-File (Join-Path $root 'code-integrity.txt') -Encoding utf8
     }
+    $traceLines = @()
+    $xmlPath = Join-Path $root 'apo.xml'
+    if (Test-Path -LiteralPath $xmlPath) {
+        $traceLines = @(Select-String -LiteralPath $xmlPath -Pattern 'DGX APO' | ForEach-Object { $_.Line })
+        $traceLines | Set-Content -Encoding utf8 (Join-Path $root 'apo-events.txt')
+    }
+    $lockSuccess = @($traceLines | Where-Object { $_ -match 'DGX APO LockForProcess hr=0x00000000' }).Count
+    $processed = @($traceLines | Where-Object { $_ -match 'DGX APO ProcessedBlocks hr=0x00000000 a=[1-9][0-9]* b=0' }).Count
     @("Test start: $start","DgxLive exit: $liveExit","Provider: $provider",
+        "Successful lock events (all processes): $lockSuccess",
+        "Processing summaries with nonzero blocks and zero errors (all processes): $processed",
+        "Correlate event process and endpoint; these counts alone do not prove physical 7.1.",
         "No provider event does not prove a DLL rejection; correlate with kernel image-load ETW.",
         "Standalone COM success does not prove protected audiodg activation.") |
         Set-Content -Encoding utf8 (Join-Path $root 'summary.txt')
