@@ -47,10 +47,9 @@ public static class DgxCodecControl {
             return h;
         } finally { Marshal.FreeHGlobal(p); }
     }
-    static void Property(SafeFileHandle h, uint verb, byte[] value, uint id = 0) {
+    static void Property(SafeFileHandle h, uint verb, byte[] value) {
         byte[] input = new byte[24];
         Buffer.BlockCopy(new Guid("a3eb9481-31a7-4c58-a72d-8c55d19af260").ToByteArray(),0,input,0,16);
-        Buffer.BlockCopy(BitConverter.GetBytes(id),0,input,16,4);
         Buffer.BlockCopy(BitConverter.GetBytes(verb),0,input,20,4);
         uint returned;
         if (!DeviceIoControl(h, 0x002f0003, input, 24, value, (uint)value.Length, out returned, IntPtr.Zero))
@@ -61,13 +60,6 @@ public static class DgxCodecControl {
         using (SafeFileHandle h = Open(id)) {
             byte[] value = new byte[4];
             Property(h, 1, value);
-            return value;
-        }
-    }
-    public static byte[] Snapshot(string id) {
-        using (SafeFileHandle h = Open(id)) {
-            byte[] value = new byte[32];
-            Property(h, 1, value, 1);
             return value;
         }
     }
@@ -382,19 +374,16 @@ $sound = Add-Button 'Périphériques audio' 32 226 208
 $sound.Add_Click({ Start-Process -FilePath "$env:SystemRoot\System32\control.exe" -ArgumentList 'mmsys.cpl' })
 [void](Add-Label 'Temps réel' 32 286 650 26 12)
 [void](Add-Label 'Pas de visualiseur permanent ni d''accès au registre dans APOProcess. Confirmation DSP limitée à dix secondes. La latence physique reste à mesurer.' 32 318 654 58 10 $muted)
-$diag = Add-Button 'Lire le chemin matériel' 32 384 218 32
+$diag = Add-Button 'Lire le codec' 32 384 218 32
 $diag.Add_Click({
     try {
-        $raw = [DgxCodecControl]::Snapshot($devices[0].InstanceId)
-        $report = ('DAC A/B {0:X2}/{1:X2} ; PGA A/B {2:X2}/{3:X2}' -f $raw[0],$raw[1],$raw[2],$raw[3]) + [Environment]::NewLine
-        $report += ('DAC_CTRL1={0:X2} MCLK={1:X2} SIGNAL={2:X2} DAC_CTRL2={3:X2}' -f $raw[4],$raw[5],$raw[6],$raw[7]) + [Environment]::NewLine
-        $report += ('GPIO={0:X4} DIR={1:X4} ROUTE={2:X4} I2S={3:X4}' -f [BitConverter]::ToUInt32($raw,8),[BitConverter]::ToUInt32($raw,12),[BitConverter]::ToUInt32($raw,16),[BitConverter]::ToUInt32($raw,20)) + [Environment]::NewLine
-        $report += ('PCM FORMAT={0:X2} CHANNELS={1:X2}' -f [BitConverter]::ToUInt32($raw,24),[BitConverter]::ToUInt32($raw,28))
+        $raw = [DgxCodecControl]::Read($devices[0].InstanceId)
+        $report = ('DAC A/B {0:X2}/{1:X2} ; PGA A/B {2:X2}/{3:X2}' -f $raw[0],$raw[1],$raw[2],$raw[3])
         [Windows.Forms.Clipboard]::SetText($report)
-        [void][Windows.Forms.MessageBox]::Show($form,$report + [Environment]::NewLine + 'Copié dans le presse-papiers.','Diagnostic matériel (lecture seule)','OK','Information')
+        [void][Windows.Forms.MessageBox]::Show($form,$report + [Environment]::NewLine + 'Copié dans le presse-papiers.','Diagnostic codec (lecture seule)','OK','Information')
     } catch { [void][Windows.Forms.MessageBox]::Show($form,$_.Exception.Message,'Diagnostic matériel','OK','Error') }
 })
-[void](Add-Label 'Lecture seule des registres du codec et du routage Oxygen ; pas de modification matérielle.' 32 423 654 44 10 $muted)
+[void](Add-Label 'Lecture des quatre niveaux du codec. Diagnostic étendu reporté pour isoler la régression de démarrage.' 32 423 654 44 10 $muted)
 
 $page = $form
 $notice = Add-Label 'Appliquer en volume Windows bas. Matériel et DSP à chaud (lab).' 204 510 680 46 9 $muted

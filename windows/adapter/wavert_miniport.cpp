@@ -287,12 +287,9 @@ static PCCONNECTION_DESCRIPTOR g_DgxTopologyConnections[] = {
 // Private bounded audio-control property; no raw register addresses exposed.
 static const GUID kDgxLevelsProperty = {0xa3eb9481, 0x31a7, 0x4c58, {0xa7,0x2d,0x8c,0x55,0xd1,0x9a,0xf2,0x60}};
 static NTSTATUS DgxLevelsProperty(PPCPROPERTY_REQUEST Request);
-static NTSTATUS DgxPathSnapshotProperty(PPCPROPERTY_REQUEST Request);
 static PCPROPERTY_ITEM g_DgxLevelProperties[] = {
     { &kDgxLevelsProperty, 0, PCPROPERTY_ITEM_FLAG_GET | PCPROPERTY_ITEM_FLAG_SET |
-        PCPROPERTY_ITEM_FLAG_BASICSUPPORT, DgxLevelsProperty },
-    { &kDgxLevelsProperty, 1, PCPROPERTY_ITEM_FLAG_GET |
-        PCPROPERTY_ITEM_FLAG_BASICSUPPORT, DgxPathSnapshotProperty }
+        PCPROPERTY_ITEM_FLAG_BASICSUPPORT, DgxLevelsProperty }
 };
 DEFINE_PCAUTOMATION_TABLE_PROP(g_DgxLevelsAutomation, g_DgxLevelProperties);
 
@@ -461,66 +458,6 @@ public:
         return status;
     }
 
-    // Fixed-size read-only hardware snapshot. No user-supplied register offsets,
-    // destructive status reads, DMA addresses, or output writes.
-    NTSTATUS PathSnapshot(PPCPROPERTY_REQUEST request)
-    {
-        if (KeGetCurrentIrql() != PASSIVE_LEVEL || !m_Context)
-            return STATUS_INVALID_DEVICE_STATE;
-        if (request->Verb & KSPROPERTY_TYPE_BASICSUPPORT) {
-            if (!request->ValueSize) {
-                request->ValueSize = sizeof(ULONG);
-                return STATUS_BUFFER_OVERFLOW;
-            }
-            if (!request->Value || request->ValueSize < sizeof(ULONG))
-                return STATUS_BUFFER_TOO_SMALL;
-            const ULONG flags = KSPROPERTY_TYPE_GET | KSPROPERTY_TYPE_BASICSUPPORT;
-            RtlCopyMemory(request->Value, &flags, sizeof(flags));
-            request->ValueSize = sizeof(flags);
-            return STATUS_SUCCESS;
-        }
-        if (!(request->Verb & KSPROPERTY_TYPE_GET) || (request->Verb & KSPROPERTY_TYPE_SET))
-            return STATUS_INVALID_DEVICE_REQUEST;
-        ULONG result[8] = {};
-        if (!request->ValueSize) {
-            request->ValueSize = sizeof(result);
-            return STATUS_BUFFER_OVERFLOW;
-        }
-        if (!request->Value || request->ValueSize < sizeof(result))
-            return STATUS_BUFFER_TOO_SMALL;
-        auto* context = m_Context;
-        KeWaitForSingleObject(&context->StreamStateMutex, Executive, KernelMode, FALSE, nullptr);
-        NTSTATUS status = STATUS_DEVICE_NOT_READY;
-        if (context->ResourcesValidated && context->HardwareReady &&
-            context->PowerState == PowerDeviceD0 && context->InterruptState.HardwareAccessible) {
-            USHORT gpio = 0, direction = 0, route = 0, serial = 0;
-            UCHAR format = 0, channels = 0;
-            const ULONG levels = dgx_oxygen_read_levels(DgxBuildRegisterIo(context));
-            const ULONG path = dgx_oxygen_read_path(DgxBuildRegisterIo(context));
-            if (levels != MAXULONG && path != MAXULONG &&
-                DgxPortRead16(context->PortBase, context->PortLength, 0xA6, &gpio) &&
-                DgxPortRead16(context->PortBase, context->PortLength, 0xA8, &direction) &&
-                DgxPortRead16(context->PortBase, context->PortLength, 0xC0, &route) &&
-                DgxPortRead16(context->PortBase, context->PortLength, 0x60, &serial) &&
-                DgxPortRead8(context->PortBase, context->PortLength, 0x4B, &format) &&
-                DgxPortRead8(context->PortBase, context->PortLength, 0x43, &channels)) {
-                result[0] = levels;
-                result[1] = path;
-                result[2] = gpio;
-                result[3] = direction;
-                result[4] = route;
-                result[5] = serial;
-                result[6] = format;
-                result[7] = channels;
-                RtlCopyMemory(request->Value, result, sizeof(result));
-                request->ValueSize = sizeof(result);
-                status = STATUS_SUCCESS;
-            } else status = STATUS_IO_DEVICE_ERROR;
-        }
-        KeReleaseMutex(&context->StreamStateMutex, FALSE);
-        return status;
-    }
-
     virtual ~DgxTopologyMiniport()
     {
         if (m_UnknownAdapter != nullptr) {
@@ -633,12 +570,6 @@ static NTSTATUS DgxLevelsProperty(PPCPROPERTY_REQUEST Request)
     if (!Request || !Request->MajorTarget) return STATUS_INVALID_PARAMETER;
     return static_cast<DgxTopologyMiniport*>(
         static_cast<IMiniportTopology*>(Request->MajorTarget))->Levels(Request);
-}
-static NTSTATUS DgxPathSnapshotProperty(PPCPROPERTY_REQUEST Request)
-{
-    if (!Request || !Request->MajorTarget) return STATUS_INVALID_PARAMETER;
-    return static_cast<DgxTopologyMiniport*>(
-        static_cast<IMiniportTopology*>(Request->MajorTarget))->PathSnapshot(Request);
 }
 }
 
@@ -885,15 +816,12 @@ STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::DataRangeIntersection(
     // ranges negotiate the actual discrete channel count; no eight-channel
     // hardware speaker mode is advertised in the baseline build.
     const ULONG channels = supported->MaximumChannels;
-#ifndef DGX_VIRTUAL_HEADPHONE
-    // Keep the baseline stereo and capture fallback unchanged.
     if (channels == 2) {
         return STATUS_NOT_IMPLEMENTED;
     }
-#endif
     if (channels != 6
 #ifdef DGX_VIRTUAL_HEADPHONE
-        && channels != 2 && channels != 8
+        && channels != 8
 #endif
     ) {
         return STATUS_NO_MATCH;
@@ -915,10 +843,10 @@ STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::DataRangeIntersection(
     const ULONG maximumBits = min(
         client->MaximumBitsPerSample, supported->MaximumBitsPerSample);
 
-    // Prefer the hardware's 24-valid-bit samples in a 32-bit transport
-    // container when the intersecting ranges permit it. Retain 16-bit fallback.
-    const ULONG bits = (minimumBits <= 32 && maximumBits >= 32) ? 32 :
-        ((minimumBits <= 16 && maximumBits >= 16) ? 16 : 0);
+    // Prefer 16-bit PCM when both formats intersect; otherwise use the
+    // hardware's 24-valid-bit samples in a 32-bit transport container.
+    const ULONG bits = (minimumBits <= 16 && maximumBits >= 16) ? 16 :
+        ((minimumBits <= 32 && maximumBits >= 32) ? 32 : 0);
     if (bits == 0) {
         return STATUS_NO_MATCH;
     }
@@ -965,8 +893,7 @@ STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::DataRangeIntersection(
         sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
     result->WaveFormatExt.Samples.wValidBitsPerSample =
         static_cast<WORD>(bits == 32 ? 24 : 16);
-    result->WaveFormatExt.dwChannelMask = channels == 8 ? KSAUDIO_SPEAKER_7POINT1_SURROUND :
-        (channels == 6 ? KSAUDIO_SPEAKER_5POINT1 : KSAUDIO_SPEAKER_STEREO);
+    result->WaveFormatExt.dwChannelMask = channels == 8 ? KSAUDIO_SPEAKER_7POINT1_SURROUND : KSAUDIO_SPEAKER_5POINT1;
     result->WaveFormatExt.SubFormat = KSDATAFORMAT_SUBTYPE_PCM;
 
     *ResultantFormatLength = requiredSize;

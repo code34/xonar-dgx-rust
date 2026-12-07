@@ -110,27 +110,6 @@ pub extern "system" fn dgx_oxygen_read_levels(callbacks: DgxRegisterIoCallbacks)
         .unwrap_or(u32::MAX)
 }
 
-/// Fixed diagnostic readback only: never read the clear-on-read IRQ status.
-#[allow(unsafe_code)]
-#[unsafe(no_mangle)]
-pub extern "system" fn dgx_oxygen_read_path(callbacks: DgxRegisterIoCallbacks) -> u32 {
-    let mut c = OxygenController::new(CallbackRegisterIo { callbacks });
-    let regs = [
-        Cs4245Register::DacControl1,
-        Cs4245Register::MclkFrequency,
-        Cs4245Register::SignalSelect,
-        Cs4245Register::DacControl2,
-    ];
-    let mut bytes = [0; 4];
-    for (byte, reg) in bytes.iter_mut().zip(regs) {
-        let Ok(value) = c.read_cs4245_register(reg) else {
-            return u32::MAX;
-        };
-        *byte = value;
-    }
-    u32::from_le_bytes(bytes)
-}
-
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "system" fn dgx_oxygen_set_levels(
