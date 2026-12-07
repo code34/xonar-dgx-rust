@@ -785,20 +785,7 @@ $meterTimer.Add_Tick({
         if ($null -ne $script:meterSession) { $data = $script:meterSession.ReadAndReset() }
         if ($null -ne $script:meterChild -and -not $script:meterChild.Done) {
             $line = $script:meterChild.Last
-            if ($line -match '^METER (-?[0-9.]+) (-?[0-9.]+)
-$buttons['Écoute'].BackColor = $accent
-$buttons['Écoute'].ForeColor = $bg
-try {
-    try {
-        $actual = [DgxCodecControl]::Read($devices[0].InstanceId)
-        $script:codecStatus = ('Codec actuel : DAC A/B {0:X2}/{1:X2}, PGA A/B {2:X2}/{3:X2}.' -f $actual[0],$actual[1],$actual[2],$actual[3])
-    } catch { $script:codecStatus = 'Lecture codec indisponible : ' + $_.Exception.Message }
-    Update-Notice
-    Start-Meters
-    [void]$form.ShowDialog()
-}
-finally { Stop-Mic; Stop-Meters; $meterTimer.Dispose(); Close-DspAck; $ackTimer.Dispose(); $form.Dispose(); $root.Dispose() }
-) {
+            if ($line -match '^METER (-?[0-9.]+) (-?[0-9.]+)$') {
                 $render = [double]::Parse($Matches[1],[Globalization.CultureInfo]::InvariantCulture)
                 $capture = [double]::Parse($Matches[2],[Globalization.CultureInfo]::InvariantCulture)
             }
@@ -821,7 +808,6 @@ finally { Stop-Mic; Stop-Meters; $meterTimer.Dispose(); Close-DspAck; $ackTimer.
         }
     }
 })
-
 $pages['Écoute'].Visible = $true
 $buttons['Écoute'].BackColor = $accent
 $buttons['Écoute'].ForeColor = $bg
@@ -831,6 +817,7 @@ try {
         $script:codecStatus = ('Codec actuel : DAC A/B {0:X2}/{1:X2}, PGA A/B {2:X2}/{3:X2}.' -f $actual[0],$actual[1],$actual[2],$actual[3])
     } catch { $script:codecStatus = 'Lecture codec indisponible : ' + $_.Exception.Message }
     Update-Notice
+    Start-Meters
     [void]$form.ShowDialog()
 }
-finally { Close-DspAck; $ackTimer.Dispose(); $form.Dispose(); $root.Dispose() }
+finally { Stop-Mic; Stop-Meters; $meterTimer.Dispose(); Close-DspAck; $ackTimer.Dispose(); $form.Dispose(); $root.Dispose() }
