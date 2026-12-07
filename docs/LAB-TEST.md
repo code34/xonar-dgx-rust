@@ -123,3 +123,10 @@ Après les essais, depuis le package exact installé :
     .\uninstall_lab.ps1 -ExpectedThumbprint EMPREINTE_CI
 
 Le script restaure ASUS via l'installateur existant, vérifie l'association PnP et refuse de retirer la confiance tant qu'un autre package de pilote utilise ce certificat. Il retire uniquement le certificat du build indiqué, même si importé manuellement auparavant. Le mode test reste inchangé par défaut ; ajouter -ExitTestMode pour le désactiver au prochain démarrage après restauration réussie. Aucun redémarrage forcé. Les entrées COM globales temporaires du diagnostic précédent doivent être retirées séparément avant restauration. Ces scripts sont réservés au laboratoire et ne remplacent pas une image système restaurable.
+
+## Audio control panel (v0.1.11)
+On the isolated lab machine, after installing the matching package, use an administrator PowerShell and run:
+
+    .\XonarDgxInstaller.exe control
+
+The Windows Forms panel saves a digital makeup gain (0 to +24 dB; default 0) in the project-owned HKLM 64-bit software key. It is read at the next APO LockForProcess, not during the real-time callback. Close and reopen audio applications; a new graph may require an audio-service restart. Start with Windows volume low, especially after raising the setting. The +9/+16 dB presets are digital only; not hardware amplifier modes. The optional linked sample-peak guard has no lookahead, and is not an acoustic hearing-safety guarantee. The physical ASUS VOIP / Pro-gaming / Exciter hardware mapping remains unverified and is not changed. The uninstaller removes the gain value after successful restoration. This does not resolve native component-local APO activation; do not retain diagnostic global COM entries between builds.
