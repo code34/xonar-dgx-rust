@@ -211,6 +211,23 @@ impl<I: RegisterIo> OxygenController<I> {
         Ok(())
     }
 
+    /// Reapply the requested DAC attenuation while the physical output is muted.
+    /// No gain above unity and no modification of the microphone PGA or routing.
+    /// A failed transaction or mismatching register readback keeps the caller muted.
+    pub fn reapply_headphone_dac(&mut self, mode: u32, balance: u32) -> bool {
+        if mode > 3 || balance > 48 {
+            return false;
+        }
+        let (a, b) = headphone_dac_pair(mode, balance);
+        self.write_cs4245_register(Cs4245Register::DacAControl, a)
+            .is_ok()
+            && self
+                .write_cs4245_register(Cs4245Register::DacBControl, b)
+                .is_ok()
+            && self.read_cs4245_register(Cs4245Register::DacAControl) == Ok(a)
+            && self.read_cs4245_register(Cs4245Register::DacBControl) == Ok(b)
+    }
+
     pub fn program_dma(
         &mut self,
         channel: DmaChannel,
@@ -819,6 +836,44 @@ mod tests {
         spi_data1: u8,
         delays_us: Vec<u32>,
         delays_ms: Vec<u32>,
+    }
+
+    #[test]
+    fn reapply_exciter_writes_both_dac_registers_before_readback() {
+        let mut controller = OxygenController::new(MockIo::default());
+        assert!(controller.reapply_headphone_dac(3, 24));
+        let io = controller.into_inner();
+        assert_eq!(
+            &io.writes[..8],
+            &[
+                (reg::SPI_DATA1, 0x00),
+                (reg::SPI_DATA2, 0x0a),
+                (reg::SPI_DATA3, 0x9e),
+                (reg::SPI_CONTROL, CS4245_SPI_CONTROL),
+                (reg::SPI_DATA1, 0x00),
+                (reg::SPI_DATA2, 0x0b),
+                (reg::SPI_DATA3, 0x9e),
+                (reg::SPI_CONTROL, CS4245_SPI_CONTROL),
+            ]
+        );
+    }
+
+    #[test]
+    fn reapply_dac_preserves_requested_attenuation_and_rejects_bad_readback() {
+        let mut controller = OxygenController::new(MockIo {
+            spi_data1: 0x20,
+            ..MockIo::default()
+        });
+        assert!(controller.reapply_headphone_dac(1, 24));
+        assert!(!controller.reapply_headphone_dac(3, 24));
+    }
+
+    #[test]
+    fn reapply_dac_rejects_invalid_settings_without_writes() {
+        let mut controller = OxygenController::new(MockIo::default());
+        assert!(!controller.reapply_headphone_dac(4, 24));
+        assert!(!controller.reapply_headphone_dac(3, 49));
+        assert!(controller.into_inner().writes.is_empty());
     }
 
     impl Default for MockIo {
