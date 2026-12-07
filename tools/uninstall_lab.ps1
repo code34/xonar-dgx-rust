@@ -34,7 +34,14 @@ foreach ($store in @('TrustedPublisher','Root')) {
     $path = "Cert:\LocalMachine\$store\$thumb"
     if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
 }
-Write-Host 'ASUS binding verified; this package certificate removed from both machine stores.'
+$settings = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine,[Microsoft.Win32.RegistryView]::Registry64)
+try {
+    $audio = $settings.OpenSubKey('SOFTWARE\code34\XonarDgxRust',$true)
+    if ($null -ne $audio) {
+        try { $audio.DeleteValue('MakeupGainDb',$false) } finally { $audio.Dispose() }
+    }
+} finally { $settings.Dispose() }
+Write-Host 'ASUS binding verified; this package certificate and experimental gain setting removed.'
 if ($ExitTestMode) {
     & bcdedit.exe /set testsigning off
     if ($LASTEXITCODE -ne 0) { throw 'ASUS restored; disabling test signing failed' }
