@@ -15,10 +15,10 @@ use std::{mem, ptr, slice};
 
 pub struct DgxContext {
     dsp: Option<PreparedHeadphone>,
-    alternate: Option<PreparedHeadphone>,
+    alternates: [Option<PreparedHeadphone>;3],
     alternate_scratch: Vec<[f32;2]>,
-    profile_mix: f32,
-    profile_target: f32,
+    profile_active: usize,
+    profile_next: usize,
     profile_warm: u32,
     profile_ramp: u32,
     channels: usize,
@@ -464,10 +464,10 @@ pub unsafe extern "C" fn dgx_apo_create(
     }
     Box::into_raw(Box::new(DgxContext {
         dsp,
-        alternate: None,
+        alternates: [None,None,None],
         alternate_scratch: Vec::new(),
-        profile_mix: 0.0,
-        profile_target: 0.0,
+        profile_active: 0,
+        profile_next: 0,
         profile_warm: 0,
         profile_ramp: 0,
         channels: channels as usize,
@@ -577,17 +577,28 @@ pub unsafe extern "C" fn dgx_apo_live_settled(context: *const DgxContext) -> u64
 /// Exclusively owned context before streaming, profile valid for len bytes.
 #[no_mangle]
 pub unsafe extern "C" fn dgx_apo_prepare_alternate(context: *mut DgxContext, profile: *const u8, len: usize) -> i32 {
-    if !aligned(context) || profile.is_null() || len != PROFILE_BYTES { return -1; }
+    unsafe { dgx_apo_prepare_profile(context,1,profile,len) }
+}
+
+/// Add a measured anatomical profile, slot 1..=3. Control-thread only.
+/// # Safety
+/// Exclusively owned context before enabling live processing; profile valid for len bytes.
+#[no_mangle]
+pub unsafe extern "C" fn dgx_apo_prepare_profile(context:*mut DgxContext,index:u32,profile:*const u8,len:usize)->i32 {
+    if !aligned(context) || profile.is_null() || len!=PROFILE_BYTES || !(1..=3).contains(&index) {return -1;}
     let ctx=unsafe { &mut *context };
-    if ctx.live.is_some() || ctx.alternate.is_some() { return -1; }
+    let slot=index as usize-1;
+    if ctx.live.is_some() || ctx.alternates[slot].is_some() {return -1;}
     let Some(primary)=ctx.dsp.as_ref() else { return -1; };
     let layout=if primary.channels()==6 { SurroundLayout::FiveOne } else { SurroundLayout::SevenOne };
     let flat=[Band { hz:1000.0,q:1.0,db:0.0 };10];
     let data=unsafe { slice::from_raw_parts(profile,len) };
     let Some(alternate)=PreparedHeadphone::new(48000,layout,data,flat,0.0) else { return -1; };
-    if ctx.alternate_scratch.try_reserve_exact(ctx.max_frames).is_err() { return -1; }
-    ctx.alternate_scratch.resize(ctx.max_frames,[0.0;2]);
-    ctx.alternate=Some(alternate);
+    if ctx.alternate_scratch.is_empty() {
+        if ctx.alternate_scratch.try_reserve_exact(ctx.max_frames).is_err() {return -1;}
+        ctx.alternate_scratch.resize(ctx.max_frames,[0.0;2]);
+    }
+    ctx.alternates[slot]=Some(alternate);
     0
 }
 
@@ -598,28 +609,25 @@ pub unsafe extern "C" fn dgx_apo_prepare_alternate(context: *mut DgxContext, pro
 #[no_mangle]
 pub unsafe extern "C" fn dgx_apo_update_scene(context: *mut DgxContext, word: u64) -> i32 {
     const SPEAKER_MASK: u64 = (1 << 58) - 1;
-    if !aligned(context) || word >> 63 != 0 || !valid_scene(word & SPEAKER_MASK) {
+    if !aligned(context) || !valid_scene(word & SPEAKER_MASK) {
         return -1;
     }
     let ctx = unsafe { &mut *context };
-    let target=if word & (1<<62)!=0 { 1.0 } else { 0.0 };
-    if target!=0.0 && ctx.alternate.is_none() { return -1; }
+    let target=(word>>62) as usize;
+    if target!=0 && (ctx.alternates[target-1].is_none() || ctx.live.is_none()) {return -1;}
     if let Some(scene) = &mut ctx.scene {
         if !scene.update(word & SPEAKER_MASK & !(1<<57)) {
             return -1;
         }
     }
-    if target != ctx.profile_target {
-        ctx.profile_target=target;
+    // Finish an existing crossfade before accepting another target. At
+    // most two FIR engines execute, even during rapid repeated requests.
+    if ctx.profile_active==ctx.profile_next && target!=ctx.profile_active {
+        if target==0 {if let Some(d)=&mut ctx.dsp {d.reset();}}
+        else if let Some(d)=&mut ctx.alternates[target-1] {d.reset();}
+        ctx.profile_next=target;
+        ctx.profile_warm=512;
         ctx.profile_ramp=TRANSITION_FRAMES;
-        if ctx.profile_mix==target { ctx.profile_warm=0; ctx.profile_ramp=0; }
-        else if ctx.profile_mix==0.0 || ctx.profile_mix==1.0 {
-            // Warm the inactive convolution for its entire finite history,
-            // while the current profile continues playing with no latency.
-            if target==1.0 { if let Some(d)=&mut ctx.alternate { d.reset(); } }
-            else if let Some(d)=&mut ctx.dsp { d.reset(); }
-            ctx.profile_warm=512;
-        } else { ctx.profile_warm=0; }
     }
     ctx.adaptive.set_enabled(!ctx.expansion_scratch.is_empty() && word & (1<<57)!=0);
     ctx.scene_word = word;
@@ -636,7 +644,7 @@ pub unsafe extern "C" fn dgx_apo_scene_settled(context: *const DgxContext) -> u6
         return u64::MAX;
     }
     let ctx = unsafe { &*context };
-    if ctx.profile_warm!=0 || ctx.profile_ramp!=0 || !ctx.adaptive.settled() || !ctx.room.settled() || ctx.scene.as_ref().is_some_and(|scene| scene.settled().is_none()) {
+    if ctx.profile_active!=(ctx.scene_word>>62) as usize || ctx.profile_warm!=0 || ctx.profile_ramp!=0 || !ctx.adaptive.settled() || !ctx.room.settled() || ctx.scene.as_ref().is_some_and(|scene| scene.settled().is_none()) {
         u64::MAX
     } else {
         ctx.scene_word
@@ -773,28 +781,36 @@ pub unsafe extern "C" fn dgx_apo_process(
             }
         }
         let overloads = if ctx.live.is_some() {
-            if let Some(alternate)=&mut ctx.alternate {
-                let ratio=alternate.front_reference_gain()/dsp.front_reference_gain();
-                if ctx.profile_mix==1.0 && ctx.profile_target==1.0 && ctx.profile_ramp==0 {
-                    if !alternate.process_unclipped(spatial_input,output) { return -1; }
-                    for frame in output.iter_mut() { for v in frame { *v *= ratio; } }
-                } else {
-                    if !dsp.process_unclipped(spatial_input,output) { return -1; }
-                    if ctx.profile_warm!=0 || ctx.profile_ramp!=0 || ctx.profile_mix!=0.0 {
-                        let other=&mut ctx.alternate_scratch[..frames];
-                        if !alternate.process_unclipped(spatial_input,other) { return -1; }
-                        for (a,b) in output.iter_mut().zip(other.iter()) {
-                            if ctx.profile_warm!=0 { ctx.profile_warm-=1; }
-                            else if ctx.profile_ramp!=0 {
-                                ctx.profile_mix+=(ctx.profile_target-ctx.profile_mix)/ctx.profile_ramp as f32;
-                                ctx.profile_ramp-=1;
-                                if ctx.profile_ramp==0 { ctx.profile_mix=ctx.profile_target; }
-                            }
-                            for (v,w) in a.iter_mut().zip(b) { *v += (*w*ratio-*v)*ctx.profile_mix; }
-                        }
-                    }
+            let reference=dsp.front_reference_gain();
+            let active=ctx.profile_active;
+            let next=ctx.profile_next;
+            // Relative reference level is fixed per profile and shared by
+            // both ears. No normalization from individual audio blocks.
+            if active==0 {
+                if !dsp.process_unclipped(spatial_input,output) {return -1;}
+            } else {
+                let Some(engine)=&mut ctx.alternates[active-1] else {return -1;};
+                if !engine.process_unclipped(spatial_input,output) {return -1;}
+                let ratio=engine.front_reference_gain()/reference;
+                for f in output.iter_mut() {for v in f {*v*=ratio;}}
+            }
+            if next!=active {
+                let other=&mut ctx.alternate_scratch[..frames];
+                let engine=if next==0 {&mut *dsp}
+                    else {let Some(e)=&mut ctx.alternates[next-1] else {return -1;}; e};
+                if !engine.process_unclipped(spatial_input,other) {return -1;}
+                let ratio=engine.front_reference_gain()/reference;
+                for (a,b) in output.iter_mut().zip(other.iter()) {
+                    let mix=if ctx.profile_warm!=0 {
+                        ctx.profile_warm-=1; 0.0
+                    } else if ctx.profile_ramp!=0 {
+                        ctx.profile_ramp-=1;
+                        1.0-ctx.profile_ramp as f32/TRANSITION_FRAMES as f32
+                    } else {1.0};
+                    for (v,w) in a.iter_mut().zip(b) {*v+=(*w*ratio-*v)*mix;}
                 }
-            } else if !dsp.process_unclipped(spatial_input, output) { return -1; }
+                if ctx.profile_warm==0 && ctx.profile_ramp==0 {ctx.profile_active=next;}
+            }
             0 // final output stage owns overload protection
         } else {
             let Some(n) = dsp.process(spatial_input, output) else { return -1; };
@@ -854,8 +870,9 @@ pub unsafe extern "C" fn dgx_apo_reset(context: *mut DgxContext) -> i32 {
     if let Some(dsp) = &mut ctx.dsp {
         dsp.reset();
     }
-    if let Some(alternate)=&mut ctx.alternate { alternate.reset(); }
-    ctx.profile_mix=ctx.profile_target;
+    for alternate in ctx.alternates.iter_mut().flatten() {alternate.reset();}
+    ctx.profile_active=(ctx.scene_word>>62) as usize;
+    ctx.profile_next=ctx.profile_active;
     ctx.profile_ramp=0;
     ctx.profile_warm=0;
     if let Some(scene) = &mut ctx.scene {
@@ -1275,6 +1292,39 @@ mod tests {
 
     // Observational timing only: CI scheduling and CPU differ from the
     // physical DGX host, so don't declare a realtime deadline from this test.
+    #[test]
+    fn four_profile_bank_switches_and_queues_rapid_requests() {
+        let gains=[0.0;10];
+        let profile=|kernel:usize| {
+            let mut p=vec![0_u8;PROFILE_BYTES];
+            for k in [kernel,3] {p[k*4096..k*4096+8].copy_from_slice(&0.5_f64.to_le_bytes());}
+            p
+        };
+        let a=profile(0); let b=profile(1); let c=profile(0); let d=profile(1);
+        let mut input=[0.0_f32;960]; for f in input.chunks_exact_mut(2){f[0]=0.1;}
+        let mut out=[0.0_f32;960];
+        unsafe {
+            let ctx=dgx_apo_create(48000,2,3,480,a.as_ptr(),a.len(),gains.as_ptr(),0.0);
+            assert!(!ctx.is_null());
+            for (i,p) in [b,c,d].iter().enumerate(){assert_eq!(dgx_apo_prepare_profile(ctx,(i+1) as u32,p.as_ptr(),p.len()),0);}
+            assert_eq!(dgx_apo_enable_live(ctx,packed([0;10],0,false)),0);
+            assert_eq!(dgx_apo_update_scene(ctx,1<<62),0);
+            assert!(dgx_apo_process(ctx,input.as_ptr(),out.as_mut_ptr(),480)>=0);
+            assert_eq!(dgx_apo_update_scene(ctx,3<<62),0);
+            for _ in 0..7 {
+                assert_eq!(dgx_apo_update_scene(ctx,3<<62),0);
+                assert!(dgx_apo_process(ctx,input.as_ptr(),out.as_mut_ptr(),480)>=0);
+            }
+            assert_eq!(dgx_apo_scene_settled(ctx),3<<62);
+            assert!(out[958].abs()<1e-6 && out[959]>0.05);
+            assert_eq!(dgx_apo_update_scene(ctx,2<<62),0);
+            for _ in 0..3{assert!(dgx_apo_process(ctx,input.as_ptr(),out.as_mut_ptr(),480)>=0);}
+            assert_eq!(dgx_apo_scene_settled(ctx),2<<62);
+            assert!(out[958]>0.05 && out[959].abs()<1e-6);
+            dgx_apo_destroy(ctx);
+        }
+    }
+
     #[test]
     fn measured_live_graph_timing_with_room_meter_and_profile_transition() {
         let (Some(a),Some(b))=(std::env::var_os("DGX_MEASURED_PROFILE"),std::env::var_os("DGX_ALTERNATE_PROFILE")) else {return;};
