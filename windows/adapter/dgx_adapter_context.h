@@ -56,6 +56,7 @@ typedef struct _DGX_ADAPTER_CONTEXT {
     CM_PARTIAL_RESOURCE_DESCRIPTOR Interrupt;
     BOOLEAN ResourcesValidated;
     ULONG HeadphoneMode;
+    ULONG HeadphoneOutput; // 0 front (existing baseline), 1 rear; next graph
     ULONG DacBalance;
     ULONG MicGain;
     ULONG MicSource;
