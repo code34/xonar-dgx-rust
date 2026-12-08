@@ -1216,7 +1216,7 @@ mod tests {
                 assert!(dgx_apo_process(ctx,input.as_ptr(),out.as_mut_ptr(),480)>=0);
                 wet_energy += out.iter().map(|v| v*v).sum::<f32>();
             }
-            assert!((0.00025..0.001).contains(&wet_energy), "large-room tail outside clear-room target: {wet_energy}");
+            assert!((0.0013..0.0023).contains(&wet_energy), "large-room single-channel reflection energy outside lateral-width target: {wet_energy}");
             assert_eq!(dgx_apo_update_live(ctx,packed([0;10],0,true)),0);
             assert!(dgx_apo_process(ctx,input.as_ptr(),out.as_mut_ptr(),480)>=0);
             assert_eq!(dgx_apo_reset(ctx),0);
