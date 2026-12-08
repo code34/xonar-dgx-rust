@@ -325,7 +325,7 @@ $currentBands = [int[]]::new(10)
 $currentSpatial = 100
 $currentScene = [uint64]0
 function Test-SceneWord([uint64]$word) {
-    if (($word -shr 60) -ne 0) { return $false }
+    if (($word -shr 61) -ne 0) { return $false }
     for ($i=0; $i -lt 8; $i++) {
         $angle = ($word -shr (7*$i)) -band 31
         if ($angle -ge 24 -or ($i -eq 3 -and $angle -ne 0)) { return $false }
@@ -501,9 +501,16 @@ function Add-Meter([int]$kind,$x,$y,$w,$h) {
     $page.Controls.Add($meter)
     $meter
 }
-$outputMeter = Add-Meter 0 32 505 655 116
+$limiterCheck = New-Object Windows.Forms.CheckBox
+$limiterCheck.Text = 'Limiteur dynamique (désactiver pour comparaison à faible gain)'
+$limiterCheck.Location = New-Object Drawing.Point(32,495)
+$limiterCheck.Size = New-Object Drawing.Size(655,26)
+$limiterCheck.Checked = (($currentScene -shr 60) -band 1) -eq 0
+$page.Controls.Add($limiterCheck)
+$outputMeter = Add-Meter 0 32 523 655 110
 function Update-DirectUi {
     $slider.Enabled = ($processing.SelectedIndex -eq 0)
+    $limiterCheck.Enabled = ($processing.SelectedIndex -eq 0)
 }
 $processing.Add_SelectedIndexChanged({ Update-DirectUi })
 Update-DirectUi
@@ -746,6 +753,7 @@ function Get-SceneWord {
     if ($sceneEnable.Checked) { $word = $word -bor ([uint64]1 -shl 56) }
     if ($sceneExpand.Checked) { $word = $word -bor ([uint64]1 -shl 57) }
     $word = $word -bor ([uint64]$roomBox.SelectedIndex -shl 58)
+    if (-not $limiterCheck.Checked) { $word = $word -bor ([uint64]1 -shl 60) }
     if (-not (Test-SceneWord $word)) { throw 'Configuration des enceintes invalide.' }
     return [uint64]$word
 }
@@ -824,6 +832,10 @@ $apply.Add_Click({
     catch {
         [void][Windows.Forms.MessageBox]::Show($form,$_.Exception.Message,'Profil EQ','OK','Error')
         return
+    }
+    if ($processing.SelectedIndex -eq 0 -and -not $limiterCheck.Checked) {
+        $answer = [Windows.Forms.MessageBox]::Show($form,'Sans limiteur, les dépassements sont écrêtés et peuvent déformer le son. Réduisez le gain DSP et le volume du casque avant de continuer.','Comparaison sans limiteur','OKCancel','Warning')
+        if ($answer -ne 'OK') { return }
     }
     if ($slider.Value -gt $current -or $modeBox.SelectedIndex -ne $currentMode -or $mic.Value -gt $currentMic -or $balance.Value -ne $currentBalance -or @($script:eqSliders | Where-Object { $_.Value -gt 0 }).Count -gt 0) {
         $answer = [Windows.Forms.MessageBox]::Show($form,'Le niveau peut augmenter fortement. Baissez le volume Windows avant de continuer.','Réglages audio','OKCancel','Warning')
