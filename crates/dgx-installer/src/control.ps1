@@ -47,9 +47,10 @@ public static class DgxCodecControl {
             return h;
         } finally { Marshal.FreeHGlobal(p); }
     }
-    static void Property(SafeFileHandle h, uint verb, byte[] value) {
+    static void Property(SafeFileHandle h, uint verb, byte[] value, uint propertyId = 0) {
         byte[] input = new byte[24];
         Buffer.BlockCopy(new Guid("a3eb9481-31a7-4c58-a72d-8c55d19af260").ToByteArray(),0,input,0,16);
+        Buffer.BlockCopy(BitConverter.GetBytes(propertyId),0,input,16,4);
         Buffer.BlockCopy(BitConverter.GetBytes(verb),0,input,20,4);
         uint returned;
         if (!DeviceIoControl(h, 0x002f0003, input, 24, value, (uint)value.Length, out returned, IntPtr.Zero))
@@ -61,6 +62,32 @@ public static class DgxCodecControl {
             byte[] value = new byte[4];
             Property(h, 1, value);
             return value;
+        }
+    }
+    public static byte[] ReadPlaybackPath(string id) {
+        using (SafeFileHandle h = Open(id)) {
+            byte[] value = new byte[32];
+            Property(h, 1, value, 1);
+            if (BitConverter.ToUInt32(value,0)!=1) throw new InvalidOperationException("Unknown playback snapshot version.");
+            return value;
+        }
+    }
+    public static int ReadMicSource(string id) {
+        using (SafeFileHandle h = Open(id)) {
+            byte[] actual = new byte[4];
+            Property(h, 1, actual, 2);
+            int source = BitConverter.ToInt32(actual,0);
+            if (source < 0 || source > 1) throw new InvalidOperationException("Unknown microphone input.");
+            return source;
+        }
+    }
+    public static void SelectMicSource(string id, int source) {
+        if (source < 0 || source > 1) throw new ArgumentOutOfRangeException();
+        using (SafeFileHandle h = Open(id)) {
+            Property(h, 2, BitConverter.GetBytes(source), 2);
+            byte[] actual = new byte[4];
+            Property(h, 1, actual, 2);
+            if (BitConverter.ToInt32(actual,0) != source) throw new InvalidOperationException("Microphone source readback differs.");
         }
     }
     public static byte[] Apply(string id, int mode, int balance, int mic) {
@@ -292,9 +319,19 @@ $current = 0
 $currentMode = 0
 $currentDirect = 0
 $currentMic = 24
+$currentMicSource = 0
 $currentBalance = 24
 $currentBands = [int[]]::new(10)
 $currentSpatial = 100
+$currentScene = [uint64]0
+function Test-SceneWord([uint64]$word) {
+    if (($word -shr 58) -ne 0) { return $false }
+    for ($i=0; $i -lt 8; $i++) {
+        $angle = ($word -shr (7*$i)) -band 31
+        if ($angle -ge 24 -or ($i -eq 3 -and $angle -ne 0)) { return $false }
+    }
+    return $true
+}
 function Read-Setting($key,$name,$default,$maximum) {
     if ($null -eq $key) { return $default }
     $v = $key.GetValue($name,$default)
@@ -308,6 +345,7 @@ if ($null -ne $key) {
         $currentMode = Read-Setting $key 'HeadphoneMode' 0 3
         $currentDirect = Read-Setting $key 'DirectStereo' 0 1
         $currentMic = Read-Setting $key 'MicGainCode' 24 48
+        $currentMicSource = Read-Setting $key 'MicSource' 0 1
         $currentBalance = Read-Setting $key 'DacBalanceCode' 24 48
         $blob = $key.GetValue('EqBands',$null)
         if ($blob -is [byte[]] -and $blob.Length -eq 40) {
@@ -316,14 +354,15 @@ if ($null -ne $key) {
             if (@($decoded | Where-Object { $_ -lt -12 -or $_ -gt 12 }).Count -eq 0) { $currentBands = $decoded }
         }
         $live = $key.GetValue('LiveDspSettings',$null)
-        if ($live -is [byte[]] -and ($live.Length -eq 52 -or $live.Length -eq 68 -or $live.Length -eq 72)) {
+        if ($live -is [byte[]] -and ($live.Length -eq 52 -or $live.Length -eq 68 -or $live.Length -eq 72 -or $live.Length -eq 80)) {
             $decoded = [int[]]::new(13)
             [Buffer]::BlockCopy($live,0,$decoded,0,52)
-            if ((($live.Length -eq 52 -and $decoded[0] -eq 1) -or ($live.Length -eq 68 -and $decoded[0] -eq 2) -or ($live.Length -eq 72 -and $decoded[0] -eq 3 -and [BitConverter]::ToInt32($live,68) -ge 0 -and [BitConverter]::ToInt32($live,68) -le 100)) -and $decoded[1] -ge 0 -and $decoded[1] -le 1 -and $decoded[2] -ge 0 -and $decoded[2] -le 24 -and @($decoded[3..12] | Where-Object { $_ -lt -12 -or $_ -gt 12 }).Count -eq 0) {
+            if ((($live.Length -eq 52 -and $decoded[0] -eq 1) -or ($live.Length -eq 68 -and $decoded[0] -eq 2) -or ((($live.Length -eq 72 -and $decoded[0] -eq 3) -or ($live.Length -eq 80 -and $decoded[0] -eq 4 -and (Test-SceneWord ([BitConverter]::ToUInt64($live,72))))) -and [BitConverter]::ToInt32($live,68) -ge 0 -and [BitConverter]::ToInt32($live,68) -le 100)) -and $decoded[1] -ge 0 -and $decoded[1] -le 1 -and $decoded[2] -ge 0 -and $decoded[2] -le 24 -and @($decoded[3..12] | Where-Object { $_ -lt -12 -or $_ -gt 12 }).Count -eq 0) {
                 $currentDirect = $decoded[1]
                 $current = $decoded[2]
                 $currentBands = [int[]]$decoded[3..12]
-                if ($decoded[0] -eq 3) { $currentSpatial = [BitConverter]::ToInt32($live,68) }
+                if ($decoded[0] -ge 3) { $currentSpatial = [BitConverter]::ToInt32($live,68) }
+                if ($decoded[0] -eq 4) { $currentScene = [BitConverter]::ToUInt64($live,72) }
             }
         }
     } finally { $key.Dispose() }
@@ -402,7 +441,7 @@ $page = $sidebar
 [void](Add-Label 'AUDIO CONTROL' 22 84 135 22 9 $muted)
 $pages = @{}
 $buttons = @{}
-$names = @('Écoute','Égaliseur','Microphone','Scène','Système')
+$names = @('Écoute','Égaliseur','Microphone','Scène','Enceintes','Système')
 for ($i=0; $i -lt $names.Count; $i++) {
     $name = $names[$i]
     $b = Add-Button $name 12 (140+48*$i) 150 40
@@ -549,7 +588,16 @@ $flat.Add_Click({ Set-EqPreset 0 })
 
 $page = $pages['Microphone']
 [void](Add-Label 'Microphone' 30 23 650 38 25)
-[void](Add-Label 'Capture et communication, indépendantes de la sortie audio.' 32 67 650 25 10 $muted)
+[void](Add-Label 'Entrée physique' 32 67 200 25 11)
+$micSource = New-Object Windows.Forms.ComboBox
+$micSource.Location = New-Object Drawing.Point(250,64)
+$micSource.Size = New-Object Drawing.Size(437,28)
+$micSource.DropDownStyle = 'DropDownList'
+[void]$micSource.Items.AddRange(@('Micro arrière','Micro façade'))
+try { $currentMicSource = [DgxCodecControl]::ReadMicSource($devices[0].InstanceId) }
+catch { Write-Warning ('Entrée micro non confirmée : ' + $_.Exception.Message) }
+$micSource.SelectedIndex = $currentMicSource
+$page.Controls.Add($micSource)
 [void](Add-Label 'Gain matériel de capture · PGA CS4245' 32 110 500 25 12)
 $micDisplay = Add-Label ("{0:+0.0;-0.0;0.0} dB" -f (($currentMic-24)/2)) 550 105 136 32 16 $accent
 $mic = Add-Track 28 142 658 50 0 48 $currentMic 12
@@ -566,7 +614,8 @@ $stopMic.Enabled = $false
 $inputSettings = Add-Button 'Entrées' 558 432 128
 $inputSettings.Add_Click({ Start-Process -FilePath "$env:SystemRoot\System32\control.exe" -ArgumentList 'mmsys.cpl,,1' })
 $micResult = Add-Label 'Test en mémoire vive. Casque uniquement ; baissez le volume Windows.' 32 482 655 100 10 $muted
-[void](Add-Label 'AEC non implémentée. Le retour est logiciel (latence WASAPI), pas un sidetone matériel.' 32 595 655 34 9 $muted)
+$measureMic = Add-Button 'Mesurer capture 5 s' 32 590 200
+[void](Add-Label 'Retour logiciel WASAPI, sans annulation d''écho ni sidetone matériel.' 242 595 445 34 9 $muted)
 $script:micChild = $null
 function Verified-Diagnostic {
     $exe = Join-Path ([IO.Path]::GetDirectoryName($env:DGX_INSTALLER_EXE)) 'diagnostics\DgxLive.exe'
@@ -577,22 +626,24 @@ function Verified-Diagnostic {
 }
 function Stop-Mic {
     if ($null -ne $script:micChild) { $script:micChild.Dispose(); $script:micChild = $null }
-    $test.Enabled = $true; $monitor.Enabled = $true; $stopMic.Enabled = $false
+    $test.Enabled = $true; $monitor.Enabled = $true; $measureMic.Enabled = $true; $stopMic.Enabled = $false
     $returnLevel.Enabled = $true
 }
-function Start-Mic([bool]$live) {
+function Start-Mic([bool]$live,[bool]$measureOnly=$false) {
     if ($null -ne $script:micChild) { return }
+    if ($micSource.SelectedIndex -ne $currentMicSource) { $micResult.Text = 'Appliquez le changement d''entrée avant le test.'; return }
     $answer = [Windows.Forms.MessageBox]::Show($form,'Utilisez uniquement un casque, volume Windows bas. Le test ouvre le micro. Aucun fichier audio ne sera écrit.','Retour micro','OKCancel','Warning')
     if ($answer -ne 'OK') { return }
     try {
         $exe = Verified-Diagnostic
-        $arg = if ($live) { "--monitor-mic $($returnLevel.Value) $PID" } else { "--replay-mic $($returnLevel.Value)" }
+        $arg = if ($measureOnly) { "--test-mic" } elseif ($live) { "--monitor-mic $($returnLevel.Value) $PID" } else { "--replay-mic $($returnLevel.Value)" }
         $script:micChild = New-Object DgxChild($exe,$arg)
-        $test.Enabled = $false; $monitor.Enabled = $false; $stopMic.Enabled = $true; $returnLevel.Enabled = $false
-        $micResult.Text = if ($live) { 'Retour logiciel actif (30 s maximum). Parlez normalement.' } else { 'Parlez pendant cinq secondes ; réécoute automatique ensuite.' }
+        $test.Enabled = $false; $monitor.Enabled = $false; $measureMic.Enabled = $false; $stopMic.Enabled = $true; $returnLevel.Enabled = $false
+        $micResult.Text = if ($measureOnly) { 'Mesure du signal de capture pendant cinq secondes, sans retour.' } elseif ($live) { 'Retour logiciel actif (30 s maximum). Parlez normalement.' } else { 'Parlez pendant cinq secondes ; réécoute automatique ensuite.' }
     } catch { Stop-Mic; $micResult.Text = $_.Exception.Message }
 }
 $test.Add_Click({ Start-Mic $false })
+$measureMic.Add_Click({ Start-Mic $false $true })
 $monitor.Add_Click({ Start-Mic $true })
 $stopMic.Add_Click({ Stop-Mic; $micResult.Text = 'Retour arrêté.' })
 
@@ -605,6 +656,95 @@ $spatial = Add-Track 28 142 658 52 0 100 $currentSpatial 25
 $spatial.Add_ValueChanged({ $spatialDisplay.Text = $spatial.Value.ToString() + ' %' })
 [void](Add-Label '100 % : HRTF SADIE II. 0 % : mixage sans HRTF. Direct ignore ce réglage. Le dosage ne crée pas de nouveaux canaux.' 32 204 655 46 10 $muted)
 $sceneMeter = Add-Meter 2 32 260 655 350
+
+$page = $pages['Enceintes']
+[void](Add-Label 'Enceintes virtuelles' 30 23 650 38 25)
+[void](Add-Label 'Déplacement des canaux avant HRTF · indépendant de Dolby.' 32 67 655 30 10 $muted)
+$sceneEnable = New-Object Windows.Forms.CheckBox
+$sceneEnable.Text = 'Activer le Virtual Speaker Shifter'
+$sceneEnable.Location = New-Object Drawing.Point(32,108)
+$sceneEnable.Size = New-Object Drawing.Size(650,30)
+$sceneEnable.Checked = (($currentScene -shr 56) -band 1) -ne 0
+$page.Controls.Add($sceneEnable)
+$sceneExpand = New-Object Windows.Forms.CheckBox
+$sceneExpand.Text = 'Expansion de la paire avant vers 7.1'
+$sceneExpand.Location = New-Object Drawing.Point(32,146)
+$sceneExpand.Size = New-Object Drawing.Size(650,30)
+$sceneExpand.Checked = (($currentScene -shr 57) -band 1) -ne 0
+$page.Controls.Add($sceneExpand)
+[void](Add-Label 'Canal à déplacer' 32 191 650 26 12)
+$sceneSpeaker = Add-Combo 32 222 655
+[void]$sceneSpeaker.Items.AddRange([object[]]@('Avant gauche (FL)','Avant droite (FR)','Centre (FC)','Caisson (LFE)','Arrière gauche (BL)','Arrière droite (BR)','Latéral gauche (SL)','Latéral droite (SR)'))
+$script:sceneAngles = [int[]]::new(8)
+$script:sceneDistances = [int[]]::new(8)
+for ($i=0; $i -lt 8; $i++) {
+    $record = ($currentScene -shr (7*$i)) -band 127
+    $script:sceneAngles[$i] = [int]($record -band 31)
+    $script:sceneDistances[$i] = [int]($record -shr 5)
+}
+[void](Add-Label 'Décalage angulaire (par pas de 15°)' 32 273 500 26 12)
+$angleLabel = Add-Label '0°' 550 269 136 32 16 $accent
+$sceneAngle = Add-Track 28 305 658 50 -12 11 0 3
+[void](Add-Label 'Distance relative · atténuation par canal' 32 360 500 26 12)
+$distanceLabel = Add-Label '0 dB' 550 356 136 32 16 $accent
+$sceneDistance = Add-Track 28 392 658 50 0 3 0 1
+$script:sceneLoading = $false
+function Update-SceneEditor {
+    $i = $sceneSpeaker.SelectedIndex
+    if ($i -lt 0) { return }
+    $script:sceneLoading = $true
+    try {
+        $code = $script:sceneAngles[$i]
+        $sceneAngle.Value = if ($code -ge 12) { $code - 24 } else { $code }
+        $sceneAngle.Enabled = $i -ne 3
+        $sceneDistance.Value = $script:sceneDistances[$i]
+        $angleLabel.Text = ('{0:+0;-0;0}°' -f ($sceneAngle.Value*15))
+        $distanceLabel.Text = ('{0} dB' -f (-3*$sceneDistance.Value))
+    } finally { $script:sceneLoading = $false }
+}
+$sceneSpeaker.Add_SelectedIndexChanged({ Update-SceneEditor })
+$sceneAngle.Add_ValueChanged({
+    if (-not $script:sceneLoading -and $sceneSpeaker.SelectedIndex -ge 0 -and $sceneSpeaker.SelectedIndex -ne 3) {
+        $script:sceneAngles[$sceneSpeaker.SelectedIndex] = ($sceneAngle.Value+24)%24
+    }
+    $angleLabel.Text = ('{0:+0;-0;0}°' -f ($sceneAngle.Value*15))
+})
+$sceneDistance.Add_ValueChanged({
+    if (-not $script:sceneLoading -and $sceneSpeaker.SelectedIndex -ge 0) {
+        $script:sceneDistances[$sceneSpeaker.SelectedIndex] = $sceneDistance.Value
+    }
+    $distanceLabel.Text = ('{0} dB' -f (-3*$sceneDistance.Value))
+})
+$sceneSpeaker.SelectedIndex = 0
+$rotateLeft = Add-Button 'Rotation +15°' 32 458 205
+$rotateRight = Add-Button 'Rotation -15°' 247 458 205
+$resetScene = Add-Button 'Réinitialiser' 462 458 225
+$rotateLeft.Add_Click({
+    for ($i=0; $i -lt 8; $i++) { if ($i -ne 3) { $script:sceneAngles[$i] = ($script:sceneAngles[$i]+1)%24 } }
+    Update-SceneEditor
+})
+$rotateRight.Add_Click({
+    for ($i=0; $i -lt 8; $i++) { if ($i -ne 3) { $script:sceneAngles[$i] = ($script:sceneAngles[$i]+23)%24 } }
+    Update-SceneEditor
+})
+$resetScene.Add_Click({
+    $script:sceneAngles = [int[]]::new(8)
+    $script:sceneDistances = [int[]]::new(8)
+    $sceneExpand.Checked = $false
+    Update-SceneEditor
+})
+function Get-SceneWord {
+    $word = [uint64]0
+    for ($i=0; $i -lt 8; $i++) {
+        $record = [uint64]($script:sceneAngles[$i] -bor ($script:sceneDistances[$i] -shl 5))
+        $word = $word -bor ($record -shl (7*$i))
+    }
+    if ($sceneEnable.Checked) { $word = $word -bor ([uint64]1 -shl 56) }
+    if ($sceneExpand.Checked) { $word = $word -bor ([uint64]1 -shl 57) }
+    if (-not (Test-SceneWord $word)) { throw 'Configuration des enceintes invalide.' }
+    return [uint64]$word
+}
+[void](Add-Label 'Appliquer : transition à chaud. Positif = rotation vers la gauche. En mode Direct / flux stéréo natif, le Shifter est sans effet. Expansion : graphe 7.1 uniquement, sans création de LFE.' 32 510 655 94 10 $muted)
 
 $page = $pages['Système']
 [void](Add-Label 'Système' 30 23 650 38 25)
@@ -624,7 +764,24 @@ $diag.Add_Click({
         [void][Windows.Forms.MessageBox]::Show($form,$report + [Environment]::NewLine + 'Copié dans le presse-papiers.','Diagnostic codec (lecture seule)','OK','Information')
     } catch { [void][Windows.Forms.MessageBox]::Show($form,$_.Exception.Message,'Diagnostic matériel','OK','Error') }
 })
-[void](Add-Label 'Lecture des quatre niveaux du codec. Diagnostic étendu reporté pour isoler la régression de démarrage.' 32 423 654 44 10 $muted)
+[void](Add-Label 'Lecture des niveaux du codec, sans changement de réglage.' 32 423 654 44 10 $muted)
+$pathDiag = Add-Button 'Lire le chemin de lecture' 32 474 272 32
+$pathDiag.Add_Click({
+    try {
+        $raw = [DgxCodecControl]::ReadPlaybackPath($devices[0].InstanceId)
+        $report = @(
+            ('DAC A/B={0:X2}/{1:X2} PGA A/B={2:X2}/{3:X2}' -f $raw[4],$raw[5],$raw[6],$raw[7])
+            ('DAC_CTRL1={0:X2} MCLK={1:X2} SIGNAL={2:X2} DAC_CTRL2={3:X2}' -f $raw[8],$raw[9],$raw[10],$raw[11])
+            ('CHIP_ID={0:X2} POWER={1:X2} ADC_CTRL={2:X2} ANALOG_IN={3:X2}' -f $raw[12],$raw[13],$raw[14],$raw[15])
+            ('GPIO_DATA={0:X4} GPIO_DIR={1:X4} ROUTE={2:X4} I2S={3:X4}' -f [BitConverter]::ToUInt16($raw,16),[BitConverter]::ToUInt16($raw,18),[BitConverter]::ToUInt16($raw,20),[BitConverter]::ToUInt16($raw,22))
+            ('CHANNELS={0:X2} PLAY_FORMAT={1:X2} FUNCTION={2:X2} MISC={3:X2}' -f $raw[24],$raw[25],$raw[26],$raw[27])
+            ('Requested mode={0} balance={1} mic={2} mic source={3}' -f $raw[28],$raw[29],$raw[30],$raw[31])
+        ) -join [Environment]::NewLine
+        [Windows.Forms.Clipboard]::SetText($report)
+        [void][Windows.Forms.MessageBox]::Show($form,$report + [Environment]::NewLine + 'Copié dans le presse-papiers.','Lecture matérielle (aucune modification)','OK','Information')
+    } catch { [void][Windows.Forms.MessageBox]::Show($form,$_.Exception.Message,'Diagnostic matériel','OK','Error') }
+})
+[void](Add-Label 'Relevé de configuration pendant la lecture. Ne mesure ni la tension analogique ni le gain de l''amplificateur.' 32 513 654 58 10 $muted)
 
 $page = $form
 $notice = Add-Label 'Appliquer en volume Windows bas. Matériel et DSP à chaud (lab).' 204 640 680 46 9 $muted
@@ -693,11 +850,12 @@ $apply.Add_Click({
     try {
         $write = $root.CreateSubKey($keyName)
         try {
-            [int[]]$liveValues = @(3; $processing.SelectedIndex; $slider.Value; $bandValues)
-            $liveBytes = [byte[]]::new(72)
+            [int[]]$liveValues = @(4; $processing.SelectedIndex; $slider.Value; $bandValues)
+            $liveBytes = [byte[]]::new(80)
             [Buffer]::BlockCopy($liveValues,0,$liveBytes,0,52)
             if ($ackAvailable) { [Buffer]::BlockCopy($token,0,$liveBytes,52,16) }
             [Buffer]::BlockCopy([BitConverter]::GetBytes([int]$spatial.Value),0,$liveBytes,68,4)
+            [Buffer]::BlockCopy([BitConverter]::GetBytes([uint64](Get-SceneWord)),0,$liveBytes,72,8)
             $write.SetValue('LiveDspSettings',$liveBytes,[Microsoft.Win32.RegistryValueKind]::Binary)
             $script:current = $slider.Value
             $script:currentDirect = $processing.SelectedIndex
@@ -737,6 +895,18 @@ $apply.Add_Click({
             } finally { $write.Dispose() }
         } catch { $script:codecStatus += ' Sauvegarde incomplète.' }
     } catch { $script:codecStatus = 'Codec : non confirmé : ' + $_.Exception.Message }
+    try {
+        $requestedSource = $micSource.SelectedIndex
+        $actualSource = [DgxCodecControl]::ReadMicSource($devices[0].InstanceId)
+        if ($actualSource -ne $requestedSource) {
+            [DgxCodecControl]::SelectMicSource($devices[0].InstanceId,$requestedSource)
+        }
+        $script:currentMicSource = $requestedSource
+        $write = $root.CreateSubKey($keyName)
+        try { $write.SetValue('MicSource',[int]$currentMicSource,[Microsoft.Win32.RegistryValueKind]::DWord) }
+        finally { $write.Dispose() }
+        $micResult.Text = 'Entrée micro confirmée : ' + $micSource.SelectedItem
+    } catch { $micResult.Text = 'Entrée micro non confirmée. Fermez les applications de capture et réessayez : ' + $_.Exception.Message }
     Update-Notice
 })
 
@@ -802,7 +972,8 @@ $meterTimer.Add_Tick({
             $text = $script:micChild.Result
             if ($text) { $micResult.Text = $text.Replace('MIC_REPLAY','Réécoute terminée.') }
             $code = $script:micChild.ExitCode
-            if ($code -ne 0) { $micResult.Text = 'Test non concluant (' + $code + ') : ' + $text }
+            if ($code -eq 4) { $micResult.Text = 'Signal absent ou très faible : ' + $text }
+            elseif ($code -ne 0) { $micResult.Text = 'Test non concluant (' + $code + ') : ' + $text }
             elseif (-not $text) { $micResult.Text = 'Test terminé.' }
             Stop-Mic
         }

@@ -76,9 +76,11 @@ pub extern "system" fn dgx_oxygen_initialize(
     mode: u32,
     balance: u32,
     mic_gain: u32,
+    mic_source: u32,
 ) -> u32 {
+    if mic_source > 1 { return 0; }
     let mut controller = OxygenController::new(CallbackRegisterIo { callbacks });
-    match controller.initialize_dgx_with_settings(mode, balance, mic_gain) {
+    match controller.initialize_dgx_with_input(mode, balance, mic_gain, mic_source == 1) {
         Ok(_) => 1,
         Err(SpiError::Timeout) => 0,
         Err(SpiError::UnexpectedDeviceId) => 2,
@@ -108,6 +110,53 @@ pub extern "system" fn dgx_oxygen_read_levels(callbacks: DgxRegisterIoCallbacks)
     read_levels(&mut c)
         .map(u32::from_le_bytes)
         .unwrap_or(u32::MAX)
+}
+
+// Fixed read-only codec playback snapshot. No register selector is supplied
+// by user mode. SPI read commands do not change codec configuration.
+// Serialized with stream and power changes by the caller.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "system" fn dgx_oxygen_read_playback_path(callbacks: DgxRegisterIoCallbacks) -> u32 {
+    let mut c = OxygenController::new(CallbackRegisterIo { callbacks });
+    let mut result = [0; 4];
+    for (i, reg) in [
+        Cs4245Register::DacControl1,
+        Cs4245Register::MclkFrequency,
+        Cs4245Register::SignalSelect,
+        Cs4245Register::DacControl2,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let Ok(value) = c.read_cs4245_register(reg) else {
+            return u32::MAX;
+        };
+        result[i] = value;
+    }
+    u32::from_le_bytes(result)
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "system" fn dgx_oxygen_read_codec_state(callbacks: DgxRegisterIoCallbacks) -> u32 {
+    let mut c = OxygenController::new(CallbackRegisterIo { callbacks });
+    let mut result = [0; 4];
+    for (i, reg) in [
+        Cs4245Register::ChipId,
+        Cs4245Register::PowerControl,
+        Cs4245Register::AdcControl,
+        Cs4245Register::AnalogInput,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let Ok(value) = c.read_cs4245_register(reg) else {
+            return u32::MAX;
+        };
+        result[i] = value;
+    }
+    u32::from_le_bytes(result)
 }
 
 #[allow(unsafe_code)]
@@ -201,6 +250,40 @@ pub extern "system" fn dgx_oxygen_select_output(
         return 0;
     }
     1
+}
+
+/// Reapply the configured headphone attenuation with analog output disabled.
+/// Caller holds the stream-state mutex and keeps the output disabled on failure.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "system" fn dgx_oxygen_reapply_headphone(
+    callbacks: DgxRegisterIoCallbacks,
+    mode: u32,
+    balance: u32,
+) -> u32 {
+    let mut controller = OxygenController::new(CallbackRegisterIo { callbacks });
+    u32::from(controller.reapply_headphone_dac(mode, balance))
+}
+
+/// Return the physical microphone mux selection, not the cached setting.
+/// No arbitrary register offsets or raw port access.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "system" fn dgx_oxygen_read_mic_source(callbacks: DgxRegisterIoCallbacks) -> u32 {
+    let mut c = OxygenController::new(CallbackRegisterIo { callbacks });
+    match c.read_cs4245_register(Cs4245Register::AnalogInput) {
+        Ok(v) if v & 7 == 0 => 0,
+        Ok(v) if v & 7 == 2 => 1,
+        _ => u32::MAX,
+    }
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "system" fn dgx_oxygen_select_mic(callbacks: DgxRegisterIoCallbacks, source: u32) -> u32 {
+    if source > 1 { return 0; }
+    let mut c = OxygenController::new(CallbackRegisterIo { callbacks });
+    u32::from(c.select_microphone(source == 1))
 }
 
 /// Apply the CS4245 ADC speed-family and MCLK settings for a supported rate.

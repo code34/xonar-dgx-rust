@@ -5,6 +5,7 @@ use dgx_dsp::{
     eq::{Band, EqPresetBank, SmoothEq, StereoEq},
     pipeline::SurroundLayout,
     prepared::{PreparedHeadphone, PROFILE_BYTES},
+    speaker_shifter::{valid_scene, SpeakerShifter},
     OutputStage,
 };
 use std::{mem, ptr, slice};
@@ -17,6 +18,9 @@ pub struct DgxContext {
     max_frames: usize,
     makeup: Option<StereoMakeup>,
     live: Option<Box<LiveDsp>>,
+    scene: Option<SpeakerShifter>,
+    scene_word: u64,
+    scene_scratch: Vec<f32>,
 }
 
 // Linked sample-peak protection, no lookahead or processing allocations.
@@ -393,6 +397,15 @@ pub unsafe extern "C" fn dgx_apo_create(
         Some(dsp)
     };
     let makeup = eq.as_ref().and_then(|_| StereoMakeup::new(0.0));
+    let scene = SpeakerShifter::new(channels as usize);
+    let mut scene_scratch = Vec::new();
+    if scene.is_some() {
+        let count = max_frames as usize * channels as usize;
+        if scene_scratch.try_reserve_exact(count).is_err() {
+            return ptr::null_mut();
+        }
+        scene_scratch.resize(count, 0.0);
+    }
     Box::into_raw(Box::new(DgxContext {
         dsp,
         channels: channels as usize,
@@ -401,6 +414,9 @@ pub unsafe extern "C" fn dgx_apo_create(
         max_frames: max_frames as usize,
         makeup,
         live: None,
+        scene,
+        scene_word: 0,
+        scene_scratch,
     }))
 }
 
@@ -485,6 +501,40 @@ pub unsafe extern "C" fn dgx_apo_live_settled(context: *const DgxContext) -> u64
     })
 }
 
+/// Update the independent virtual-speaker word at a block boundary.
+/// No heap allocation or device/registry I/O.
+/// # Safety
+/// Exclusively owned valid context; no concurrent calls.
+#[no_mangle]
+pub unsafe extern "C" fn dgx_apo_update_scene(context: *mut DgxContext, word: u64) -> i32 {
+    if !aligned(context) || !valid_scene(word) {
+        return -1;
+    }
+    let ctx = unsafe { &mut *context };
+    if let Some(scene) = &mut ctx.scene {
+        if !scene.update(word) {
+            return -1;
+        }
+    }
+    ctx.scene_word = word;
+    0
+}
+
+/// Return the settled scene snapshot or UINT64_MAX during a transition.
+/// A native stereo graph records settings but does not apply the 5.1/7.1 shifter.
+/// # Safety
+/// Exclusively owned valid context; no concurrent calls.
+#[no_mangle]
+pub unsafe extern "C" fn dgx_apo_scene_settled(context: *const DgxContext) -> u64 {
+    if !aligned(context) {
+        return u64::MAX;
+    }
+    let ctx = unsafe { &*context };
+    ctx.scene
+        .as_ref()
+        .map_or(ctx.scene_word, |scene| scene.settled().unwrap_or(u64::MAX))
+}
+
 /// Read gain-reduction telemetry from the processing owner or after streaming has stopped.
 /// # Safety
 /// Context must be a live, exclusively owned handle. No concurrent processing.
@@ -545,7 +595,20 @@ pub unsafe extern "C" fn dgx_apo_process(
     let input = unsafe { slice::from_raw_parts(input, in_len) };
     let output = unsafe { slice::from_raw_parts_mut(output.cast::<[f32; 2]>(), frames) };
     let overloads = if let Some(dsp) = &mut ctx.dsp {
-        let Some(overloads) = dsp.process(input, output) else {
+        let spatial_input = if let Some(scene) = &mut ctx.scene {
+            if scene.bypass() {
+                input
+            } else {
+                let scratch = &mut ctx.scene_scratch[..in_len];
+                if !scene.process(input, scratch) {
+                    return -1;
+                }
+                scratch
+            }
+        } else {
+            input
+        };
+        let Some(overloads) = dsp.process(spatial_input, output) else {
             return -1;
         };
         if let Some(live) = &mut ctx.live {
@@ -586,6 +649,9 @@ pub unsafe extern "C" fn dgx_apo_reset(context: *mut DgxContext) -> i32 {
     let ctx = unsafe { &mut *context };
     if let Some(dsp) = &mut ctx.dsp {
         dsp.reset();
+    }
+    if let Some(scene) = &mut ctx.scene {
+        scene.reset();
     }
     if let Some(eq) = &mut ctx.eq {
         eq.reset();

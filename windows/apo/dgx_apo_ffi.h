@@ -21,6 +21,8 @@ int32_t dgx_apo_enable_live(DgxContext* context, uint64_t packed);
 int32_t dgx_apo_update_live(DgxContext* context, uint64_t packed);
 // Audio owner only, after a successful non-empty block. UINT64_MAX if not settled.
 uint64_t dgx_apo_live_settled(const DgxContext* context);
+int32_t dgx_apo_update_scene(DgxContext* context, uint64_t word);
+uint64_t dgx_apo_scene_settled(const DgxContext* context);
 uint32_t dgx_apo_limited_frames(const DgxContext* context);
 void dgx_apo_destroy(DgxContext* context);
 

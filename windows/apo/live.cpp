@@ -509,7 +509,8 @@ int monitor_mic(IMMDeviceEnumerator* e, UINT level, DWORD parent) {
     require(render->GetBuffer(size, &initial), "Monitor initial buffer");
     require(render->ReleaseBuffer(size, AUDCLNT_BUFFERFLAGS_SILENT), "Monitor initial silence");
     const float gain = float(level) * 0.0025f;
-    UINT64 under = 0, over = 0, captured = 0;
+    UINT64 under = 0, over = 0, captured = 0, rendered = 0;
+    double peak = 0.0, sum = 0.0;
     Mmcss mmcss;
     require(cap->Start(), "Start monitor capture");
     AudioStop cs{cap.Get()};
@@ -532,6 +533,10 @@ int monitor_mic(IMMDeviceEnumerator* e, UINT level, DWORD parent) {
                 reinterpret_cast<const float*>(bytes);
             for (UINT32 i=0; i<frames; ++i) {
                 Frame frame = capture_frame(pcm ? pcm + i*f->nChannels : nullptr, f->nChannels);
+                for (float v : frame) {
+                    peak = (std::max)(peak, std::abs(double(v)));
+                    sum += double(v)*v;
+                }
                 if (!q.push(frame)) ++over;
             }
             captured += frames;
@@ -552,10 +557,15 @@ int monitor_mic(IMMDeviceEnumerator* e, UINT level, DWORD parent) {
                 pcm[i*2] = frame[0]*gain; pcm[i*2+1] = frame[1]*gain;
             }
             require(render->ReleaseBuffer(available, 0), "Monitor render release");
+            rendered += available;
         }
     }
-    std::printf("MIC_MONITOR frames=%llu underflow=%llu overflow=%llu\n", captured, under, over);
-    return captured ? 0 : 3;
+    std::printf("MIC_MONITOR frames=%llu rendered=%llu peak=%.1f dBFS rms=%.1f dBFS underflow=%llu overflow=%llu\n",
+        captured, rendered, 20.0*std::log10((std::max)(peak,1e-8)),
+        20.0*std::log10((std::max)(captured ? std::sqrt(sum/(2.0*double(captured))) : 0.0,1e-8)), under, over);
+    if (!captured || !rendered) return 3;
+    if (peak < 0.0000316228) { std::puts("MIC_NO_SIGNAL: peak below -90 dBFS"); return 4; }
+    return 0;
 }
 
 // Explicit operator-initiated measurement and optional RAM-only playback.
@@ -623,11 +633,13 @@ int test_mic(IMMDeviceEnumerator* enumerator, bool replay = false, UINT level = 
         20.0*std::log10((std::max)(samples ? std::sqrt(sum/double(samples)) : 0.0,1e-8)),
         near_full, discontinuities);
     std::fflush(stdout);
+    if (!frames) return 3;
+    if (peak < 0.0000316228) { std::puts("MIC_NO_SIGNAL: peak below -90 dBFS; replay skipped"); return 4; }
     if (replay && !recorded.empty()) {
         std::puts("MIC_REPLAY"); std::fflush(stdout);
         replay_mic(enumerator, recorded, f->nSamplesPerSec, level);
     }
-    return frames ? 0 : 3;
+    return 0;
 }
 
 int run(IMMDevice* source, IMMDevice* sink, UINT seconds) {
@@ -751,6 +763,53 @@ int run(IMMDevice* source, IMMDevice* sink, UINT seconds) {
     return packets ? 0 : 3;
 }
 }
+// Deliberate, silent exclusive-mode format trial. Not a measurement of
+// effective analog bit depth, and no endpoint settings are changed.
+int probe_pcm(IMMDevice* d, UINT channels, UINT valid) {
+    if ((channels != 2 && channels != 8) || (valid != 16 && valid != 24))
+        throw std::runtime_error("Probe requires 2/8 channels and 16/24 valid bits.");
+    const UINT bits = valid == 24 ? 32 : 16;
+    WAVEFORMATEXTENSIBLE f{};
+    f.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+    f.Format.nChannels = static_cast<WORD>(channels);
+    f.Format.nSamplesPerSec = Rate;
+    f.Format.wBitsPerSample = static_cast<WORD>(bits);
+    f.Format.nBlockAlign = static_cast<WORD>(channels * (bits / 8));
+    f.Format.nAvgBytesPerSec = Rate * f.Format.nBlockAlign;
+    f.Format.cbSize = 22;
+    f.Samples.wValidBitsPerSample = static_cast<WORD>(valid);
+    f.dwChannelMask = channels == 8 ? 0x63f : 3;
+    const GUID pcm = {1,0,0x0010,{0x80,0,0xaa,0,0x38,0x9b,0x71}};
+    f.SubFormat = pcm;
+    auto c = client(d);
+    const HRESULT support = c->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &f.Format, nullptr);
+    if (support != S_OK) {
+        std::printf("Exclusive format not accepted: 0x%08lx\n", static_cast<unsigned long>(support));
+        return 3;
+    }
+    require(c->Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE, 0, 1000000, 0, &f.Format, nullptr),
+        "Initialize exclusive PCM");
+    UINT32 frames = 0;
+    require(c->GetBufferSize(&frames), "PCM buffer size");
+    if (!frames || frames > Rate) throw std::runtime_error("Unexpected probe buffer size.");
+    REFERENCE_TIME reported = 0;
+    const HRESULT latency = c->GetStreamLatency(&reported);
+    ComPtr<IAudioRenderClient> render;
+    require(c->GetService(IID_PPV_ARGS(&render)), "PCM render service");
+    BYTE* bytes = nullptr;
+    require(render->GetBuffer(frames, &bytes), "PCM initial buffer");
+    require(render->ReleaseBuffer(frames, AUDCLNT_BUFFERFLAGS_SILENT), "PCM silence");
+    require(c->Start(), "Start silent PCM trial");
+    AudioStop stop{c.Get()};
+    Sleep(20);
+    require(c->Stop(), "Stop silent PCM trial");
+    stop.client = nullptr;
+    std::printf("PCM trial: %u ch, %u valid / %u container bits, %u frames; opened and started with silence\n",
+        channels, valid, bits, frames);
+    if (SUCCEEDED(latency)) std::printf("Reported maximum stream latency %.3f ms (not measured)\n", reported / 10000.0);
+    return 0;
+}
+
 int wmain(int argc, wchar_t** argv) {
     try {
         if (argc==2 && !std::wcscmp(argv[1],L"--self-test")) {
@@ -782,6 +841,11 @@ int wmain(int argc, wchar_t** argv) {
         require(enumerator->EnumAudioEndpoints(eRender,DEVICE_STATE_ACTIVE,&devices),"Enumerate outputs");
         UINT count=0; require(devices->GetCount(&count),"Endpoint count");
         if (argc==1 || (argc==2&&!std::wcscmp(argv[1],L"--list"))) { list(devices.Get(),count); return 0; }
+        if (argc==5 && !std::wcscmp(argv[1],L"--probe-pcm")) {
+            if (!count) throw std::runtime_error("No active endpoints");
+            return probe_pcm(device(devices.Get(),number(argv[2],count-1)).Get(),
+                number(argv[3],8),number(argv[4],24));
+        }
         if (argc==3 && !std::wcscmp(argv[1],L"--test-71")) {
             if (!count) throw std::runtime_error("No active endpoints");
             SetConsoleCtrlHandler(stop_handler,TRUE);

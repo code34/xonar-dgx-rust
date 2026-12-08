@@ -76,6 +76,7 @@ NTSTATUS DgxStartDevice(
     context->HeadphoneMode = DgxReadSetting(L"HeadphoneMode", 0, 3);
     context->DacBalance = DgxReadSetting(L"DacBalanceCode", 24, 48);
     context->MicGain = DgxReadSetting(L"MicGainCode", 24, 48);
+    context->MicSource = DgxReadSetting(L"MicSource", 0, 1);
     context->PortLength = portLength;
     context->Interrupt = interruptDescriptor;
     context->DeviceObject = DeviceObject;

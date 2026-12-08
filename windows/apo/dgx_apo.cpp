@@ -81,19 +81,32 @@ uint64_t pack_settings(bool direct, DWORD db, const float (&gains)[10], DWORD st
     return p;
 }
 
+bool valid_scene(uint64_t word) noexcept {
+    if (word >> 58) return false;
+    for (unsigned ch = 0; ch < 8; ++ch) {
+        const auto angle = (word >> (7 * ch)) & 31;
+        if (angle >= 24 || (ch == 3 && angle)) return false;
+    }
+    return true;
+}
+
 class LiveSettings {
     DgxMeters meters_;
     alignas(8) volatile LONG64 published_ = 0;
+    alignas(8) volatile LONG64 published_scene_ = 0;
+    alignas(8) volatile LONG64 published_seq_ = 0;
     SRWLOCK lock_ = SRWLOCK_INIT;
     HKEY key_ = nullptr;
     HANDLE event_ = nullptr;
     PTP_WAIT wait_ = nullptr;
     bool closing_ = true;
     alignas(8) volatile LONG64 settled_ = -1;
+    alignas(8) volatile LONG64 settled_scene_ = -1;
     alignas(8) volatile LONG64 completed_ = 0;
     PTP_TIMER ack_timer_ = nullptr;
     HANDLE ack_event_ = nullptr;
     uint64_t ack_target_ = 0;
+    uint64_t ack_scene_ = 0;
     LONG64 ack_baseline_ = 0;
     ULONGLONG ack_deadline_ = 0;
 
@@ -106,9 +119,12 @@ class LiveSettings {
         auto* self = static_cast<LiveSettings*>(context);
         AcquireSRWLockExclusive(&self->lock_);
         if (!self->closing_ && self->ack_event_) {
-            const bool fresh = InterlockedCompareExchange64(&self->completed_, 0, 0) != self->ack_baseline_;
+            const auto first = InterlockedCompareExchange64(&self->completed_, 0, 0);
             const auto actual = static_cast<uint64_t>(InterlockedCompareExchange64(&self->settled_, 0, 0));
-            if (fresh && actual == self->ack_target_) {
+            const auto scene = static_cast<uint64_t>(InterlockedCompareExchange64(&self->settled_scene_, 0, 0));
+            const auto last = InterlockedCompareExchange64(&self->completed_, 0, 0);
+            const bool fresh = !(first & 1) && first == last && first != self->ack_baseline_;
+            if (fresh && actual == self->ack_target_ && scene == self->ack_scene_) {
                 SetEvent(self->ack_event_);
                 self->cancel_ack();
             } else if (GetTickCount64() >= self->ack_deadline_) {
@@ -117,7 +133,7 @@ class LiveSettings {
         }
         ReleaseSRWLockExclusive(&self->lock_);
     }
-    void request_ack(const BYTE* token, uint64_t target) noexcept {
+    void request_ack(const BYTE* token, uint64_t target, uint64_t scene) noexcept {
         cancel_ack();
         if (!ack_timer_) return;
         wchar_t name[64] = L"Global\\DgxDspAck-";
@@ -131,6 +147,7 @@ class LiveSettings {
         ack_event_ = OpenEventW(EVENT_MODIFY_STATE, FALSE, name);
         if (!ack_event_) return;
         ack_target_ = target;
+        ack_scene_ = scene;
         ack_baseline_ = InterlockedCompareExchange64(&completed_, 0, 0);
         ack_deadline_ = GetTickCount64() + 10000;
         FILETIME due{};
@@ -143,24 +160,33 @@ class LiveSettings {
 
     void read() noexcept {
         meters_.refresh(key_);
-        LONG settings[18]{};
+        LONG settings[20]{};
         DWORD size = sizeof(settings), type = 0;
         if (RegQueryValueExW(key_, L"LiveDspSettings", nullptr, &type,
             reinterpret_cast<BYTE*>(settings), &size) != ERROR_SUCCESS ||
             type != REG_BINARY || !((size == 52 && settings[0] == 1) ||
                 (size == 68 && settings[0] == 2) ||
-                (size == sizeof(settings) && settings[0] == 3 && settings[17] >= 0 && settings[17] <= 100)) ||
+                (size == 72 && settings[0] == 3) || (size == sizeof(settings) && settings[0] == 4)) ||
+            (settings[0] >= 3 && (settings[17] < 0 || settings[17] > 100)) ||
             settings[1] < 0 || settings[1] > 1 || settings[2] < 0 || settings[2] > 24) return;
         float gains[10]{};
         for (unsigned i = 0; i < 10; ++i) {
             if (settings[i + 3] < -12 || settings[i + 3] > 12) return;
             gains[i] = static_cast<float>(settings[i + 3]);
         }
-        const DWORD strength = settings[0] == 3 ? static_cast<DWORD>(settings[17]) : 100;
+        const DWORD strength = settings[0] >= 3 ? static_cast<DWORD>(settings[17]) : 100;
+        uint64_t scene = 0;
+        if (settings[0] == 4) std::memcpy(&scene, &settings[18], sizeof(scene));
+        if (!valid_scene(scene)) return;
         const auto value = pack_settings(settings[1] != 0, static_cast<DWORD>(settings[2]), gains, strength);
-        if (settings[0] >= 2) request_ack(reinterpret_cast<const BYTE*>(&settings[13]), value);
+        if (settings[0] >= 2) request_ack(reinterpret_cast<const BYTE*>(&settings[13]), value, scene);
         else cancel_ack();
+        // One nonblocking read attempt on the audio owner: mixed snapshots
+        // are rejected and retried on its next buffer. Writers are serialized.
+        InterlockedIncrement64(&published_seq_);
         const auto old = InterlockedExchange64(&published_, static_cast<LONG64>(value));
+        InterlockedExchange64(&published_scene_, static_cast<LONG64>(scene));
+        InterlockedIncrement64(&published_seq_);
         if (static_cast<uint64_t>(old) != value)
             diagnostic(L"Live settings published", S_OK, static_cast<UINT32>(value), static_cast<UINT32>(value >> 32));
     }
@@ -182,7 +208,10 @@ public:
     bool start(uint64_t initial) noexcept {
         stop();
         InterlockedExchange64(&published_, static_cast<LONG64>(initial));
+        InterlockedExchange64(&published_scene_, 0);
+        InterlockedExchange64(&published_seq_, 0);
         InterlockedExchange64(&settled_, -1);
+        InterlockedExchange64(&settled_scene_, -1);
         InterlockedExchange64(&completed_, 0);
         if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\code34\\XonarDgxRust", 0,
             KEY_QUERY_VALUE | KEY_NOTIFY | KEY_WOW64_64KEY, &key_) != ERROR_SUCCESS) return false;
@@ -196,14 +225,23 @@ public:
         SetThreadpoolWait(wait_, event_, nullptr);
         return true;
     }
-    uint64_t snapshot() noexcept {
-        return static_cast<uint64_t>(InterlockedCompareExchange64(&published_, 0, 0));
+    bool snapshot(uint64_t& value, uint64_t& scene) noexcept {
+        const auto first = InterlockedCompareExchange64(&published_seq_, 0, 0);
+        if (first & 1) return false;
+        const auto a = static_cast<uint64_t>(InterlockedCompareExchange64(&published_, 0, 0));
+        const auto b = static_cast<uint64_t>(InterlockedCompareExchange64(&published_scene_, 0, 0));
+        if (InterlockedCompareExchange64(&published_seq_, 0, 0) != first) return false;
+        value = a;
+        scene = b;
+        return true;
     }
     void measure(const float* input, const float* output, UINT32 n, UINT32 ch, UINT32 limited) noexcept {
         meters_.sample(input, output, n, ch, limited);
     }
-    void mark_processed(uint64_t settled) noexcept {
+    void mark_processed(uint64_t settled, uint64_t scene) noexcept {
+        InterlockedIncrement64(&completed_);
         InterlockedExchange64(&settled_, static_cast<LONG64>(settled));
+        InterlockedExchange64(&settled_scene_, static_cast<LONG64>(scene));
         InterlockedIncrement64(&completed_);
     }
     void stop() noexcept {
@@ -478,7 +516,9 @@ public:
         diagnostic(L"Lock DSP create return", context_ ? S_OK : E_FAIL, ch, cap);
         if (!context_) return diagnostic(L"Lock DSP creation", E_FAIL, ch, outputCh);
         const bool watching = settings_.start(initial);
-        if (dgx_apo_enable_live(context_, settings_.snapshot()) != 0) {
+        uint64_t control = initial, scene = 0;
+        (void)settings_.snapshot(control, scene);
+        if (dgx_apo_enable_live(context_, control) != 0 || dgx_apo_update_scene(context_, scene) != 0) {
             clear();
             return diagnostic(L"Lock live control preparation", E_FAIL);
         }
@@ -530,8 +570,12 @@ public:
             std::memmove(binaural, input, n * 2 * sizeof(float));
         } else {
             if (src.u32BufferFlags == BUFFER_SILENT) input = silence_.get();
-            // Single atomic read; the watcher never touches DSP state.
-            (void)dgx_apo_update_live(context_, settings_.snapshot());
+            // Consistent atomic pair; the watcher never touches DSP state.
+            uint64_t control = 0, scene = 0;
+            if (settings_.snapshot(control, scene)) {
+                (void)dgx_apo_update_live(context_, control);
+                (void)dgx_apo_update_scene(context_, scene);
+            }
             if (dgx_apo_process(context_, input, binaural, n) < 0) {
                 if (processing_errors_ != UINT32_MAX) ++processing_errors_;
                 dst.u32ValidFrameCount = n;
@@ -553,7 +597,7 @@ public:
         if (output_channels_ == 2 && binaural != output) {
             std::memmove(output, binaural, n * 2 * sizeof(float));
         }
-        if (context_ && n != 0) settings_.mark_processed(dgx_apo_live_settled(context_));
+        if (context_ && n != 0) settings_.mark_processed(dgx_apo_live_settled(context_), dgx_apo_scene_settled(context_));
         if (processed_blocks_ != UINT32_MAX) ++processed_blocks_;
         dst.u32ValidFrameCount = n;
         dst.u32BufferFlags = BUFFER_VALID;

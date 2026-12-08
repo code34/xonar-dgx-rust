@@ -70,7 +70,9 @@ BOOLEAN SelectAnalogOutput(PDGX_ADAPTER_CONTEXT Context, BOOLEAN Headphone)
     delay.QuadPart = -1000000; // 100 ms settling; not in the audio callback.
     (void)KeDelayExecutionThread(KernelMode, FALSE, &delay);
     if (!DgxPortWrite16(Context->PortBase, Context->PortLength, kGpioDataRegister, target) ||
-        dgx_oxygen_select_output(DgxBuildRegisterIo(Context), frontPanel ? 1 : 0) == 0) {
+        dgx_oxygen_select_output(DgxBuildRegisterIo(Context), frontPanel ? 1 : 0) == 0 ||
+        (Headphone && dgx_oxygen_reapply_headphone(
+            DgxBuildRegisterIo(Context), Context->HeadphoneMode, Context->DacBalance) == 0)) {
         return FALSE; // output remains disabled
     }
     (void)KeDelayExecutionThread(KernelMode, FALSE, &delay);
@@ -1229,7 +1231,7 @@ NTSTATUS DgxAdapterPowerChangeState(
 
     const ULONG initializeResult =
         dgx_oxygen_initialize(DgxBuildRegisterIo(Context), Context->HeadphoneMode,
-                              Context->DacBalance, Context->MicGain);
+                              Context->DacBalance, Context->MicGain, Context->MicSource);
     if (initializeResult != 1) {
         KeReleaseMutex(&Context->StreamStateMutex, FALSE);
         return initializeResult == 2

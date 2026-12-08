@@ -112,6 +112,8 @@ pub const SPI_BUSY: u8 = 0x01;
 pub const SPI_DATA_LENGTH_3: u8 = 0x02;
 pub const SPI_WAIT_ATTEMPTS: u8 = 50;
 pub const SPI_WAIT_DELAY_US: u32 = 4;
+/// Guard between completed codec writes, matching the vendor's 10 us interval.
+pub const CS4245_WRITE_GUARD_US: u32 = 10;
 
 /// Minimal register access contract implemented by the eventual Windows PCI layer.
 pub trait RegisterIo {
@@ -155,6 +157,19 @@ impl<I: RegisterIo> OxygenController<I> {
     }
 
     pub fn write_spi(&mut self, control: u8, data: u32) -> Result<(), SpiError> {
+        // Do not overwrite SPI_DATA while an earlier transaction is active.
+        // This also protects a retry after a previous completion timeout.
+        let mut idle = false;
+        for _ in 0..SPI_WAIT_ATTEMPTS {
+            if self.io.read8(reg::SPI_CONTROL) & SPI_BUSY == 0 {
+                idle = true;
+                break;
+            }
+            self.io.delay_us(SPI_WAIT_DELAY_US);
+        }
+        if !idle {
+            return Err(SpiError::Timeout);
+        }
         self.io.write8(reg::SPI_DATA1, data as u8);
         self.io.write8(reg::SPI_DATA2, (data >> 8) as u8);
         if control & SPI_DATA_LENGTH_3 != 0 {
@@ -189,7 +204,46 @@ impl<I: RegisterIo> OxygenController<I> {
         self.write_spi(
             CS4245_SPI_CONTROL,
             Cs4245Write::new(register, value).packed(),
-        )
+        )?;
+        // Completion of the controller transfer is not the same as the
+        // codec settling interval. Do not write another register immediately.
+        self.io.delay_us(CS4245_WRITE_GUARD_US);
+        Ok(())
+    }
+
+    /// Reapply the requested DAC attenuation while the physical output is muted.
+    /// No gain above unity and no modification of the microphone PGA or routing.
+    /// A failed transaction or mismatching register readback keeps the caller muted.
+    pub fn reapply_headphone_dac(&mut self, mode: u32, balance: u32) -> bool {
+        if mode > 3 || balance > 48 {
+            return false;
+        }
+        let (a, b) = headphone_dac_pair(mode, balance);
+        self.write_cs4245_register(Cs4245Register::DacAControl, a)
+            .is_ok()
+            && self
+                .write_cs4245_register(Cs4245Register::DacBControl, b)
+                .is_ok()
+            && self.read_cs4245_register(Cs4245Register::DacAControl) == Ok(a)
+            && self.read_cs4245_register(Cs4245Register::DacBControl) == Ok(b)
+    }
+
+    /// Bounded input selector only: rear microphone = 0, front panel = 2.
+    /// Caller must serialize SPI with stream/power changes and stop capture.
+    pub fn select_microphone(&mut self, front: bool) -> bool {
+        let reg = Cs4245Register::AnalogInput;
+        let Ok(old) = self.read_cs4245_register(reg) else { return false };
+        let next = (old & !7) | if front { 2 } else { 0 };
+        if old == next {
+            return true;
+        }
+        if self.write_cs4245_register(reg, next).is_ok()
+            && self.read_cs4245_register(reg) == Ok(next)
+        {
+            return true;
+        }
+        let _ = self.write_cs4245_register(reg, old);
+        false
     }
 
     pub fn program_dma(
@@ -447,7 +501,7 @@ impl Cs4245Shadow {
 
 impl<I: RegisterIo> OxygenController<I> {
     pub fn initialize_dgx_cs4245(&mut self) -> Result<Cs4245Shadow, SpiError> {
-        self.initialize_dgx_cs4245_with_settings(0, 24, 24)
+        self.initialize_dgx_cs4245_with_settings(0, 24, 24, false)
     }
 
     fn initialize_dgx_cs4245_with_settings(
@@ -455,6 +509,7 @@ impl<I: RegisterIo> OxygenController<I> {
         mode: u32,
         balance: u32,
         mic_gain: u32,
+        front_mic: bool,
     ) -> Result<Cs4245Shadow, SpiError> {
         let mut shadow = Cs4245Shadow::read_from(self)?;
         shadow.apply_dgx_defaults();
@@ -464,6 +519,8 @@ impl<I: RegisterIo> OxygenController<I> {
         let pga = mic_pga_register(mic_gain);
         shadow.values[Cs4245Register::PgaAControl as usize] = pga;
         shadow.values[Cs4245Register::PgaBControl as usize] = pga;
+        let analog = &mut shadow.values[Cs4245Register::AnalogInput as usize];
+        *analog = (*analog & !7) | if front_mic { 2 } else { 0 };
         shadow.write_to(self)?;
         Ok(shadow)
     }
@@ -483,6 +540,16 @@ impl<I: RegisterIo> OxygenController<I> {
         mode: u32,
         balance: u32,
         mic_gain: u32,
+    ) -> Result<Cs4245Shadow, SpiError> {
+        self.initialize_dgx_with_input(mode, balance, mic_gain, false)
+    }
+
+    pub fn initialize_dgx_with_input(
+        &mut self,
+        mode: u32,
+        balance: u32,
+        mic_gain: u32,
+        front_mic: bool,
     ) -> Result<Cs4245Shadow, SpiError> {
         // Put the Oxygen controller into the same quiescent baseline used by
         // the upstream Linux driver before touching the board codecs.
@@ -514,7 +581,7 @@ impl<I: RegisterIo> OxygenController<I> {
         self.io.write8(reg::ADC_MONITOR, 0x00);
         self.io.write8(reg::A_MONITOR_ROUTING, 0xE4);
 
-        let shadow = self.initialize_dgx_cs4245_with_settings(mode, balance, mic_gain)?;
+        let shadow = self.initialize_dgx_cs4245_with_settings(mode, balance, mic_gain, front_mic)?;
         self.io
             .write16(reg::GPIO_CONTROL, DGX_POWER_ON_PLAN.gpio_direction);
         self.io
@@ -796,9 +863,168 @@ mod tests {
         registers8: Vec<u8>,
         current_address: u32,
         busy_reads_remaining: u8,
+        busy_after_trigger: u8,
         spi_data1: u8,
         delays_us: Vec<u32>,
         delays_ms: Vec<u32>,
+    }
+
+    #[test]
+    fn reapply_exciter_writes_both_dac_registers_before_readback() {
+        let mut controller = OxygenController::new(MockIo::default());
+        assert!(controller.reapply_headphone_dac(3, 24));
+        let io = controller.into_inner();
+        assert_eq!(
+            &io.writes[..8],
+            &[
+                (reg::SPI_DATA1, 0x00),
+                (reg::SPI_DATA2, 0x0a),
+                (reg::SPI_DATA3, 0x9e),
+                (reg::SPI_CONTROL, CS4245_SPI_CONTROL),
+                (reg::SPI_DATA1, 0x00),
+                (reg::SPI_DATA2, 0x0b),
+                (reg::SPI_DATA3, 0x9e),
+                (reg::SPI_CONTROL, CS4245_SPI_CONTROL),
+            ]
+        );
+    }
+
+    #[test]
+    fn reapply_dac_preserves_requested_attenuation_and_rejects_bad_readback() {
+        let mut controller = OxygenController::new(MockIo {
+            spi_data1: 0x20,
+            ..MockIo::default()
+        });
+        assert!(controller.reapply_headphone_dac(1, 24));
+        assert!(!controller.reapply_headphone_dac(3, 24));
+    }
+
+    #[test]
+    fn reapply_dac_rejects_invalid_settings_without_writes() {
+        let mut controller = OxygenController::new(MockIo::default());
+        assert!(!controller.reapply_headphone_dac(4, 24));
+        assert!(!controller.reapply_headphone_dac(3, 49));
+        assert!(controller.into_inner().writes.is_empty());
+    }
+
+    // Unlike MockIo's constant SPI_DATA1 response, this model tracks the
+    // selected CS4245 address and each independent register. It can emulate a
+    // successful bus transaction that silently fails to update one DAC channel.
+    struct CodecModelIo {
+        bus: MockIo,
+        codec: [u8; 17],
+        address: usize,
+        stuck_register: Option<usize>,
+    }
+
+    impl CodecModelIo {
+        fn new() -> Self {
+            let mut codec = [0; 17];
+            codec[0x0a] = 0x20;
+            codec[0x0b] = 0x20;
+            codec[0x07] = 0x11;
+            codec[0x08] = 0x12;
+            Self {
+                bus: MockIo::default(),
+                codec,
+                address: 0,
+                stuck_register: None,
+            }
+        }
+    }
+
+    impl RegisterIo for CodecModelIo {
+        fn read8(&mut self, register: u8) -> u8 {
+            self.bus.read8(register)
+        }
+
+        fn read32(&mut self, register: u8) -> u32 {
+            self.bus.read32(register)
+        }
+
+        fn write8(&mut self, register: u8, value: u8) {
+            self.bus.write8(register, value);
+            if register != reg::SPI_CONTROL {
+                return;
+            }
+            let data = &self.bus.registers8;
+            let d1 = data[usize::from(reg::SPI_DATA1)];
+            let d2 = data[usize::from(reg::SPI_DATA2)];
+            let d3 = data[usize::from(reg::SPI_DATA3)];
+            if value & SPI_DATA_LENGTH_3 != 0 {
+                assert_eq!(d3, CS4245_SPI_ADDRESS_WRITE);
+                let address = usize::from(d2);
+                assert!(address > 0 && address < self.codec.len());
+                if self.stuck_register != Some(address) {
+                    self.codec[address] = d1;
+                }
+            } else if d2 == CS4245_SPI_ADDRESS_WRITE {
+                self.address = usize::from(d1);
+                assert!(self.address > 0 && self.address < self.codec.len());
+            } else {
+                assert_eq!(d2, CS4245_SPI_ADDRESS_READ);
+                self.bus.spi_data1 = self.codec[self.address];
+            }
+        }
+
+        fn write16(&mut self, register: u8, value: u16) {
+            self.bus.write16(register, value);
+        }
+
+        fn write32(&mut self, register: u8, value: u32) {
+            self.bus.write32(register, value);
+        }
+
+        fn delay_us(&mut self, microseconds: u32) {
+            self.bus.delay_us(microseconds);
+        }
+
+        fn delay_ms(&mut self, milliseconds: u32) {
+            self.bus.delay_ms(milliseconds);
+        }
+    }
+
+    #[test]
+    fn microphone_selector_preserves_pga_mode_and_other_registers() {
+        let mut controller = OxygenController::new(CodecModelIo::new());
+        assert!(controller.write_cs4245_register(Cs4245Register::AnalogInput, 0x18).is_ok());
+        assert!(controller.select_microphone(true));
+        assert_eq!(controller.read_cs4245_register(Cs4245Register::AnalogInput), Ok(0x1a));
+        assert!(controller.select_microphone(false));
+        assert_eq!(controller.read_cs4245_register(Cs4245Register::AnalogInput), Ok(0x18));
+    }
+
+    #[test]
+    fn codec_model_reapplies_all_presets_and_asymmetric_balance() {
+        let mut controller = OxygenController::new(CodecModelIo::new());
+        for (mode, balance, expected) in [
+            (3, 24, (0x00, 0x00)),
+            (2, 24, (0x0e, 0x0e)),
+            (1, 24, (0x20, 0x20)),
+            (0, 24, (0x08, 0x08)),
+            (3, 0, (0x00, 0x18)),
+            (3, 48, (0x18, 0x00)),
+            (3, 24, (0x00, 0x00)),
+        ] {
+            assert!(controller.reapply_headphone_dac(mode, balance));
+            assert_eq!(controller.read_cs4245_register(Cs4245Register::DacAControl), Ok(expected.0));
+            assert_eq!(controller.read_cs4245_register(Cs4245Register::DacBControl), Ok(expected.1));
+        }
+        let io = controller.into_inner();
+        assert_eq!((io.codec[0x07], io.codec[0x08]), (0x11, 0x12));
+    }
+
+    #[test]
+    fn codec_model_rejects_a_stuck_dac_channel_independently() {
+        for stuck in [0x0a, 0x0b] {
+            let mut io = CodecModelIo::new();
+            io.stuck_register = Some(stuck);
+            let mut controller = OxygenController::new(io);
+            assert!(!controller.reapply_headphone_dac(3, 24));
+            let io = controller.into_inner();
+            assert_eq!(io.codec[stuck], 0x20);
+            assert_eq!(io.codec[if stuck == 0x0a { 0x0b } else { 0x0a }], 0);
+        }
     }
 
     impl Default for MockIo {
@@ -810,6 +1036,7 @@ mod tests {
                 registers8: vec![0; 256],
                 current_address: 0,
                 busy_reads_remaining: 0,
+                busy_after_trigger: 0,
                 spi_data1: 0,
                 delays_us: Vec::new(),
                 delays_ms: Vec::new(),
@@ -835,6 +1062,9 @@ mod tests {
 
         fn write8(&mut self, register: u8, value: u8) {
             self.writes.push((register, value));
+            if register == reg::SPI_CONTROL {
+                self.busy_reads_remaining = self.busy_after_trigger;
+            }
             self.registers8[usize::from(register)] = if register == reg::SPI_CONTROL {
                 value & !SPI_BUSY
             } else {
@@ -863,6 +1093,7 @@ mod tests {
     fn spi_controller_writes_payload_before_trigger_and_waits_for_completion() {
         let io = MockIo {
             busy_reads_remaining: 2,
+            busy_after_trigger: 2,
             ..MockIo::default()
         };
         let mut controller = OxygenController::new(io);
@@ -880,7 +1111,7 @@ mod tests {
                 (reg::SPI_CONTROL, CS4245_SPI_CONTROL),
             ]
         );
-        assert_eq!(io.delays_us, vec![SPI_WAIT_DELAY_US; 3]);
+        assert_eq!(io.delays_us, vec![SPI_WAIT_DELAY_US; 5]);
     }
 
     #[test]
@@ -928,6 +1159,18 @@ mod tests {
     }
 
     #[test]
+    fn cs4245_write_waits_for_codec_after_completion() {
+        let mut controller = OxygenController::new(MockIo::default());
+        controller
+            .write_cs4245_register(Cs4245Register::DacControl2, 0xE0)
+            .expect("codec write");
+        assert_eq!(
+            controller.into_inner().delays_us,
+            vec![SPI_WAIT_DELAY_US, CS4245_WRITE_GUARD_US]
+        );
+    }
+
+    #[test]
     fn spi_controller_times_out_after_fifty_polls() {
         let io = MockIo {
             busy_reads_remaining: u8::MAX,
@@ -938,10 +1181,29 @@ mod tests {
             controller.write_spi(CS4245_SPI_CONTROL, 0x009E_0CE0),
             Err(SpiError::Timeout)
         );
+        let io = controller.into_inner();
+        assert_eq!(io.delays_us.len(), usize::from(SPI_WAIT_ATTEMPTS));
+        assert!(io.writes.is_empty(), "busy bus must not receive payload or trigger");
+    }
+
+    #[test]
+    fn spi_completion_timeout_never_reports_success_or_retriggers_busy_bus() {
+        let io = MockIo {
+            busy_after_trigger: u8::MAX,
+            ..MockIo::default()
+        };
+        let mut controller = OxygenController::new(io);
         assert_eq!(
-            controller.into_inner().delays_us.len(),
-            usize::from(SPI_WAIT_ATTEMPTS)
+            controller.write_cs4245_register(Cs4245Register::DacControl2, 0xE0),
+            Err(SpiError::Timeout)
         );
+        assert_eq!(
+            controller.write_cs4245_register(Cs4245Register::DacControl2, 0xE0),
+            Err(SpiError::Timeout)
+        );
+        let io = controller.into_inner();
+        assert_eq!(io.writes.len(), 4, "only the first command may be triggered");
+        assert_eq!(io.delays_us.len(), 2 * usize::from(SPI_WAIT_ATTEMPTS));
     }
 
     #[test]
@@ -992,7 +1254,11 @@ mod tests {
         assert_eq!(write_chunks[14][0].1, 0x00);
         assert!(!written_codec_registers.contains(&0x01)); // Chip ID
         assert!(!written_codec_registers.contains(&0x0D)); // Interrupt Status
-        assert_eq!(io.delays_us.len(), 45);
+        assert_eq!(io.delays_us.len(), 60);
+        assert_eq!(
+            io.delays_us.iter().filter(|&&us| us == CS4245_WRITE_GUARD_US).count(),
+            15
+        );
     }
 
     #[test]
