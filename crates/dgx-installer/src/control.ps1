@@ -216,13 +216,13 @@ public sealed class DgxMeterSession : IDisposable {
                 lockSecurity.AddAccessRule(new MutexAccessRule(identity, MutexRights.Synchronize | MutexRights.Modify, AccessControlType.Allow));
             }
             bool created;
-            mutex = new Mutex(false, "Global\\DgxMeterLockV3-" + suffix, out created, lockSecurity);
+            mutex = new Mutex(false, "Global\\DgxMeterLockV4-" + suffix, out created, lockSecurity);
             if (!created) throw new InvalidOperationException("Meter mutex already exists.");
-            map = MemoryMappedFile.CreateNew("Global\\DgxMetersV3-" + suffix, 96,
+            map = MemoryMappedFile.CreateNew("Global\\DgxMetersV4-" + suffix, 104,
                 MemoryMappedFileAccess.ReadWrite, MemoryMappedFileOptions.None,
                 security, HandleInheritability.None);
-            view = map.CreateViewAccessor(0, 96, MemoryMappedFileAccess.ReadWrite);
-            view.Write(92, Environment.TickCount);
+            view = map.CreateViewAccessor(0, 104, MemoryMappedFileAccess.ReadWrite);
+            view.Write(100, Environment.TickCount);
         } catch { Dispose(); throw; }
     }
     public int[] ReadAndReset() {
@@ -231,10 +231,10 @@ public sealed class DgxMeterSession : IDisposable {
             try { held = mutex.WaitOne(0); }
             catch (AbandonedMutexException) { held = true; }
             if (!held) return null;
-            var data = new int[23];
+            var data = new int[25];
             view.ReadArray(0, data, 0, data.Length);
-            for (int i=0;i<23;i++) view.Write(i*4,0);
-            view.Write(92,Environment.TickCount);
+            for (int i=0;i<25;i++) view.Write(i*4,0);
+            view.Write(100,Environment.TickCount);
             return data;
         } finally { if (held) mutex.ReleaseMutex(); }
     }
@@ -289,7 +289,7 @@ public sealed class DgxMeterDisplay : Control {
     readonly int style;
     public bool English {get;set;}
     string Tr(string fr,string en) {return English?en:fr;}
-    int[] data = new int[23];
+    int[] data = new int[25];
     double mic = -1, win = -1;
     double[] hold = new double[2];
     bool limiter, near;
@@ -308,7 +308,7 @@ public sealed class DgxMeterDisplay : Control {
     public void UpdateLevels(int[] values,double capture,double render) {
         int now=Environment.TickCount;
         mic=capture; win=render;
-        if (values!=null && values.Length==23) {
+        if (values!=null && values.Length==25) {
             data=values;
             if (values[15]>0) { lastLive=now; channels=values[14]; }
             if (values[12]>0) lastLimit=now;
@@ -351,7 +351,7 @@ public sealed class DgxMeterDisplay : Control {
             return;
         }
         if(style==0) {
-            TextAt(g,Tr("SORTIE APO   •   crête / RMS   •   dBTP estimé : ","APO OUTPUT   •   peak / RMS   •   estimated dBTP: ")+(active?Db(Val(data[17])).ToString("0.0"):"N/D"),3,2,ink);
+            TextAt(g,Tr("APO • dBTP estimé : ","APO • estimated dBTP: ")+(active?Db(Val(data[17])).ToString("0.0"):"N/D")+Tr("   Entrée : ","   Input: ")+(active?Level(Val(data[23])):"N/D")+Tr("   Marge EQ : -","   EQ reserve: -")+(active?data[24].ToString():"?")+" dB",3,2,ink);
             for(int i=0;i<2;i++) {
                 double peak=active?Val(data[8+i]):-1, rms=active?Math.Sqrt(Val(data[10+i])):-1;
                 float y=27+32*i;
@@ -1266,7 +1266,7 @@ $meterTimer.Add_Tick({
                 $capture = [double]::Parse($Matches[2],[Globalization.CultureInfo]::InvariantCulture)
             }
         }
-        if ($null -ne $data -and $data.Length -eq 23 -and $data[19] -gt 0) {
+        if ($null -ne $data -and $data.Length -eq 25 -and $data[19] -gt 0) {
             $script:timingMax = [Math]::Max($script:timingMax,$data[19])
             $script:timingRatio = [Math]::Max($script:timingRatio,$data[20])
             $script:timingOver = $script:timingOver -or ($data[21] -ne 0)
