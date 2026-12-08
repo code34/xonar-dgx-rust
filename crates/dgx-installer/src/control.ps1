@@ -325,7 +325,7 @@ $currentBands = [int[]]::new(10)
 $currentSpatial = 100
 $currentScene = [uint64]0
 function Test-SceneWord([uint64]$word) {
-    if (($word -shr 61) -ne 0) { return $false }
+    if (($word -shr 62) -ne 0) { return $false }
     for ($i=0; $i -lt 8; $i++) {
         $angle = ($word -shr (7*$i)) -band 31
         if ($angle -ge 24 -or ($i -eq 3 -and $angle -ne 0)) { return $false }
@@ -666,7 +666,13 @@ $spatial.Add_ValueChanged({ $spatialDisplay.Text = $spatial.Value.ToString() + '
 $roomBox = Add-Combo 32 289 655
 [void]$roomBox.Items.AddRange([object[]]@('Sans pièce','Petite pièce amortie','Pièce moyenne','Grande pièce'))
 $roomBox.SelectedIndex = [int](($currentScene -shr 58) -band 3)
-$sceneMeter = Add-Meter 2 32 336 655 274
+$precisionRoom = New-Object Windows.Forms.CheckBox
+$precisionRoom.Text = 'Précision : réduire les réflexions tardives'
+$precisionRoom.Location = New-Object Drawing.Point(32,326)
+$precisionRoom.Size = New-Object Drawing.Size(655,26)
+$precisionRoom.Checked = (($currentScene -shr 61) -band 1) -ne 0
+$page.Controls.Add($precisionRoom)
+$sceneMeter = Add-Meter 2 32 357 655 253
 
 $page = $pages['Enceintes']
 [void](Add-Label 'Enceintes virtuelles' 30 23 650 38 25)
@@ -754,6 +760,7 @@ function Get-SceneWord {
     if ($sceneExpand.Checked) { $word = $word -bor ([uint64]1 -shl 57) }
     $word = $word -bor ([uint64]$roomBox.SelectedIndex -shl 58)
     if (-not $limiterCheck.Checked) { $word = $word -bor ([uint64]1 -shl 60) }
+    if ($precisionRoom.Checked) { $word = $word -bor ([uint64]1 -shl 61) }
     if (-not (Test-SceneWord $word)) { throw 'Configuration des enceintes invalide.' }
     return [uint64]$word
 }
