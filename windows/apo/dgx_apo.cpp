@@ -237,6 +237,7 @@ public:
         return true;
     }
     bool metering() noexcept { return meters_.enabled(); }
+    void measure_timing(double us, UINT32 frames, bool error) noexcept { meters_.timing(us, frames, error); }
     void measure(const float* input, const float* output, UINT32 n, UINT32 ch, UINT32 limited, DgxContext* context) noexcept {
         float virtual_peaks[8]{};
         const UINT32 virtual_channels = dgx_apo_scene_peaks(context, virtual_peaks);
@@ -314,6 +315,7 @@ class DgxApo final : public IAudioProcessingObject,
     bool raw_mode_ = false;
     UINT32 processed_blocks_ = 0;
     UINT32 processing_errors_ = 0;
+    double qpc_us_per_tick_ = 0.0;
 
     void clear() noexcept {
         settings_.stop();
@@ -540,6 +542,8 @@ public:
         output_channels_ = outputCh;
         capacity_ = cap;
         processed_blocks_ = processing_errors_ = 0;
+        LARGE_INTEGER frequency{};
+        qpc_us_per_tick_ = QueryPerformanceFrequency(&frequency) && frequency.QuadPart > 0 ? 1000000.0 / static_cast<double>(frequency.QuadPart) : 0.0;
         locked_ = true;
         return diagnostic(L"LockForProcess", S_OK, ch, outputCh);
     }
@@ -572,6 +576,14 @@ public:
         auto* binaural = stereo_ ? stereo_.get() : output;
         if (src.u32BufferFlags == BUFFER_VALID && !src.pBuffer) return;
         const auto* input = reinterpret_cast<const float*>(src.pBuffer);
+        LARGE_INTEGER started{};
+        const bool metering = settings_.metering();
+        const bool timed = metering && n != 0 && qpc_us_per_tick_ > 0.0 && QueryPerformanceCounter(&started);
+        auto finish_timing = [&](bool error) noexcept {
+            LARGE_INTEGER ended{};
+            if (timed && QueryPerformanceCounter(&ended))
+                settings_.measure_timing(static_cast<double>(ended.QuadPart - started.QuadPart) * qpc_us_per_tick_, n, error);
+        };
         if (!context_) {
             if (src.u32BufferFlags == BUFFER_SILENT) {
                 dst.u32BufferFlags = BUFFER_SILENT;
@@ -587,15 +599,16 @@ public:
                 (void)dgx_apo_update_live(context_, control);
                 (void)dgx_apo_update_scene(context_, scene);
             }
-            dgx_apo_set_scene_metering(context_, settings_.metering() ? 1 : 0);
+            dgx_apo_set_scene_metering(context_, metering ? 1 : 0);
             if (dgx_apo_process(context_, input, binaural, n) < 0) {
                 if (processing_errors_ != UINT32_MAX) ++processing_errors_;
+                finish_timing(true);
                 dst.u32ValidFrameCount = n;
                 dst.u32BufferFlags = BUFFER_SILENT;
                 return;
             }
         }
-        if (context_ && n != 0)
+        if (context_ && n != 0 && metering)
             settings_.measure(input, binaural, n, channels_, dgx_apo_limited_frames(context_), context_);
         if (output_channels_ == 8) {
             // Preserve the game's 7.1 endpoint format while carrying only
@@ -611,6 +624,7 @@ public:
         }
         if (context_ && n != 0) settings_.mark_processed(dgx_apo_live_settled(context_), dgx_apo_scene_settled(context_));
         if (processed_blocks_ != UINT32_MAX) ++processed_blocks_;
+        finish_timing(false);
         dst.u32ValidFrameCount = n;
         dst.u32BufferFlags = BUFFER_VALID;
     }
