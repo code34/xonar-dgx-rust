@@ -2,6 +2,14 @@
 
 Development versions are test-signed laboratory builds, not Microsoft-signed releases. Physical observations and CI results are distinguished below.
 
+## 0.1.21 — integrated laboratory candidate
+
+- Integrate bounded 24-valid-bit PCM negotiation, playback-path snapshot and serialized SPI timing/readback. No claim of Exciter analog gain equivalence.
+- Add independent speaker shifter with 15-degree offsets, distance attenuation, whole-scene rotation, optional front-pair redistribution on the 7.1 graph, and smooth 10 ms control transitions; no new audio buffering. Direct and native stereo remain independent.
+- Add verified rear/front microphone source selection, persisted at startup and D0 restoration; no mux writes while a capture stream owns the device.
+- Add capture-only measurement and detect silent/very low signal instead of silently replaying it. Live monitoring reports capture and render frame counts, peak and RMS.
+- S/PDIF, true stereo-input upmix, physical Exciter gain, latency and microphone validation remain outstanding. Not a signed production release.
+
 ## 0.1.20 — isolated Exciter register readback candidate
 
 - Fixed GET-only versioned playback snapshot, no arbitrary register access, no changes to codec/volume/format programming, no 24-bit negotiation changes. Reports CS4245 playback configuration, GPIO, Oxygen routing, PCM and serial format, and requested control state. Reads under existing stream/power mutex. No interrupt status reads.
