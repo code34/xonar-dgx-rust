@@ -279,7 +279,11 @@ impl LiveDsp {
     }
 
     fn process(&mut self, frames: &mut [[f32; 2]]) {
-        if self.bypass() {
+        self.process_with_room(frames, false);
+    }
+
+    fn process_with_room(&mut self, frames: &mut [[f32; 2]], room_active: bool) {
+        if self.bypass() && !room_active {
             return;
         }
         if self.bands != [0; 10] || self.eq.is_transitioning() {
@@ -298,10 +302,11 @@ impl LiveDsp {
                 *frame = [0.0; 2];
                 continue;
             }
-            let protect = self.active || transitioning;
+            let protect = self.active || transitioning || room_active;
             let peak = frame[0].abs().max(frame[1].abs()) * self.gain;
-            let target = if protect && peak > self.ceiling {
-                self.ceiling / peak
+            let ceiling = if room_active { self.ceiling.min(StereoMakeup::CEILING) } else { self.ceiling };
+            let target = if protect && peak > ceiling {
+                ceiling / peak
             } else {
                 1.0
             };
@@ -321,7 +326,7 @@ impl LiveDsp {
             let applied = 1.0 + (self.limiter - 1.0) * self.limiter_mix;
             // Off means no dynamic gain reduction. Final hard saturation is
             // still necessary; excessive input then clips rather than pumps.
-            let final_ceiling = self.ceiling + (1.0 - self.ceiling) * (1.0 - self.limiter_mix);
+            let final_ceiling = ceiling + (1.0 - ceiling) * (1.0 - self.limiter_mix);
             for sample in frame {
                 let value = *sample * self.gain * applied;
                 *sample = if protect {
@@ -541,7 +546,7 @@ pub unsafe extern "C" fn dgx_apo_live_settled(context: *const DgxContext) -> u64
 #[no_mangle]
 pub unsafe extern "C" fn dgx_apo_update_scene(context: *mut DgxContext, word: u64) -> i32 {
     const SPEAKER_MASK: u64 = (1 << 58) - 1;
-    if !aligned(context) || word >> 61 != 0 || !valid_scene(word & SPEAKER_MASK) {
+    if !aligned(context) || word >> 62 != 0 || !valid_scene(word & SPEAKER_MASK) {
         return -1;
     }
     let ctx = unsafe { &mut *context };
@@ -690,6 +695,7 @@ pub unsafe extern "C" fn dgx_apo_process(
         }
         let direct = ctx.live.as_ref().is_some_and(|live| live.packed & (1 << 55) != 0);
         ctx.room.select(if direct { 0 } else { ((ctx.scene_word >> 58) & 3) as usize });
+        ctx.room.set_precision(!direct && ctx.scene_word & (1 << 61) != 0);
         ctx.room.process(output);
         overloads
     } else {
@@ -704,7 +710,8 @@ pub unsafe extern "C" fn dgx_apo_process(
         }
     };
     if let Some(live) = &mut ctx.live {
-        live.process(output);
+        let room_active = ctx.scene_word & (3 << 58) != 0 && live.packed & (1 << 55) == 0;
+        live.process_with_room(output, room_active || !ctx.room.settled());
     } else {
         if let Some(eq) = &mut ctx.eq {
             eq.process(output);
