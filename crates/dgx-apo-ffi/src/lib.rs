@@ -102,7 +102,7 @@ struct LiveSettings {
 
 fn decode_live(packed: u64, _channels: usize) -> Option<LiveSettings> {
     // 0 is the legacy full-HRTF setting; 1..101 encode 0..100%.
-    let spatial = packed >> 56;
+    let spatial = (packed >> 56) & 127; // bit 63 disables dynamic limiting
     if spatial > 101 {
         return None;
     }
@@ -148,6 +148,8 @@ struct LiveDsp {
     target_gain: f32,
     ceiling: f32,
     target_ceiling: f32,
+    limiter_mix: f32,
+    target_limiter_mix: f32,
     ramp: u32,
     limiter: f32,
     hold: u32,
@@ -179,6 +181,8 @@ impl LiveDsp {
             target_gain: gain,
             ceiling,
             target_ceiling: ceiling,
+            limiter_mix: if packed >> 63 == 0 { 1.0 } else { 0.0 },
+            target_limiter_mix: if packed >> 63 == 0 { 1.0 } else { 0.0 },
             ramp: 0,
             limiter: 1.0,
             hold: 0,
@@ -222,6 +226,7 @@ impl LiveDsp {
         } else {
             1.0
         };
+        self.target_limiter_mix = if packed >> 63 == 0 { 1.0 } else { 0.0 };
         self.target_direct_mix = 1.0 - config.strength;
         self.ramp = TRANSITION_FRAMES;
         self.packed = packed;
@@ -236,6 +241,7 @@ impl LiveDsp {
         self.eq.reset();
         self.gain = self.target_gain;
         self.ceiling = self.target_ceiling;
+        self.limiter_mix = self.target_limiter_mix;
         self.ramp = 0;
         self.limiter = 1.0;
         self.hold = 0;
@@ -282,6 +288,7 @@ impl LiveDsp {
                 let left = self.ramp as f32;
                 self.gain += (self.target_gain - self.gain) / left;
                 self.ceiling += (self.target_ceiling - self.ceiling) / left;
+                self.limiter_mix += (self.target_limiter_mix - self.limiter_mix) / left;
                 self.ramp -= 1;
             }
             if !frame[0].is_finite() || !frame[1].is_finite() {
@@ -303,17 +310,21 @@ impl LiveDsp {
             } else {
                 self.limiter += (target - self.limiter) * StereoMakeup::RELEASE;
             }
-            if self.limiter < 0.99999 {
+            if self.limiter < 0.99999 && self.limiter_mix > 0.0 {
                 self.limited_frames = self.limited_frames.saturating_add(1);
             } else if target == 1.0 {
                 self.limiter = 1.0;
             }
+            let applied = 1.0 + (self.limiter - 1.0) * self.limiter_mix;
+            // Off means no dynamic gain reduction. Final hard saturation is
+            // still necessary; excessive input then clips rather than pumps.
+            let final_ceiling = self.ceiling + (1.0 - self.ceiling) * (1.0 - self.limiter_mix);
             for sample in frame {
-                let value = *sample * self.gain * self.limiter;
+                let value = *sample * self.gain * applied;
                 *sample = if protect {
-                    value.clamp(-self.ceiling, self.ceiling)
+                    value.clamp(-final_ceiling, final_ceiling)
                 } else {
-                    value
+                    value.clamp(-1.0, 1.0)
                 };
             }
         }
@@ -524,7 +535,7 @@ pub unsafe extern "C" fn dgx_apo_live_settled(context: *const DgxContext) -> u64
 #[no_mangle]
 pub unsafe extern "C" fn dgx_apo_update_scene(context: *mut DgxContext, word: u64) -> i32 {
     const SPEAKER_MASK: u64 = (1 << 58) - 1;
-    if !aligned(context) || word >> 60 != 0 || !valid_scene(word & SPEAKER_MASK) {
+    if !aligned(context) || word >> 61 != 0 || !valid_scene(word & SPEAKER_MASK) {
         return -1;
     }
     let ctx = unsafe { &mut *context };
@@ -772,6 +783,30 @@ mod tests {
         live.mix_direct(&input, &mut output, 8);
         live.process(&mut output);
         assert_eq!(output[479], [0.0, 0.0]);
+    }
+
+    #[test]
+    fn limiter_off_removes_dynamic_reduction_but_keeps_final_saturation() {
+        let base = packed([0; 10], 12, false);
+        let mut live = LiveDsp::new(2, base, 1.0).unwrap();
+        let mut loud = [[0.8, -0.4]; 480];
+        live.process(&mut loud);
+        let mut quiet = [[0.01, -0.005]; 480];
+        live.process(&mut quiet);
+        let limited = quiet[479][0];
+        assert!(limited < 0.02);
+        assert!(live.update(2, base | (1 << 63)));
+        let mut quiet = [[0.01, -0.005]; 480];
+        live.process(&mut quiet);
+        assert!((quiet[479][0] - 0.0398107).abs() < 1e-5);
+        let count = live.limited_frames;
+        let mut loud = [[0.8, -0.4]; 480];
+        live.process(&mut loud);
+        assert_eq!(loud[479], [1.0, -1.0]);
+        assert_eq!(live.limited_frames, count);
+        assert!(live.update(2, base));
+        live.process(&mut loud);
+        assert!(loud[479].iter().all(|v| v.abs() <= 0.990001));
     }
 
     #[test]
