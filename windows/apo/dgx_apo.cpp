@@ -82,7 +82,7 @@ uint64_t pack_settings(bool direct, DWORD db, const float (&gains)[10], DWORD st
 }
 
 bool valid_scene(uint64_t word) noexcept {
-    if (word >> 61) return false;
+    if (word >> 62) return false;
     for (unsigned ch = 0; ch < 8; ++ch) {
         const auto angle = (word >> (7 * ch)) & 31;
         if (angle >= 24 || (ch == 3 && angle)) return false;
