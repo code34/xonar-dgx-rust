@@ -228,6 +228,24 @@ impl<I: RegisterIo> OxygenController<I> {
             && self.read_cs4245_register(Cs4245Register::DacBControl) == Ok(b)
     }
 
+    /// Bounded input selector only: rear microphone = 0, front panel = 2.
+    /// Caller must serialize SPI with stream/power changes and stop capture.
+    pub fn select_microphone(&mut self, front: bool) -> bool {
+        let reg = Cs4245Register::AnalogInput;
+        let Ok(old) = self.read_cs4245_register(reg) else { return false };
+        let next = (old & !7) | if front { 2 } else { 0 };
+        if old == next {
+            return true;
+        }
+        if self.write_cs4245_register(reg, next).is_ok()
+            && self.read_cs4245_register(reg) == Ok(next)
+        {
+            return true;
+        }
+        let _ = self.write_cs4245_register(reg, old);
+        false
+    }
+
     pub fn program_dma(
         &mut self,
         channel: DmaChannel,
@@ -483,7 +501,7 @@ impl Cs4245Shadow {
 
 impl<I: RegisterIo> OxygenController<I> {
     pub fn initialize_dgx_cs4245(&mut self) -> Result<Cs4245Shadow, SpiError> {
-        self.initialize_dgx_cs4245_with_settings(0, 24, 24)
+        self.initialize_dgx_cs4245_with_settings(0, 24, 24, false)
     }
 
     fn initialize_dgx_cs4245_with_settings(
@@ -491,6 +509,7 @@ impl<I: RegisterIo> OxygenController<I> {
         mode: u32,
         balance: u32,
         mic_gain: u32,
+        front_mic: bool,
     ) -> Result<Cs4245Shadow, SpiError> {
         let mut shadow = Cs4245Shadow::read_from(self)?;
         shadow.apply_dgx_defaults();
@@ -500,6 +519,8 @@ impl<I: RegisterIo> OxygenController<I> {
         let pga = mic_pga_register(mic_gain);
         shadow.values[Cs4245Register::PgaAControl as usize] = pga;
         shadow.values[Cs4245Register::PgaBControl as usize] = pga;
+        let analog = &mut shadow.values[Cs4245Register::AnalogInput as usize];
+        *analog = (*analog & !7) | if front_mic { 2 } else { 0 };
         shadow.write_to(self)?;
         Ok(shadow)
     }
@@ -519,6 +540,16 @@ impl<I: RegisterIo> OxygenController<I> {
         mode: u32,
         balance: u32,
         mic_gain: u32,
+    ) -> Result<Cs4245Shadow, SpiError> {
+        self.initialize_dgx_with_input(mode, balance, mic_gain, false)
+    }
+
+    pub fn initialize_dgx_with_input(
+        &mut self,
+        mode: u32,
+        balance: u32,
+        mic_gain: u32,
+        front_mic: bool,
     ) -> Result<Cs4245Shadow, SpiError> {
         // Put the Oxygen controller into the same quiescent baseline used by
         // the upstream Linux driver before touching the board codecs.
@@ -550,7 +581,7 @@ impl<I: RegisterIo> OxygenController<I> {
         self.io.write8(reg::ADC_MONITOR, 0x00);
         self.io.write8(reg::A_MONITOR_ROUTING, 0xE4);
 
-        let shadow = self.initialize_dgx_cs4245_with_settings(mode, balance, mic_gain)?;
+        let shadow = self.initialize_dgx_cs4245_with_settings(mode, balance, mic_gain, front_mic)?;
         self.io
             .write16(reg::GPIO_CONTROL, DGX_POWER_ON_PLAN.gpio_direction);
         self.io
@@ -951,6 +982,16 @@ mod tests {
         fn delay_ms(&mut self, milliseconds: u32) {
             self.bus.delay_ms(milliseconds);
         }
+    }
+
+    #[test]
+    fn microphone_selector_preserves_pga_mode_and_other_registers() {
+        let mut controller = OxygenController::new(CodecModelIo::new());
+        assert!(controller.write_cs4245_register(Cs4245Register::AnalogInput, 0x18).is_ok());
+        assert!(controller.select_microphone(true));
+        assert_eq!(controller.read_cs4245_register(Cs4245Register::AnalogInput), Ok(0x1a));
+        assert!(controller.select_microphone(false));
+        assert_eq!(controller.read_cs4245_register(Cs4245Register::AnalogInput), Ok(0x18));
     }
 
     #[test]
