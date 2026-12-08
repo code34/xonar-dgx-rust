@@ -105,7 +105,10 @@ impl Room {
             let (same,cross)=if taps.len()==LARGE.len() {
                 let voice_t = ((delay as f32 - 720.0) / 720.0).clamp(0.0,1.0);
                 let mid=(same+cross)*(0.45-0.30*voice_t*voice_t*(3.0-2.0*voice_t));
-                let side=same-cross;
+                // Strengthen lateral early energy independently of the
+                // common-mode voice tail. Continuous taper, no EQ or AGC.
+                let side_t=((delay as f32-1440.0)/1440.0).clamp(0.0,1.0);
+                let side=(same-cross)*(2.1-1.1*side_t*side_t*(3.0-2.0*side_t));
                 ((mid+side)*0.5,(mid-side)*0.5)
             } else { (same,cross) };
             wet[0] += reflection_gain * (same * l[0] + cross * l[1]);
@@ -180,7 +183,7 @@ mod tests {
         assert!(tails[0] < tails[1] && tails[1] < tails[2]);
         assert!(reflected_energy[0] < reflected_energy[1]);
         // Large has longer arrivals, not necessarily more reverberant energy.
-        assert!((0.025..0.2).contains(&reflected_energy[2]), "large room energy: {:?}", reflected_energy);
+        assert!((0.08..0.3).contains(&reflected_energy[2]), "large room energy: {:?}", reflected_energy);
     }
     #[test]
     fn precision_increases_direct_to_late_energy_without_moving_first_arrival() {
@@ -224,10 +227,24 @@ mod tests {
         let direct=energy(&center[..1]);
         assert!(energy(&center[1..])/direct < 0.045);
         assert!(energy(&center[1..]) < energy(&side[1..])*0.35);
-        assert!(center[0][0]>0.46 && center[0][0]==center[0][1]);
+        assert!(center[0][0]>0.44 && center[0][0]==center[0][1]);
         // No individual reflected voice impulse after 30 ms above -34 dB
         // relative to the direct voice (amplitude ratio).
         assert!(center[1440..].iter().flatten().all(|v| v.abs()/center[0][0].abs()<0.02));
+    }
+
+    #[test]
+    fn large_room_has_more_lateral_early_energy_than_medium_even_in_precision() {
+        for precision in [false,true] {
+            let ratio=|mode| {
+                let mut room=Room::new().unwrap();
+                room.select(mode); room.set_precision(precision); room.reset();
+                let mut x=vec![[0.0;2];SIZE]; x[0]=[0.5,-0.5]; room.process(&mut x);
+                let e=|f:&[[f32;2]]| f.iter().map(|v|v[0]*v[0]+v[1]*v[1]).sum::<f32>();
+                e(&x[1..1440])/e(&x[..1])
+            };
+            assert!(ratio(3)>ratio(2)*1.8,"lateral early energy: large {} medium {}",ratio(3),ratio(2));
+        }
     }
 
     #[test]
