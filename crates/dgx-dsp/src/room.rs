@@ -59,18 +59,21 @@ impl Room {
 
     fn reflection(&self, dry: [f32; 2], taps: &[(usize, f32, f32)]) -> [f32; 2] {
         let mut wet = [0.0; 2];
-        let mut bound = 1.0;
+        let mut energy = 0.0;
+        let reflection_gain = match taps.len() { 4 => 2.5, 7 => 4.0, _ => 6.0 };
         for &(delay, same, cross) in taps {
             let l = self.history[self.cursor.wrapping_sub(delay) & (SIZE - 1)];
             // Slightly different right-ear arrival times avoid a perfectly
             // correlated artificial echo while retaining mirror symmetry in gain.
             let r = self.history[self.cursor.wrapping_sub(delay + 23) & (SIZE - 1)];
-            wet[0] += same * l[0] + cross * l[1];
-            wet[1] += same * r[1] + cross * r[0];
-            bound += same.abs() + cross.abs();
+            wet[0] += reflection_gain * (same * l[0] + cross * l[1]);
+            wet[1] += reflection_gain * (same * r[1] + cross * r[0]);
+            energy += reflection_gain * reflection_gain * (same * same + cross * cross);
         }
-        // Common conservative peak bound. No makeup gain or hard clip here.
-        [(dry[0] + wet[0]) / bound, (dry[1] + wet[1]) / bound]
+        // Equal-energy reference for decorrelated signals. Peaks can exceed
+        // unity and are handled once by the final output stage, not here.
+        let normalization = 1.0 / (1.0_f32 + energy).sqrt();
+        [(dry[0] + wet[0]) * normalization, (dry[1] + wet[1]) * normalization]
     }
 
     pub fn process(&mut self, frames: &mut [[f32; 2]]) {
@@ -113,6 +116,7 @@ mod tests {
     #[test]
     fn profiles_have_distinct_reflections_and_direct_arrival() {
         let mut tails = Vec::new();
+        let mut reflected_energy = Vec::new();
         for mode in 1..=3 {
             let mut room = Room::new().unwrap();
             room.select(mode);
@@ -123,9 +127,13 @@ mod tests {
             assert!(x[0][0] > 0.5);
             assert!(x.iter().all(|f| f.iter().all(|v| v.abs() <= 1.0)));
             assert!(x[1..].iter().any(|f| f[1] != 0.0));
+            let e: f32 = x[1..].iter().map(|f| f[0]*f[0]+f[1]*f[1]).sum();
+            reflected_energy.push(e/(x[0][0]*x[0][0]));
             tails.push(x.iter().rposition(|f| *f != [0.0; 2]).unwrap());
         }
         assert!(tails[0] < tails[1] && tails[1] < tails[2]);
+        assert!(reflected_energy[0] < reflected_energy[1] && reflected_energy[1] < reflected_energy[2]);
+        assert!(reflected_energy[2] > 0.35, "large room reflections too weak: {:?}", reflected_energy);
     }
     #[test]
     fn transition_is_bounded_and_reset_clears_history() {
