@@ -27,7 +27,7 @@ int32_t dgx_apo_update_scene(DgxContext* context, uint64_t word);
 uint64_t dgx_apo_scene_settled(const DgxContext* context);
 void dgx_apo_set_scene_metering(DgxContext* context, uint32_t enabled);
 uint32_t dgx_apo_scene_peaks(const DgxContext* context, float* eight_peaks);
-void dgx_apo_quality_metrics(const DgxContext* context, float* two_metrics);
+void dgx_apo_quality_metrics(const DgxContext* context, float* three_metrics);
 uint32_t dgx_apo_limited_frames(const DgxContext* context);
 void dgx_apo_destroy(DgxContext* context);
 
