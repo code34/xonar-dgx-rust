@@ -1,4 +1,4 @@
-# EQ reference and listening profiles (0.1.17)
+# EQ reference and listening profiles (0.1.26)
 
 ## Reference basis
 
@@ -12,19 +12,23 @@ The following curves are independent DGX listening proposals, inspired by establ
 | Profile | 31.5 | 63 | 125 | 250 | 500 | 1k | 2k | 4k | 8k | 16k |
 |---|---|---|---|---|---|---|---|---|---|---|
 | Neutre | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
-| Rock | 5 | 4 | 0 | -4 | -3 | 1 | 4 | 6 | 5 | 3 |
-| Jazz | 4 | 4 | 1 | -3 | -2 | 1 | 3 | 4 | 2 | 1 |
-| Techno | 7 | 6 | 2 | -3 | -4 | -1 | 2 | 4 | 5 | 3 |
-| Rap / Hip-hop | 7 | 6 | 3 | -2 | -3 | 0 | 3 | 3 | 1 | 0 |
-| Drum and Bass | 8 | 6 | 1 | -3 | -4 | -2 | 2 | 5 | 4 | 2 |
-| Pop | -2 | 1 | 3 | 4 | 3 | 0 | -1 | -2 | -1 | -2 |
-| Classique | 0 | 0 | 0 | 0 | 0 | -1 | -3 | -4 | -4 | -5 |
-| Voix | -6 | -5 | -3 | -1 | 2 | 4 | 5 | 4 | 1 | -2 |
-| Jeux | -4 | -3 | -2 | -2 | 0 | 2 | 5 | 6 | 3 | 0 |
-| Basses profondes | 8 | 7 | 3 | 0 | -2 | -2 | -1 | 0 | 0 | 0 |
-| Acoustique | 1 | 2 | 2 | -2 | -1 | 1 | 3 | 4 | 2 | 0 |
-| Douceur | 2 | 2 | 1 | 0 | 0 | -1 | -3 | -5 | -5 | -4 |
-| Écoute en V | 6 | 5 | 1 | -4 | -5 | -2 | 2 | 5 | 6 | 4 |
+| Précision | 0 | 0 | -1 | -2 | -1 | 0 | 1 | 2 | 1 | 0 |
+| Naturel | 1 | 1 | 0 | -1 | 0 | 0 | 0 | 1 | 0 | 0 |
+| Rock | 2 | 2 | 0 | -1 | -1 | 0 | 1 | 2 | 1 | 0 |
+| Jazz | 1 | 2 | 1 | 0 | -1 | 0 | 1 | 1 | 0 | 0 |
+| Techno | 3 | 2 | 1 | -1 | -2 | -1 | 0 | 1 | 1 | 0 |
+| Rap / Hip-hop | 3 | 2 | 1 | -1 | -1 | 0 | 1 | 1 | 0 | 0 |
+| Drum and Bass | 4 | 3 | 0 | -2 | -1 | 0 | 1 | 2 | 1 | 0 |
+| Pop | 0 | 1 | 0 | 0 | -1 | 0 | 1 | 2 | 1 | 0 |
+| Classique | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | 0 |
+| Voix | -3 | -2 | -1 | -1 | 0 | 1 | 2 | 2 | 0 | -1 |
+| Jeux | -2 | -1 | -1 | -1 | 0 | 1 | 2 | 2 | 1 | 0 |
+| Basses profondes | 4 | 3 | 1 | 0 | -1 | 0 | 0 | 0 | 0 | 0 |
+| Acoustique | 0 | 1 | 0 | -1 | -1 | 0 | 1 | 2 | 1 | 0 |
+| Douceur | 1 | 1 | 0 | 0 | 0 | 0 | -1 | -2 | -2 | -1 |
+| Écoute en V | 3 | 2 | 0 | -1 | -2 | -1 | 0 | 1 | 2 | 1 |
+
+The 0.1.26 presets use at most +4 dB per band, with milder neighboring-band overlap. Precision and Natural are optional listening starting points. Existing saved custom curves are not overwritten. The UI displays input peak and the maximum configured automatic EQ headroom among active streams, alongside output peak and limiter reduction. No claimed headphone-specific calibration.
 
 ## Automatic headroom
 
