@@ -9,7 +9,7 @@
 // atomics, never the mapping, registry, mutex, timer, or a file. The control
 // timer merges stream maxima under a nonblocking cross-process mutex.
 class DgxMeters {
-    static constexpr unsigned Slots = 23;
+    static constexpr unsigned Slots = 25;
     SRWLOCK lock_ = SRWLOCK_INIT;
     volatile LONG enabled_ = 0;
     volatile LONG values_[Slots]{};
@@ -75,10 +75,10 @@ public:
         detach();
         if (present) {
             // Fixed prefix plus 128-bit GUI nonce. No arbitrary paths.
-            wchar_t mapName[64] = L"Global\\DgxMetersV3-";
-            wchar_t mutexName[64] = L"Global\\DgxMeterLockV3-";
-            constexpr size_t mp = sizeof(L"Global\\DgxMetersV3-") / sizeof(wchar_t) - 1;
-            constexpr size_t mx = sizeof(L"Global\\DgxMeterLockV3-") / sizeof(wchar_t) - 1;
+            wchar_t mapName[64] = L"Global\\DgxMetersV4-";
+            wchar_t mutexName[64] = L"Global\\DgxMeterLockV4-";
+            constexpr size_t mp = sizeof(L"Global\\DgxMetersV4-") / sizeof(wchar_t) - 1;
+            constexpr size_t mx = sizeof(L"Global\\DgxMeterLockV4-") / sizeof(wchar_t) - 1;
             const wchar_t digits[] = L"0123456789abcdef";
             for (unsigned i = 0; i < 16; ++i) {
                 mapName[mp + 2*i] = mutexName[mx + 2*i] = digits[token[i] >> 4];
@@ -131,11 +131,13 @@ public:
         if (!enabled() || !frames || (channels != 2 && channels != 6 && channels != 8)) return;
         double peaks[10]{}, energy[2]{};
         LONG inputFull = 0, outputFull = 0;
+        double nativeInputPeak = 0.0;
         for (UINT32 i = 0; i < frames; ++i) {
             for (UINT32 ch = 0; ch < channels; ++ch) {
                 const double v = std::abs(input[i * channels + ch]);
                 if (!std::isfinite(v)) continue;
                 // Native input is used only for the overload indicator.
+                nativeInputPeak=(std::max)(nativeInputPeak,v);
                 if (v >= 0.999) inputFull = 1;
             }
             for (unsigned ear = 0; ear < 2; ++ear) {
@@ -161,5 +163,7 @@ public:
         maximum(&values_[16], inputFull);
         if (std::isfinite(quality[0]) && quality[0]>=0.0f) maximum(&values_[17],fixed(quality[0]));
         if (std::isfinite(quality[1]) && quality[1]>=0.0f) maximum(&values_[18],fixed(quality[1]));
+        maximum(&values_[23],fixed(nativeInputPeak));
+        if (std::isfinite(quality[2]) && quality[2]>=0.0f && quality[2]<=120.0f) maximum(&values_[24],static_cast<LONG>(quality[2]));
     }
 };
