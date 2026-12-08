@@ -129,7 +129,7 @@ jobs:
           Copy-Item artifacts/apo/DgxApo.dll,artifacts/apo/DgxApoSmoke.exe,artifacts/apo/DgxLive.exe,artifacts/apo/DgxApo-imports.txt,artifacts/apo/DgxApo.pdb apo-package/
           curl.exe --fail --location https://www.apache.org/licenses/LICENSE-2.0.txt -o apo-package/LICENSE-SADIE.txt
           if ($LASTEXITCODE -ne 0) { throw "License download failed" }
-          'SADIE II D1, University of York Audio Lab. Apache 2.0. Derived by selecting directions, adding LFE routing and padding. https://doi.org/10.5281/zenodo.10886409' | Set-Content apo-package/NOTICE.txt
+          'SADIE II D1 (KU100) and D2 (KEMAR), University of York Audio Lab. Apache 2.0. Derived by selecting directions, adding LFE routing and padding. https://doi.org/10.5281/zenodo.10886409' | Set-Content apo-package/NOTICE.txt
           @'
           No driver installation or registration. DgxLive.exe --list enumerates existing outputs.
           DgxLive.exe --test-71 INDEX plays quiet non-RAW identification tones on a single configured DGX endpoint.
