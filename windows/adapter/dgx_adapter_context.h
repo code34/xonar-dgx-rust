@@ -28,8 +28,10 @@ typedef struct _DGX_REGISTER_IO_CALLBACKS {
 extern "C" {
 #endif
 
-ULONG dgx_oxygen_initialize(DGX_REGISTER_IO_CALLBACKS Callbacks, ULONG HeadphoneMode, ULONG Balance, ULONG MicGain);
+ULONG dgx_oxygen_initialize(DGX_REGISTER_IO_CALLBACKS Callbacks, ULONG HeadphoneMode, ULONG Balance, ULONG MicGain, ULONG MicSource);
 ULONG dgx_oxygen_read_levels(DGX_REGISTER_IO_CALLBACKS Callbacks);
+ULONG dgx_oxygen_read_mic_source(DGX_REGISTER_IO_CALLBACKS Callbacks);
+ULONG dgx_oxygen_select_mic(DGX_REGISTER_IO_CALLBACKS Callbacks, ULONG Source);
 ULONG dgx_oxygen_read_playback_path(DGX_REGISTER_IO_CALLBACKS Callbacks);
 ULONG dgx_oxygen_read_codec_state(DGX_REGISTER_IO_CALLBACKS Callbacks);
 ULONG dgx_oxygen_set_levels(DGX_REGISTER_IO_CALLBACKS Callbacks, ULONG HeadphoneMode, ULONG Balance, ULONG MicGain);
@@ -56,6 +58,7 @@ typedef struct _DGX_ADAPTER_CONTEXT {
     ULONG HeadphoneMode;
     ULONG DacBalance;
     ULONG MicGain;
+    ULONG MicSource;
     BOOLEAN HardwareReady;
     BOOLEAN PowerManagementRegistered;
     DEVICE_POWER_STATE PowerState;
