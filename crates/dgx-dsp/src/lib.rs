@@ -54,6 +54,17 @@ impl OutputStage {
         })
     }
 
+    /// Intermediate floating-point gain: preserve finite peaks above full scale
+    /// until the final linked protection stage. No additional quantization.
+    pub(crate) fn process_unclipped(&self, frames: &mut [[f32; 2]]) {
+        for frame in frames {
+            for sample in frame {
+                let x = f64::from(*sample) * self.gain;
+                *sample = if x.is_finite() { x.clamp(-f64::from(f32::MAX), f64::from(f32::MAX)) as f32 } else { 0.0 };
+            }
+        }
+    }
+
     /// Apply fixed attenuation and report samples exceeding full scale.
     /// Final hard clipping is an emergency guard, not normal operation.
     pub fn process(&self, frames: &mut [[f32; 2]]) -> usize {
@@ -79,6 +90,14 @@ impl OutputStage {
 #[cfg(test)]
 mod output_tests {
     use super::*;
+
+    #[test]
+    fn intermediate_stage_preserves_overrange_waveform() {
+        let mut frames = [[1.25, -2.0], [0.125, -0.5]];
+        let original = frames;
+        OutputStage::new(0.0).unwrap().process_unclipped(&mut frames);
+        assert_eq!(frames, original);
+    }
 
     #[test]
     fn unity_preserves_valid_pcm() {
