@@ -54,8 +54,19 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "D2 import 5.1 failed" }
           python tools/import_hrtf.py D2.sofa artifacts/apo/generated/71D2.raw --layout 7.1 --raw
           if ($LASTEXITCODE -ne 0) { throw "D2 import 7.1 failed" }
+          foreach ($subject in 'H3','H4') {
+            curl.exe --fail --location --retry 3 "https://sofacoustics.org/data/database/sadie/${subject}_48K_24bit_256tap_FIR_SOFA.sofa" -o "$subject.sofa"
+            if ($LASTEXITCODE -ne 0) { throw "Human HRTF download failed: $subject" }
+            $digest=(Get-FileHash "$subject.sofa" -Algorithm SHA256).Hash.ToLowerInvariant()
+            Write-Host "SADIE II source $subject SHA256 $digest"
+            foreach ($layout in '51','71') {
+              $layoutArg=if ($layout -eq '51') {'5.1'} else {'7.1'}
+              python tools/import_hrtf.py "$subject.sofa" "artifacts/apo/generated/${layout}${subject}.raw" --layout $layoutArg --raw
+              if ($LASTEXITCODE -ne 0) { throw "Human HRTF import failed: $subject $layout" }
+            }
+          }
           $lines = @('#pragma once','#include <stdint.h>')
-          foreach ($n in '51','71','51D2','71D2') {
+          foreach ($n in '51','71','51D2','71D2','51H3','71H3','51H4','71H4') {
             $bytes = [IO.File]::ReadAllBytes("$PWD/artifacts/apo/generated/$n.raw")
             if ($bytes.Length -ne 65536) { throw "Bad profile size" }
             $lines += "static const uint8_t kProfile$n[] = {"
@@ -129,7 +140,8 @@ jobs:
           Copy-Item artifacts/apo/DgxApo.dll,artifacts/apo/DgxApoSmoke.exe,artifacts/apo/DgxLive.exe,artifacts/apo/DgxApo-imports.txt,artifacts/apo/DgxApo.pdb apo-package/
           curl.exe --fail --location https://www.apache.org/licenses/LICENSE-2.0.txt -o apo-package/LICENSE-SADIE.txt
           if ($LASTEXITCODE -ne 0) { throw "License download failed" }
-          'SADIE II D1 (KU100) and D2 (KEMAR), University of York Audio Lab. Apache 2.0. Derived by selecting directions, adding LFE routing and padding. https://doi.org/10.5281/zenodo.10886409' | Set-Content apo-package/NOTICE.txt
+          'SADIE II D1 (KU100), D2 (KEMAR), H3 and H4 (measured human subjects), University of York Audio Lab. Apache 2.0. Derived by selecting directions, adding LFE routing and padding. https://doi.org/10.5281/zenodo.10886409' | Set-Content apo-package/NOTICE.txt
+          foreach ($subject in 'D1','D2','H3','H4') { Add-Content apo-package/NOTICE.txt "$subject SHA256 $((Get-FileHash "$subject.sofa" -Algorithm SHA256).Hash.ToLowerInvariant())" }
           @'
           No driver installation or registration. DgxLive.exe --list enumerates existing outputs.
           DgxLive.exe --test-71 INDEX plays quiet non-RAW identification tones on a single configured DGX endpoint.
