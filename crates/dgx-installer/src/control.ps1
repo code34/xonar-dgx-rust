@@ -200,13 +200,13 @@ public sealed class DgxMeterSession : IDisposable {
                 lockSecurity.AddAccessRule(new MutexAccessRule(identity, MutexRights.Synchronize | MutexRights.Modify, AccessControlType.Allow));
             }
             bool created;
-            mutex = new Mutex(false, "Global\\DgxMeterLock-" + suffix, out created, lockSecurity);
+            mutex = new Mutex(false, "Global\\DgxMeterLockV2-" + suffix, out created, lockSecurity);
             if (!created) throw new InvalidOperationException("Meter mutex already exists.");
-            map = MemoryMappedFile.CreateNew("Global\\DgxMeters-" + suffix, 72,
+            map = MemoryMappedFile.CreateNew("Global\\DgxMetersV2-" + suffix, 80,
                 MemoryMappedFileAccess.ReadWrite, MemoryMappedFileOptions.None,
                 security, HandleInheritability.None);
-            view = map.CreateViewAccessor(0, 72, MemoryMappedFileAccess.ReadWrite);
-            view.Write(68, Environment.TickCount);
+            view = map.CreateViewAccessor(0, 80, MemoryMappedFileAccess.ReadWrite);
+            view.Write(76, Environment.TickCount);
         } catch { Dispose(); throw; }
     }
     public int[] ReadAndReset() {
@@ -215,10 +215,10 @@ public sealed class DgxMeterSession : IDisposable {
             try { held = mutex.WaitOne(0); }
             catch (AbandonedMutexException) { held = true; }
             if (!held) return null;
-            var data = new int[17];
+            var data = new int[19];
             view.ReadArray(0, data, 0, data.Length);
-            for (int i=0;i<17;i++) view.Write(i*4,0);
-            view.Write(68,Environment.TickCount);
+            for (int i=0;i<19;i++) view.Write(i*4,0);
+            view.Write(76,Environment.TickCount);
             return data;
         } finally { if (held) mutex.ReleaseMutex(); }
     }
@@ -271,7 +271,7 @@ public sealed class DgxChild : IDisposable {
 }
 public sealed class DgxMeterDisplay : Control {
     readonly int style;
-    int[] data = new int[17];
+    int[] data = new int[19];
     double mic = -1, win = -1;
     double[] hold = new double[2];
     bool limiter, near;
@@ -290,7 +290,7 @@ public sealed class DgxMeterDisplay : Control {
     public void UpdateLevels(int[] values,double capture,double render) {
         int now=Environment.TickCount;
         mic=capture; win=render;
-        if (values!=null && values.Length==17) {
+        if (values!=null && values.Length==19) {
             data=values;
             if (values[15]>0) { lastLive=now; channels=values[14]; }
             if (values[12]>0) lastLimit=now;
@@ -333,7 +333,7 @@ public sealed class DgxMeterDisplay : Control {
             return;
         }
         if(style==0) {
-            TextAt(g,"SORTIE APO   •   crête / RMS maximal par bloc",3,2,ink);
+            TextAt(g,"SORTIE APO   •   crête / RMS   •   dBTP estimé : "+(active?Db(Val(data[17])).ToString("0.0"):"N/D"),3,2,ink);
             for(int i=0;i<2;i++) {
                 double peak=active?Val(data[8+i]):-1, rms=active?Math.Sqrt(Val(data[10+i])):-1;
                 float y=27+32*i;
@@ -342,7 +342,7 @@ public sealed class DgxMeterDisplay : Control {
                 TextAt(g,Level(peak)+" / "+Level(rms),Width-212,y,ink);
             }
             TextAt(g,!active?"APO sans mesure récente • Windows : "+Level(win):
-                (limiter?"LIMITEUR ACTIF   ":"Limiteur inactif   ")+(near?"PLEINE ÉCHELLE SORTIE":"Marge mesurée"),3,91,limiter||near?amber:teal);
+                (limiter?"LIMITEUR "+Db(Math.Max(0.001,1-Val(data[18]))).ToString("0.0")+" dB   ":"Limiteur inactif   ")+(near?"PLEINE ÉCHELLE SORTIE":"Marge mesurée"),3,91,limiter||near?amber:teal);
             return;
         }
         // Measured virtual speaker activity after expansion, before HRTF.
