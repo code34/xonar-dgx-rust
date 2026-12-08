@@ -9,7 +9,7 @@
 // atomics, never the mapping, registry, mutex, timer, or a file. The control
 // timer merges stream maxima under a nonblocking cross-process mutex.
 class DgxMeters {
-    static constexpr unsigned Slots = 17;
+    static constexpr unsigned Slots = 19;
     SRWLOCK lock_ = SRWLOCK_INIT;
     volatile LONG enabled_ = 0;
     volatile LONG values_[Slots]{};
@@ -113,7 +113,7 @@ public:
         last_limited_ = 0;
     }
     bool enabled() noexcept { return InterlockedCompareExchange(&enabled_, 0, 0) != 0; }
-    void sample(const float* input, const float* stereo, UINT32 frames, UINT32 channels, UINT32 limited, const float* virtual_peaks, UINT32 virtual_channels) noexcept {
+    void sample(const float* input, const float* stereo, UINT32 frames, UINT32 channels, UINT32 limited, const float* virtual_peaks, UINT32 virtual_channels, const float* quality) noexcept {
         const UINT32 delta = limited >= last_limited_ ? limited - last_limited_ : limited;
         last_limited_ = limited;
         if (!enabled() || !frames || (channels != 2 && channels != 6 && channels != 8)) return;
@@ -147,5 +147,7 @@ public:
         maximum(&values_[14], static_cast<LONG>(virtual_channels));
         maximum(&values_[15], 1); // fresh processed block
         maximum(&values_[16], inputFull);
+        if (std::isfinite(quality[0]) && quality[0]>=0.0f) maximum(&values_[17],fixed(quality[0]));
+        if (std::isfinite(quality[1]) && quality[1]>=0.0f) maximum(&values_[18],fixed(quality[1]));
     }
 };
