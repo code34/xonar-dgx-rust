@@ -2,6 +2,15 @@
 
 Development versions are test-signed laboratory builds, not Microsoft-signed releases. Physical observations and CI results are distinguished below.
 
+## 0.1.26 — spatial reference, anatomy and bilingual controls candidate
+
+- Physical feedback: 0.1.25 large room felt narrower than medium. Increase early lateral reflection energy without increasing common-mode voice reflection energy. The impulse tests compare early lateral/direct ratios for medium versus large in both precision states. Perceptual width and voice clarity still require listening validation. Synthetic room, not Dolby or measured BRIR.
+- Add H3 and H4 human SADIE II measured HRIRs alongside D1 KU100 and D2 KEMAR; source download SHA256 logged, format and geometry checked, source notices packaged. The new human source hashes must be pinned after the first verified retrieval. Four live profiles use at most two concurrent FIR engines, 512-frame warmup and 480-frame blend, queue later requests until the current blend finishes.
+- French/English language preference is stored in HKCU. Reopen the panel after language selection. Menus, captions, presets, status messages and graph labels translated; external Windows error and diagnostic output retain source language.
+- Replace large genre EQ boosts with moderate curves, add Precision and Natural presets. Display native input peak and automatic EQ reserve (maximum across processed streams) to distinguish attenuation, limiter and source-level problems. No higher maximum DSP gain.
+- Existing virtual-headphone routing deliberately hard-coded front-panel AUXOUT for the initial physical tests. Add an explicit bounded front/rear headphone connector preference; default remains front. No relay switching during playback: applied only at stopped stream configuration; restart Windows after changing the route, at low volume. Old ASUS exclusive reference comparison used the same front jack, therefore this routing fix is not proof of an analog Exciter gain correction. Actual gain and physical route validation remain pending.
+- Keep 48 kHz and existing rollback. No release without CI; hardware path and listening still need validation.
+
 ## 0.1.25 — acoustics and real-time diagnostics candidate
 
 - Physical 0.1.24 feedback: improved sound quality, occasional crackling; causality and physical latency are not established.
