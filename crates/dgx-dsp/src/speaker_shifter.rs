@@ -37,18 +37,23 @@ fn expansion(channels: usize, word: u64) -> Matrix {
     if channels != 8 || word & EXPAND == 0 {
         return m;
     }
-    m[0][0] = 0.5;
-    m[1][1] = 0.5;
+    // Retain full front amplitude. Use convex rows for derived channels
+    // so enabling expansion alone does not attenuate the entire scene.
+    m[2][2] = 0.6;
     m[2][0] = 0.2;
     m[2][1] = 0.2;
-    m[4][0] = 0.1;
-    m[4][1] = -0.1;
-    m[5][0] = -0.1;
-    m[5][1] = 0.1;
-    m[6][0] = 0.05;
-    m[6][1] = -0.05;
-    m[7][0] = -0.05;
-    m[7][1] = 0.05;
+    m[4][4] = 0.7;
+    m[4][0] = 0.15;
+    m[4][1] = -0.15;
+    m[5][5] = 0.7;
+    m[5][0] = -0.15;
+    m[5][1] = 0.15;
+    m[6][6] = 0.8;
+    m[6][0] = 0.1;
+    m[6][1] = -0.1;
+    m[7][7] = 0.8;
+    m[7][0] = -0.1;
+    m[7][1] = 0.1;
     m
 }
 
@@ -57,7 +62,10 @@ fn matrix(channels: usize, word: u64) -> Option<Matrix> {
         return None;
     }
     if word & ENABLE == 0 {
-        return Some(identity(channels));
+        let mut m = expansion(channels, word);
+        let bound = m.iter().map(|row| row.iter().map(|x| x.abs()).sum::<f32>()).fold(1.0, f32::max);
+        for value in m.iter_mut().flatten() { *value /= bound; }
+        return Some(m);
     }
     let anchors: &[(usize, i32)] = if channels == 6 { &ANGLES_51 } else { &ANGLES_71 };
     let mut shifted = [[0.0; 8]; 8];
@@ -132,7 +140,7 @@ impl SpeakerShifter {
     }
 
     pub fn bypass(&self) -> bool {
-        self.remaining == 0 && self.word & ENABLE == 0
+        self.remaining == 0 && self.word & (ENABLE | EXPAND) == 0
     }
 
     pub fn reset(&mut self) {
@@ -160,8 +168,8 @@ impl SpeakerShifter {
             }
             for (row, value) in dest.iter_mut().enumerate() {
                 *value = source.iter().zip(self.current[row].iter())
-                    .map(|(&x, &w)| if x.is_finite() { x.clamp(-1.0, 1.0) * w } else { 0.0 })
-                    .sum::<f32>().clamp(-1.0, 1.0);
+                    .map(|(&x, &w)| if x.is_finite() { f64::from(x) * f64::from(w) } else { 0.0 })
+                    .sum::<f64>().clamp(-f64::from(f32::MAX), f64::from(f32::MAX)) as f32;
             }
         }
         true
@@ -212,10 +220,37 @@ mod tests {
         assert_eq!(shifter.settled(), None);
         assert!(shifter.process(&input[8..], &mut out[8..]));
         assert_eq!(shifter.settled(), Some(ENABLE | 4));
-        assert!(out.iter().all(|x| x.abs() <= 1.0));
+        // The intermediate float path intentionally no longer clips.
+        // Convex matrix rows bound unit PCM mathematically; allow only
+        // small f32 interpolation/rounding error, not actual excess gain.
+        let peak = out.iter().map(|x| x.abs()).fold(0.0_f32, f32::max);
+        assert!(peak <= 1.00001, "transition peak {peak}");
         assert!(shifter.update(0));
         shifter.reset();
         assert!(shifter.bypass());
+    }
+
+    #[test]
+    fn intermediate_matrix_preserves_float_headroom() {
+        let mut shifter=SpeakerShifter::new(8).unwrap();
+        assert!(shifter.update(EXPAND));
+        shifter.reset();
+        let mut out=[0.0;8];
+        assert!(shifter.process(&[1.25,-1.5,0.0,0.0,0.0,0.0,0.0,0.0],&mut out));
+        assert_eq!(&out[..2], &[1.25,-1.5]);
+    }
+
+    #[test]
+    fn expansion_is_independent_of_position_switch() {
+        let mut shifter = SpeakerShifter::new(8).unwrap();
+        assert!(shifter.update(EXPAND));
+        shifter.reset();
+        assert!(!shifter.bypass());
+        let mut out = [0.0; 8];
+        assert!(shifter.process(&[0.6, -0.2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], &mut out));
+        for ch in [0,1,2,4,5,6,7] { assert!(out[ch].abs() > 0.001); }
+        assert_eq!(out[3], 0.0);
+        assert!((out[0]-0.6).abs()<1e-6 && (out[1]+0.2).abs()<1e-6);
     }
 
     #[test]

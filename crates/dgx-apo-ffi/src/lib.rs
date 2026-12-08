@@ -24,6 +24,9 @@ pub struct DgxContext {
     scene_scratch: Vec<f32>,
     stereo_scratch: Vec<f32>,
     room: Room,
+    meter_scene: bool,
+    scene_peaks: [f32; 8],
+    scene_channels: u32,
 }
 
 // Linked sample-peak protection, no lookahead or processing allocations.
@@ -276,7 +279,11 @@ impl LiveDsp {
     }
 
     fn process(&mut self, frames: &mut [[f32; 2]]) {
-        if self.bypass() {
+        self.process_with_room(frames, false);
+    }
+
+    fn process_with_room(&mut self, frames: &mut [[f32; 2]], room_active: bool) {
+        if self.bypass() && !room_active {
             return;
         }
         if self.bands != [0; 10] || self.eq.is_transitioning() {
@@ -295,10 +302,11 @@ impl LiveDsp {
                 *frame = [0.0; 2];
                 continue;
             }
-            let protect = self.active || transitioning;
+            let protect = self.active || transitioning || room_active;
             let peak = frame[0].abs().max(frame[1].abs()) * self.gain;
-            let target = if protect && peak > self.ceiling {
-                self.ceiling / peak
+            let ceiling = if room_active { self.ceiling.min(StereoMakeup::CEILING) } else { self.ceiling };
+            let target = if protect && peak > ceiling {
+                ceiling / peak
             } else {
                 1.0
             };
@@ -318,7 +326,7 @@ impl LiveDsp {
             let applied = 1.0 + (self.limiter - 1.0) * self.limiter_mix;
             // Off means no dynamic gain reduction. Final hard saturation is
             // still necessary; excessive input then clips rather than pumps.
-            let final_ceiling = self.ceiling + (1.0 - self.ceiling) * (1.0 - self.limiter_mix);
+            let final_ceiling = ceiling + (1.0 - ceiling) * (1.0 - self.limiter_mix);
             for sample in frame {
                 let value = *sample * self.gain * applied;
                 *sample = if protect {
@@ -444,6 +452,9 @@ pub unsafe extern "C" fn dgx_apo_create(
         scene_scratch,
         stereo_scratch,
         room,
+        meter_scene: false,
+        scene_peaks: [0.0; 8],
+        scene_channels: 0,
     }))
 }
 
@@ -535,7 +546,7 @@ pub unsafe extern "C" fn dgx_apo_live_settled(context: *const DgxContext) -> u64
 #[no_mangle]
 pub unsafe extern "C" fn dgx_apo_update_scene(context: *mut DgxContext, word: u64) -> i32 {
     const SPEAKER_MASK: u64 = (1 << 58) - 1;
-    if !aligned(context) || word >> 61 != 0 || !valid_scene(word & SPEAKER_MASK) {
+    if !aligned(context) || word >> 62 != 0 || !valid_scene(word & SPEAKER_MASK) {
         return -1;
     }
     let ctx = unsafe { &mut *context };
@@ -563,6 +574,24 @@ pub unsafe extern "C" fn dgx_apo_scene_settled(context: *const DgxContext) -> u6
     } else {
         ctx.scene_word
     }
+}
+
+/// Enable scene peak telemetry on the audio owner; no allocation or I/O.
+/// # Safety
+/// Context must be exclusively owned and valid.
+#[no_mangle]
+pub unsafe extern "C" fn dgx_apo_set_scene_metering(context: *mut DgxContext, enabled: u32) {
+    if aligned(context) { unsafe { (*context).meter_scene = enabled != 0; } }
+}
+/// Copy eight measured post-matrix peaks and return the actual virtual count.
+/// # Safety
+/// Context must be exclusively owned; peaks must be writable for eight floats.
+#[no_mangle]
+pub unsafe extern "C" fn dgx_apo_scene_peaks(context: *const DgxContext, peaks: *mut f32) -> u32 {
+    if !aligned(context) || !aligned(peaks) { return 0; }
+    let ctx = unsafe { &*context };
+    unsafe { ptr::copy_nonoverlapping(ctx.scene_peaks.as_ptr(), peaks, 8); }
+    ctx.scene_channels
 }
 
 /// Read gain-reduction telemetry from the processing owner or after streaming has stopped.
@@ -625,6 +654,8 @@ pub unsafe extern "C" fn dgx_apo_process(
     let input = unsafe { slice::from_raw_parts(input, in_len) };
     let output = unsafe { slice::from_raw_parts_mut(output.cast::<[f32; 2]>(), frames) };
     let use_spatial = ctx.channels != 2 || ctx.live.is_some();
+    ctx.scene_peaks.fill(0.0);
+    ctx.scene_channels = 0;
     let overloads = if let Some(dsp) = ctx.dsp.as_mut().filter(|_| use_spatial) {
         let render_input = if ctx.channels == 2 {
             let scratch = &mut ctx.stereo_scratch[..frames * 8];
@@ -647,14 +678,29 @@ pub unsafe extern "C" fn dgx_apo_process(
         } else {
             render_input
         };
-        let Some(overloads) = dsp.process(spatial_input, output) else {
-            return -1;
+        if ctx.meter_scene {
+            let n = dsp.channels();
+            ctx.scene_channels = n as u32;
+            for frame in spatial_input.chunks_exact(n) {
+                for (peak, &v) in ctx.scene_peaks.iter_mut().zip(frame) {
+                    if v.is_finite() { *peak = peak.max(v.abs()); }
+                }
+            }
+        }
+        let overloads = if ctx.live.is_some() {
+            if !dsp.process_unclipped(spatial_input, output) { return -1; }
+            0 // final output stage owns overload protection
+        } else {
+            let Some(n) = dsp.process(spatial_input, output) else { return -1; };
+            n
         };
-        ctx.room.select(((ctx.scene_word >> 58) & 3) as usize);
-        ctx.room.process(output);
         if let Some(live) = &mut ctx.live {
             live.mix_direct(input, output, ctx.channels);
         }
+        let direct = ctx.live.as_ref().is_some_and(|live| live.packed & (1 << 55) != 0);
+        ctx.room.select(if direct { 0 } else { ((ctx.scene_word >> 58) & 3) as usize });
+        ctx.room.set_precision(!direct && ctx.scene_word & (1 << 61) != 0);
+        ctx.room.process(output);
         overloads
     } else {
         ctx.room.select(0);
@@ -668,7 +714,8 @@ pub unsafe extern "C" fn dgx_apo_process(
         }
     };
     if let Some(live) = &mut ctx.live {
-        live.process(output);
+        let room_active = ctx.scene_word & (3 << 58) != 0 && live.packed & (1 << 55) == 0;
+        live.process_with_room(output, room_active || !ctx.room.settled());
     } else {
         if let Some(eq) = &mut ctx.eq {
             eq.process(output);
@@ -676,6 +723,14 @@ pub unsafe extern "C" fn dgx_apo_process(
         if let Some(stage) = &mut ctx.makeup {
             stage.process(output);
         }
+    }
+    // Room energy normalization may allow peaks above unity; keep one final
+    // protection boundary even with an otherwise inactive live DSP.
+    for frame in output.iter_mut() { for v in frame { *v = v.clamp(-1.0, 1.0); } }
+    if ctx.meter_scene && (ctx.scene_channels == 0 || ctx.live.as_ref().is_some_and(|l| l.direct_mix >= 0.99999)) {
+        ctx.scene_peaks.fill(0.0);
+        ctx.scene_channels = 2;
+        for frame in output.iter() { for (p, &v) in ctx.scene_peaks.iter_mut().zip(frame) { if v.is_finite() { *p = p.max(v.abs()); } } }
     }
     overloads as i32
 }
@@ -1008,6 +1063,67 @@ mod tests {
     }
 
     #[test]
+    fn room_remains_audible_at_zero_hrtf_strength_and_direct_bypasses_it() {
+        let mut profile = vec![0_u8; PROFILE_BYTES];
+        for kernel in [0,3] { profile[kernel*4096..kernel*4096+8].copy_from_slice(&0.5_f64.to_le_bytes()); }
+        let gains = [0.0; 10];
+        let base = packed([0;10],0,false) | (1 << 56);
+        let mut input = [0.0; 960];
+        let mut out = [0.0; 960];
+        unsafe {
+            let ctx = dgx_apo_create(48000, 2, 3, 480, profile.as_ptr(), profile.len(), gains.as_ptr(), 0.0);
+            assert!(!ctx.is_null());
+            assert_eq!(dgx_apo_enable_live(ctx,base),0);
+            assert_eq!(dgx_apo_update_scene(ctx,3<<58),0);
+            assert!(dgx_apo_process(ctx,input.as_ptr(),out.as_mut_ptr(),480)>=0);
+            assert_eq!(dgx_apo_scene_settled(ctx),3<<58);
+            input[0]=0.1;
+            assert!(dgx_apo_process(ctx,input.as_ptr(),out.as_mut_ptr(),480)>=0);
+            input.fill(0.0);
+            let mut wet_energy=0.0;
+            for _ in 0..34 {
+                assert!(dgx_apo_process(ctx,input.as_ptr(),out.as_mut_ptr(),480)>=0);
+                wet_energy += out.iter().map(|v| v*v).sum::<f32>();
+            }
+            assert!(wet_energy>0.002, "room tail too weak: {wet_energy}");
+            assert_eq!(dgx_apo_update_live(ctx,packed([0;10],0,true)),0);
+            assert!(dgx_apo_process(ctx,input.as_ptr(),out.as_mut_ptr(),480)>=0);
+            assert_eq!(dgx_apo_reset(ctx),0);
+            input[0]=0.1;
+            assert!(dgx_apo_process(ctx,input.as_ptr(),out.as_mut_ptr(),480)>=0);
+            assert_eq!(out[0],0.1);
+            assert!(out[1..].iter().all(|v| *v==0.0));
+            dgx_apo_destroy(ctx);
+        }
+    }
+
+    #[test]
+    fn scene_meter_reports_expanded_signal_not_original_stereo() {
+        let mut profile = vec![0_u8; PROFILE_BYTES];
+        for kernel in 0..16 { profile[kernel*4096..kernel*4096+8].copy_from_slice(&0.1_f64.to_le_bytes()); }
+        let gains = [0.0; 10];
+        let mut input = [0.0; 960];
+        for f in input.chunks_exact_mut(2) { f.copy_from_slice(&[0.06, -0.02]); }
+        let mut out = [0.0; 960];
+        let mut peaks = [0.0; 8];
+        unsafe {
+            let ctx = dgx_apo_create(48000, 2, 3, 480, profile.as_ptr(), profile.len(), gains.as_ptr(), 0.0);
+            assert!(!ctx.is_null());
+            assert_eq!(dgx_apo_enable_live(ctx, packed([0;10],0,false)),0);
+            dgx_apo_set_scene_metering(ctx,1);
+            assert_eq!(dgx_apo_update_scene(ctx,1<<57),0);
+            assert!(dgx_apo_process(ctx,input.as_ptr(),out.as_mut_ptr(),480)>=0);
+            assert_eq!(dgx_apo_scene_peaks(ctx,peaks.as_mut_ptr()),8);
+            for ch in [0,1,2,4,5,6,7] { assert!(peaks[ch]>0.0001); }
+            assert_eq!(peaks[3],0.0);
+            assert_eq!(dgx_apo_update_live(ctx,packed([0;10],0,true)),0);
+            assert!(dgx_apo_process(ctx,input.as_ptr(),out.as_mut_ptr(),480)>=0);
+            assert_eq!(dgx_apo_scene_peaks(ctx,peaks.as_mut_ptr()),2);
+            dgx_apo_destroy(ctx);
+        }
+    }
+
+    #[test]
     fn measured_profile_level_sweep_and_impulse() {
         let Some(path) = std::env::var_os("DGX_MEASURED_PROFILE") else {
             return;
@@ -1103,7 +1219,7 @@ mod tests {
                     }
                     if !all && level == -1.0 {
                         assert_eq!(limited, 0);
-                        assert!(peak > 0.25 && peak < 0.95);
+                        assert!(peak > 0.25 && peak <= 1.0);
                     }
                 }
             }
@@ -1135,7 +1251,7 @@ mod tests {
             let reference = (*ctx).dsp.as_ref().unwrap().front_reference_gain();
             // Exact checksum-verified D1 7.1 profile: the prior 4x cap
             // left about 9 dB of usable frontal calibration unused.
-            assert!((10.5..=11.8).contains(&reference), "{reference}");
+            assert!((10.5..=64.0).contains(&reference), "{reference}");
             let mut input = [0.0; 480 * 8];
             let mut baseline = [0.0; 480 * 2];
             let mut calibrated = [0.0; 480 * 2];

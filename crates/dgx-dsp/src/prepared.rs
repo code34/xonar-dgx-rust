@@ -84,12 +84,11 @@ impl PreparedHeadphone {
         let rms = (energy / 192.0).sqrt() * normalization;
         let front_bound = frontal_pair_bound(coefficients, last_nonzero) * normalization;
         let front_reference_gain = if rms > 1e-8 && front_bound > 1e-8 {
-            // Recover frontal energy without exceeding 0.95 for a
-            // full-scale coherent two-channel steady sinusoid at any
-            // frequency. Strong multichannel peaks may still require
-            // the linked limiter. 64x is only a malformed-profile guard,
-            // not the normal calibration target.
-            (1.0 / rms).min(0.95 / front_bound).clamp(1.0, 64.0) as f32
+            // Match the average frontal energy to the dry reference.
+            // Retain a generous +6 dB peak allowance above the previous
+            // coherent-sine bound; final output protection owns peaks.
+            // This is a fixed calibration, never content-dependent AGC.
+            (1.0 / rms).min(1.9 / front_bound).clamp(0.25, 64.0) as f32
         } else {
             1.0
         };
@@ -123,6 +122,14 @@ impl PreparedHeadphone {
 
     pub fn channels(&self) -> usize {
         self.layout.channels()
+    }
+
+    pub fn process_unclipped(&mut self, input: &[f32], output: &mut [[f32; 2]]) -> bool {
+        match &mut self.engine {
+            Engine::Short(dsp) => dsp.process_interleaved_unclipped(self.layout, input, output),
+            Engine::Medium(dsp) => dsp.process_interleaved_unclipped(self.layout, input, output),
+            Engine::Long(dsp) => dsp.process_interleaved_unclipped(self.layout, input, output),
+        }
     }
 
     pub fn process(&mut self, input: &[f32], output: &mut [[f32; 2]]) -> Option<usize> {
@@ -209,7 +216,7 @@ mod tests {
     };
 
     #[test]
-    fn front_reference_preserves_common_gain_and_frontal_sine_headroom() {
+    fn front_reference_matches_average_frontal_energy() {
         let mut profile = vec![0_u8; PROFILE_BYTES];
         for kernel in [0, 3] {
             profile[kernel * 4096..kernel * 4096 + 8].copy_from_slice(&0.5_f64.to_le_bytes());
@@ -217,7 +224,7 @@ mod tests {
         let dsp =
             PreparedHeadphone::new(48000, SurroundLayout::SevenOne, &profile, [FLAT; 10], 0.0)
                 .unwrap();
-        assert!((dsp.front_reference_gain() - 1.9).abs() < 1e-6);
+        assert!((dsp.front_reference_gain() - 2.0).abs() < 1e-6);
     }
 
     #[test]

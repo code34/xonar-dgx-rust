@@ -54,6 +54,17 @@ impl<const TAPS: usize> HeadphonePipeline<TAPS> {
         Some(self.output.process(output))
     }
 
+    /// Live graph intermediate: no clipping before the shared EQ/limiter.
+    pub fn process_interleaved_unclipped(
+        &mut self, layout: SurroundLayout, input: &[f32], output: &mut [[f32; 2]],
+    ) -> bool {
+        if layout.channels() != self.binaural.channels()
+            || !self.binaural.process_interleaved(input, output) { return false; }
+        self.eq.process(output);
+        self.output.process_unclipped(output);
+        true
+    }
+
     /// Process native 5.1/7.1 PCM without copying or padding channels.
     /// The caller must negotiate 48 kHz float PCM and a supported channel mask.
     pub fn process_interleaved(
@@ -107,6 +118,17 @@ mod tests {
             assert_eq!(dsp.process(&input[1..], &mut output[1..]), Some(0));
             assert_eq!(output, [[0.75, 0.25], [0.0; 2], [0.0, 0.25], [0.0; 2]]);
         }
+    }
+
+    #[test]
+    fn intermediate_convolution_preserves_peaks_for_final_limiter() {
+        let mut dsp = pipeline(8);
+        let mut input = [0.0;8];
+        input[0] = 3.0;
+        input[3] = 2.0;
+        let mut out = [[0.0;2]];
+        assert!(dsp.process_interleaved_unclipped(SurroundLayout::SevenOne,&input,&mut out));
+        assert_eq!(out[0], [2.0,0.5]);
     }
 
     #[test]

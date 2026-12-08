@@ -30,6 +30,9 @@ pub struct Room {
     mode: usize,
     weights: [f32; 4],
     remaining: u32,
+    clarity: f32,
+    clarity_target: f32,
+    clarity_remaining: u32,
 }
 
 impl Room {
@@ -38,7 +41,8 @@ impl Room {
         history.try_reserve_exact(SIZE).ok()?;
         history.resize(SIZE, [0.0; 2]);
         Some(Self { history, cursor: 0, mode: 0,
-            weights: [1.0, 0.0, 0.0, 0.0], remaining: 0 })
+            weights: [1.0, 0.0, 0.0, 0.0], remaining: 0,
+            clarity: 0.0, clarity_target: 0.0, clarity_remaining: 0 })
     }
 
     pub fn select(&mut self, mode: usize) {
@@ -48,35 +52,58 @@ impl Room {
         }
     }
 
-    pub fn settled(&self) -> bool { self.remaining == 0 }
+    /// Reduce masking by late reflections without boosting any frequency band.
+    /// A fixed, linear room response at either settled setting.
+    pub fn set_precision(&mut self, enabled: bool) {
+        let target = if enabled { 1.0 } else { 0.0 };
+        if target != self.clarity_target {
+            self.clarity_target = target;
+            self.clarity_remaining = RAMP;
+        }
+    }
+
+    pub fn settled(&self) -> bool { self.remaining == 0 && self.clarity_remaining == 0 }
 
     pub fn reset(&mut self) {
         self.history.fill([0.0; 2]);
         self.cursor = 0;
         self.remaining = 0;
+        self.clarity = self.clarity_target;
+        self.clarity_remaining = 0;
         self.weights = core::array::from_fn(|i| if i == self.mode { 1.0 } else { 0.0 });
     }
 
     fn reflection(&self, dry: [f32; 2], taps: &[(usize, f32, f32)]) -> [f32; 2] {
         let mut wet = [0.0; 2];
-        let mut bound = 1.0;
+        let mut energy = 0.0;
+        let reflection_gain = match taps.len() { 4 => 2.5, 7 => 4.0, _ => 6.0 };
         for &(delay, same, cross) in taps {
+            // Preserve early directional cues more strongly than the late
+            // diffuse field. No transient synthesis, AGC or extra latency.
+            let precision_scale = if delay <= 1440 { 0.8 } else if delay <= 4800 { 0.45 } else { 0.2 };
+            let reflection_gain = reflection_gain * (1.0 + self.clarity * (precision_scale - 1.0));
             let l = self.history[self.cursor.wrapping_sub(delay) & (SIZE - 1)];
             // Slightly different right-ear arrival times avoid a perfectly
             // correlated artificial echo while retaining mirror symmetry in gain.
             let r = self.history[self.cursor.wrapping_sub(delay + 23) & (SIZE - 1)];
-            wet[0] += same * l[0] + cross * l[1];
-            wet[1] += same * r[1] + cross * r[0];
-            bound += same.abs() + cross.abs();
+            wet[0] += reflection_gain * (same * l[0] + cross * l[1]);
+            wet[1] += reflection_gain * (same * r[1] + cross * r[0]);
+            energy += reflection_gain * reflection_gain * (same * same + cross * cross);
         }
-        // Common conservative peak bound. No makeup gain or hard clip here.
-        [(dry[0] + wet[0]) / bound, (dry[1] + wet[1]) / bound]
+        // Equal-energy reference for decorrelated signals. Peaks can exceed
+        // unity and are handled once by the final output stage, not here.
+        let normalization = 1.0 / (1.0_f32 + energy).sqrt();
+        [(dry[0] + wet[0]) * normalization, (dry[1] + wet[1]) * normalization]
     }
 
     pub fn process(&mut self, frames: &mut [[f32; 2]]) {
         for frame in frames {
             let dry = frame.map(|v| if v.is_finite() { v } else { 0.0 });
             self.history[self.cursor] = dry;
+            if self.clarity_remaining != 0 {
+                self.clarity += (self.clarity_target - self.clarity) / self.clarity_remaining as f32;
+                self.clarity_remaining -= 1;
+            }
             if self.remaining != 0 {
                 for (i, w) in self.weights.iter_mut().enumerate() {
                     let target = if i == self.mode { 1.0 } else { 0.0 };
@@ -113,6 +140,7 @@ mod tests {
     #[test]
     fn profiles_have_distinct_reflections_and_direct_arrival() {
         let mut tails = Vec::new();
+        let mut reflected_energy = Vec::new();
         for mode in 1..=3 {
             let mut room = Room::new().unwrap();
             room.select(mode);
@@ -123,10 +151,42 @@ mod tests {
             assert!(x[0][0] > 0.5);
             assert!(x.iter().all(|f| f.iter().all(|v| v.abs() <= 1.0)));
             assert!(x[1..].iter().any(|f| f[1] != 0.0));
+            let e: f32 = x[1..].iter().map(|f| f[0]*f[0]+f[1]*f[1]).sum();
+            reflected_energy.push(e/(x[0][0]*x[0][0]));
             tails.push(x.iter().rposition(|f| *f != [0.0; 2]).unwrap());
         }
         assert!(tails[0] < tails[1] && tails[1] < tails[2]);
+        assert!(reflected_energy[0] < reflected_energy[1] && reflected_energy[1] < reflected_energy[2]);
+        assert!(reflected_energy[2] > 0.35, "large room reflections too weak: {:?}", reflected_energy);
     }
+    #[test]
+    fn precision_increases_direct_to_late_energy_without_moving_first_arrival() {
+        let impulse = |precision| {
+            let mut room = Room::new().unwrap();
+            room.select(3);
+            room.set_precision(precision);
+            room.reset();
+            let mut x = vec![[0.0; 2]; SIZE];
+            x[0] = [0.25, 0.0];
+            room.process(&mut x);
+            x
+        };
+        let normal = impulse(false);
+        let sharp = impulse(true);
+        assert!(sharp[0][0] > normal[0][0]);
+        assert_eq!(sharp[0][1], 0.0);
+        let energy = |x: &[[f32;2]]| x.iter().map(|f| f[0]*f[0]+f[1]*f[1]).sum::<f32>();
+        let late_ratio = |x: &[[f32;2]]| energy(&x[4800..]) / (x[0][0]*x[0][0]);
+        assert!(late_ratio(&sharp) < late_ratio(&normal)*0.05);
+        assert!(energy(&sharp[1..1440]) > 0.0);
+        let mut room = Room::new().unwrap();
+        room.set_precision(true);
+        let mut flat = [[0.2,-0.1];480];
+        room.process(&mut flat);
+        assert!(room.settled());
+        assert_eq!(flat, [[0.2,-0.1];480]); // no room, bit-exact bypass
+    }
+
     #[test]
     fn transition_is_bounded_and_reset_clears_history() {
         let mut room = Room::new().unwrap();

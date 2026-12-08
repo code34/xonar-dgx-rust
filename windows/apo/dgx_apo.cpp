@@ -82,7 +82,7 @@ uint64_t pack_settings(bool direct, DWORD db, const float (&gains)[10], DWORD st
 }
 
 bool valid_scene(uint64_t word) noexcept {
-    if (word >> 61) return false;
+    if (word >> 62) return false;
     for (unsigned ch = 0; ch < 8; ++ch) {
         const auto angle = (word >> (7 * ch)) & 31;
         if (angle >= 24 || (ch == 3 && angle)) return false;
@@ -236,8 +236,11 @@ public:
         scene = b;
         return true;
     }
-    void measure(const float* input, const float* output, UINT32 n, UINT32 ch, UINT32 limited) noexcept {
-        meters_.sample(input, output, n, ch, limited);
+    bool metering() noexcept { return meters_.enabled(); }
+    void measure(const float* input, const float* output, UINT32 n, UINT32 ch, UINT32 limited, DgxContext* context) noexcept {
+        float virtual_peaks[8]{};
+        const UINT32 virtual_channels = dgx_apo_scene_peaks(context, virtual_peaks);
+        meters_.sample(input, output, n, ch, limited, virtual_peaks, virtual_channels);
     }
     void mark_processed(uint64_t settled, uint64_t scene) noexcept {
         InterlockedIncrement64(&completed_);
@@ -577,6 +580,7 @@ public:
                 (void)dgx_apo_update_live(context_, control);
                 (void)dgx_apo_update_scene(context_, scene);
             }
+            dgx_apo_set_scene_metering(context_, settings_.metering() ? 1 : 0);
             if (dgx_apo_process(context_, input, binaural, n) < 0) {
                 if (processing_errors_ != UINT32_MAX) ++processing_errors_;
                 dst.u32ValidFrameCount = n;
@@ -585,7 +589,7 @@ public:
             }
         }
         if (context_ && n != 0)
-            settings_.measure(input, binaural, n, channels_, dgx_apo_limited_frames(context_));
+            settings_.measure(input, binaural, n, channels_, dgx_apo_limited_frames(context_), context_);
         if (output_channels_ == 8) {
             // Preserve the game's 7.1 endpoint format while carrying only
             // the binaural pair. The virtual headphone DMA route mutes DAC1..3.
