@@ -47,8 +47,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Import 5.1 failed" }
           python tools/import_hrtf.py D1.sofa artifacts/apo/generated/71.raw --layout 7.1 --raw
           if ($LASTEXITCODE -ne 0) { throw "Import 7.1 failed" }
+          curl.exe --fail --location --retry 3 https://sofacoustics.org/data/database/sadie/D2_48K_24bit_256tap_FIR_SOFA.sofa -o D2.sofa
+          if ($LASTEXITCODE -ne 0) { throw "D2 download failed" }
+          if ((Get-FileHash D2.sofa -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'bb5980288fc5c990c821e02c5ddfa274759079b723973cd6ca47ac577243aa0c') { throw "Unexpected D2 checksum" }
+          python tools/import_hrtf.py D2.sofa artifacts/apo/generated/51D2.raw --layout 5.1 --raw
+          if ($LASTEXITCODE -ne 0) { throw "D2 import 5.1 failed" }
+          python tools/import_hrtf.py D2.sofa artifacts/apo/generated/71D2.raw --layout 7.1 --raw
+          if ($LASTEXITCODE -ne 0) { throw "D2 import 7.1 failed" }
           $lines = @('#pragma once','#include <stdint.h>')
-          foreach ($n in '51','71') {
+          foreach ($n in '51','71','51D2','71D2') {
             $bytes = [IO.File]::ReadAllBytes("$PWD/artifacts/apo/generated/$n.raw")
             if ($bytes.Length -ne 65536) { throw "Bad profile size" }
             $lines += "static const uint8_t kProfile$n[] = {"
@@ -88,6 +95,7 @@ jobs:
         shell: pwsh
         run: |
           $env:DGX_MEASURED_PROFILE = "$PWD/artifacts/apo/generated/71.raw"
+          $env:DGX_ALTERNATE_PROFILE = "$PWD/artifacts/apo/generated/71D2.raw"
           cargo test --release -p dgx-apo-ffi -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Test DSP core and register protocol
@@ -121,7 +129,7 @@ jobs:
           Copy-Item artifacts/apo/DgxApo.dll,artifacts/apo/DgxApoSmoke.exe,artifacts/apo/DgxLive.exe,artifacts/apo/DgxApo-imports.txt,artifacts/apo/DgxApo.pdb apo-package/
           curl.exe --fail --location https://www.apache.org/licenses/LICENSE-2.0.txt -o apo-package/LICENSE-SADIE.txt
           if ($LASTEXITCODE -ne 0) { throw "License download failed" }
-          'SADIE II D1, University of York Audio Lab. Apache 2.0. Derived by selecting directions, adding LFE routing and padding. https://doi.org/10.5281/zenodo.10886409' | Set-Content apo-package/NOTICE.txt
+          'SADIE II D1 (KU100) and D2 (KEMAR), University of York Audio Lab. Apache 2.0. Derived by selecting directions, adding LFE routing and padding. https://doi.org/10.5281/zenodo.10886409' | Set-Content apo-package/NOTICE.txt
           @'
           No driver installation or registration. DgxLive.exe --list enumerates existing outputs.
           DgxLive.exe --test-71 INDEX plays quiet non-RAW identification tones on a single configured DGX endpoint.

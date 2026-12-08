@@ -17,6 +17,7 @@ int32_t dgx_apo_process(DgxContext* context, const float* input, float* output,
 int32_t dgx_apo_reset(DgxContext* context);
 // Non-real-time configuration and telemetry; exclusive context ownership.
 int32_t dgx_apo_set_makeup_gain(DgxContext* context, float db);
+int32_t dgx_apo_prepare_alternate(DgxContext* context, const uint8_t* profile, size_t profile_len);
 int32_t dgx_apo_enable_live(DgxContext* context, uint64_t packed);
 int32_t dgx_apo_update_live(DgxContext* context, uint64_t packed);
 // Audio owner only, after a successful non-empty block. UINT64_MAX if not settled.
@@ -25,6 +26,7 @@ int32_t dgx_apo_update_scene(DgxContext* context, uint64_t word);
 uint64_t dgx_apo_scene_settled(const DgxContext* context);
 void dgx_apo_set_scene_metering(DgxContext* context, uint32_t enabled);
 uint32_t dgx_apo_scene_peaks(const DgxContext* context, float* eight_peaks);
+void dgx_apo_quality_metrics(const DgxContext* context, float* two_metrics);
 uint32_t dgx_apo_limited_frames(const DgxContext* context);
 void dgx_apo_destroy(DgxContext* context);
 

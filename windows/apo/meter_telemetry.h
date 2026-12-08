@@ -9,7 +9,7 @@
 // atomics, never the mapping, registry, mutex, timer, or a file. The control
 // timer merges stream maxima under a nonblocking cross-process mutex.
 class DgxMeters {
-    static constexpr unsigned Slots = 17;
+    static constexpr unsigned Slots = 19;
     SRWLOCK lock_ = SRWLOCK_INIT;
     volatile LONG enabled_ = 0;
     volatile LONG values_[Slots]{};
@@ -75,10 +75,10 @@ public:
         detach();
         if (present) {
             // Fixed prefix plus 128-bit GUI nonce. No arbitrary paths.
-            wchar_t mapName[64] = L"Global\\DgxMeters-";
-            wchar_t mutexName[64] = L"Global\\DgxMeterLock-";
-            constexpr size_t mp = sizeof(L"Global\\DgxMeters-") / sizeof(wchar_t) - 1;
-            constexpr size_t mx = sizeof(L"Global\\DgxMeterLock-") / sizeof(wchar_t) - 1;
+            wchar_t mapName[64] = L"Global\\DgxMetersV2-";
+            wchar_t mutexName[64] = L"Global\\DgxMeterLockV2-";
+            constexpr size_t mp = sizeof(L"Global\\DgxMetersV2-") / sizeof(wchar_t) - 1;
+            constexpr size_t mx = sizeof(L"Global\\DgxMeterLockV2-") / sizeof(wchar_t) - 1;
             const wchar_t digits[] = L"0123456789abcdef";
             for (unsigned i = 0; i < 16; ++i) {
                 mapName[mp + 2*i] = mutexName[mx + 2*i] = digits[token[i] >> 4];
@@ -113,7 +113,7 @@ public:
         last_limited_ = 0;
     }
     bool enabled() noexcept { return InterlockedCompareExchange(&enabled_, 0, 0) != 0; }
-    void sample(const float* input, const float* stereo, UINT32 frames, UINT32 channels, UINT32 limited, const float* virtual_peaks, UINT32 virtual_channels) noexcept {
+    void sample(const float* input, const float* stereo, UINT32 frames, UINT32 channels, UINT32 limited, const float* virtual_peaks, UINT32 virtual_channels, const float* quality) noexcept {
         const UINT32 delta = limited >= last_limited_ ? limited - last_limited_ : limited;
         last_limited_ = limited;
         if (!enabled() || !frames || (channels != 2 && channels != 6 && channels != 8)) return;
@@ -147,5 +147,7 @@ public:
         maximum(&values_[14], static_cast<LONG>(virtual_channels));
         maximum(&values_[15], 1); // fresh processed block
         maximum(&values_[16], inputFull);
+        if (std::isfinite(quality[0]) && quality[0]>=0.0f) maximum(&values_[17],fixed(quality[0]));
+        if (std::isfinite(quality[1]) && quality[1]>=0.0f) maximum(&values_[18],fixed(quality[1]));
     }
 };

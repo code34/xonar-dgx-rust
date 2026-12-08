@@ -2,6 +2,16 @@
 
 Development versions are test-signed laboratory builds, not Microsoft-signed releases. Physical observations and CI results are distinguished below.
 
+## 0.1.24 — precision DSP and interaction candidate
+
+- Replace relative page-sized track clicks with native thumb-axis mapping to the closest setting for every horizontal and vertical slider; preserve native wheel, keyboard and thumb drag. Regression tests exercise actual WinForms mouse messages.
+- Remove modal confirmations from Apply only. Retain gain range checks, DSP transitions, verified codec readback and inline error/warning status; microphone monitor confirmation remains separate.
+- Select measured SADIE II D1 (KU100) or D2 (KEMAR) HRTF at runtime. Both are prepared outside the callback; a 512-frame history warmup then 480-frame blend avoids resetting the audible engine. These are anatomical alternatives, not an individualized ear measurement.
+- Adaptive front-pair expansion maintains front and discrete-channel amplitude, synthesizes no LFE and uses smoothed mid/side energy to reduce unnecessary spatial spread. True multichannel content temporarily suspends expansion.
+- Add a 4x windowed-sinc intersample peak estimate (not a certified BS.1770 meter) and actual worst linked limiter attenuation per telemetry interval; neither changes the audio waveform.
+- Keep 48 kHz and existing EQ curves. No kernel gain change or verified analog Exciter improvement. Full measured directional BRIR rendering and time-aligned directional interpolation remain outstanding; existing room models remain synthetic.
+- Build and physical verification pending. During HRTF switching two filters run concurrently for a short time; real-time CPU budget on the physical PC must be verified.
+
 ## 0.1.23 — room level and measured virtual scene candidate
 
 - Physical 0.1.22 feedback: spatial processing reduces perceived level, room selection is not audibly distinct, stereo playback lights only two input channels whereas the Windows channel test lights eight.

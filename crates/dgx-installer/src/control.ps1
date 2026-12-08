@@ -121,6 +121,66 @@ using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Threading;
 using System.Windows.Forms;
+using System.Runtime.InteropServices;
+
+// Native thumb dragging, wheel and keyboard remain unchanged. A click on
+// the channel instead jumps to the nearest actual integer position.
+public sealed class DgxPreciseTrackBar : TrackBar {
+    [StructLayout(LayoutKind.Sequential)]
+    struct Rect { public int Left,Top,Right,Bottom; }
+    [DllImport("user32.dll", EntryPoint="SendMessageW")]
+    static extern IntPtr Send(IntPtr h,int m,IntPtr w,IntPtr l);
+    [DllImport("user32.dll", EntryPoint="SendMessageW")]
+    static extern IntPtr SendRect(IntPtr h,int m,IntPtr w,ref Rect r);
+    const int GetPos=0x400, SetPos=0x405, GetThumbRect=0x419;
+    bool absoluteDrag;
+    int start,end;
+    Rect Thumb() { Rect r=new Rect(); SendRect(Handle,GetThumbRect,IntPtr.Zero,ref r); return r; }
+    int Center(Rect r) { return Orientation==Orientation.Vertical ? (r.Top+r.Bottom)/2 : (r.Left+r.Right)/2; }
+    // Read the native thumb centers at both endpoints. Native position
+    // writes do not raise managed ValueChanged; restore before returning.
+    void ReadAxis() {
+        IntPtr saved=Send(Handle,GetPos,IntPtr.Zero,IntPtr.Zero);
+        try {
+            Send(Handle,SetPos,new IntPtr(1),new IntPtr(Minimum)); start=Center(Thumb());
+            Send(Handle,SetPos,new IntPtr(1),new IntPtr(Maximum)); end=Center(Thumb());
+        } finally { Send(Handle,SetPos,new IntPtr(1),saved); }
+        if (Orientation==Orientation.Vertical ||
+            (Orientation==Orientation.Horizontal && RightToLeft==RightToLeft.Yes && !IsMirrored)) {
+            int temp=start; start=end; end=temp;
+        }
+    }
+    public Point PointForValue(int value) {
+        ReadAxis();
+        Rect r=Thumb();
+        double f=Maximum==Minimum?0:(double)(value-Minimum)/(Maximum-Minimum);
+        int p=(int)Math.Round(start+(end-start)*f);
+        return Orientation==Orientation.Vertical ? new Point((r.Left+r.Right)/2,p) : new Point(p,(r.Top+r.Bottom)/2);
+    }
+    void SetAt(Point p) {
+        if(end==start) return;
+        int axis=Orientation==Orientation.Vertical?p.Y:p.X;
+        double fraction=Math.Max(0,Math.Min(1,(double)(axis-start)/(end-start)));
+        int next=Minimum+(int)Math.Round(fraction*(Maximum-Minimum),MidpointRounding.AwayFromZero);
+        if(next!=Value) { Value=next; OnScroll(EventArgs.Empty); }
+    }
+    static Point Decode(IntPtr l) { long v=l.ToInt64(); return new Point(unchecked((short)v),unchecked((short)(v>>16))); }
+    protected override void WndProc(ref Message m) {
+        const int Down=0x201, Up=0x202, Move=0x200, CaptureChanged=0x215;
+        if(m.Msg==Down && Enabled) {
+            Point p=Decode(m.LParam); Rect r=Thumb();
+            if(!Rectangle.FromLTRB(r.Left,r.Top,r.Right,r.Bottom).Contains(p)) {
+                Focus(); ReadAxis(); absoluteDrag=true; Capture=true; SetAt(p); m.Result=IntPtr.Zero; return;
+            }
+        }
+        if(absoluteDrag && m.Msg==Move) { SetAt(Decode(m.LParam)); m.Result=IntPtr.Zero; return; }
+        if(absoluteDrag && m.Msg==Up) {
+            SetAt(Decode(m.LParam)); absoluteDrag=false; Capture=false; m.Result=IntPtr.Zero; return;
+        }
+        if(m.Msg==CaptureChanged) absoluteDrag=false;
+        base.WndProc(ref m);
+    }
+}
 public sealed class DgxMeterSession : IDisposable {
     public readonly byte[] Token = Guid.NewGuid().ToByteArray();
     MemoryMappedFile map;
@@ -140,13 +200,13 @@ public sealed class DgxMeterSession : IDisposable {
                 lockSecurity.AddAccessRule(new MutexAccessRule(identity, MutexRights.Synchronize | MutexRights.Modify, AccessControlType.Allow));
             }
             bool created;
-            mutex = new Mutex(false, "Global\\DgxMeterLock-" + suffix, out created, lockSecurity);
+            mutex = new Mutex(false, "Global\\DgxMeterLockV2-" + suffix, out created, lockSecurity);
             if (!created) throw new InvalidOperationException("Meter mutex already exists.");
-            map = MemoryMappedFile.CreateNew("Global\\DgxMeters-" + suffix, 72,
+            map = MemoryMappedFile.CreateNew("Global\\DgxMetersV2-" + suffix, 80,
                 MemoryMappedFileAccess.ReadWrite, MemoryMappedFileOptions.None,
                 security, HandleInheritability.None);
-            view = map.CreateViewAccessor(0, 72, MemoryMappedFileAccess.ReadWrite);
-            view.Write(68, Environment.TickCount);
+            view = map.CreateViewAccessor(0, 80, MemoryMappedFileAccess.ReadWrite);
+            view.Write(76, Environment.TickCount);
         } catch { Dispose(); throw; }
     }
     public int[] ReadAndReset() {
@@ -155,10 +215,10 @@ public sealed class DgxMeterSession : IDisposable {
             try { held = mutex.WaitOne(0); }
             catch (AbandonedMutexException) { held = true; }
             if (!held) return null;
-            var data = new int[17];
+            var data = new int[19];
             view.ReadArray(0, data, 0, data.Length);
-            for (int i=0;i<17;i++) view.Write(i*4,0);
-            view.Write(68,Environment.TickCount);
+            for (int i=0;i<19;i++) view.Write(i*4,0);
+            view.Write(76,Environment.TickCount);
             return data;
         } finally { if (held) mutex.ReleaseMutex(); }
     }
@@ -211,7 +271,7 @@ public sealed class DgxChild : IDisposable {
 }
 public sealed class DgxMeterDisplay : Control {
     readonly int style;
-    int[] data = new int[17];
+    int[] data = new int[19];
     double mic = -1, win = -1;
     double[] hold = new double[2];
     bool limiter, near;
@@ -230,7 +290,7 @@ public sealed class DgxMeterDisplay : Control {
     public void UpdateLevels(int[] values,double capture,double render) {
         int now=Environment.TickCount;
         mic=capture; win=render;
-        if (values!=null && values.Length==17) {
+        if (values!=null && values.Length==19) {
             data=values;
             if (values[15]>0) { lastLive=now; channels=values[14]; }
             if (values[12]>0) lastLimit=now;
@@ -273,7 +333,7 @@ public sealed class DgxMeterDisplay : Control {
             return;
         }
         if(style==0) {
-            TextAt(g,"SORTIE APO   •   crête / RMS maximal par bloc",3,2,ink);
+            TextAt(g,"SORTIE APO   •   crête / RMS   •   dBTP estimé : "+(active?Db(Val(data[17])).ToString("0.0"):"N/D"),3,2,ink);
             for(int i=0;i<2;i++) {
                 double peak=active?Val(data[8+i]):-1, rms=active?Math.Sqrt(Val(data[10+i])):-1;
                 float y=27+32*i;
@@ -282,7 +342,7 @@ public sealed class DgxMeterDisplay : Control {
                 TextAt(g,Level(peak)+" / "+Level(rms),Width-212,y,ink);
             }
             TextAt(g,!active?"APO sans mesure récente • Windows : "+Level(win):
-                (limiter?"LIMITEUR ACTIF   ":"Limiteur inactif   ")+(near?"PLEINE ÉCHELLE SORTIE":"Marge mesurée"),3,91,limiter||near?amber:teal);
+                (limiter?"LIMITEUR "+Db(Math.Max(0.001,1-Val(data[18]))).ToString("0.0")+" dB   ":"Limiteur inactif   ")+(near?"PLEINE ÉCHELLE SORTIE":"Marge mesurée"),3,91,limiter||near?amber:teal);
             return;
         }
         // Measured virtual speaker activity after expansion, before HRTF.
@@ -325,7 +385,7 @@ $currentBands = [int[]]::new(10)
 $currentSpatial = 100
 $currentScene = [uint64]0
 function Test-SceneWord([uint64]$word) {
-    if (($word -shr 62) -ne 0) { return $false }
+    if (($word -shr 63) -ne 0) { return $false }
     for ($i=0; $i -lt 8; $i++) {
         $angle = ($word -shr (7*$i)) -band 31
         if ($angle -ge 24 -or ($i -eq 3 -and $angle -ne 0)) { return $false }
@@ -419,13 +479,14 @@ function Add-Combo($x,$y,$w) {
     return $c
 }
 function Add-Track($x,$y,$w,$h,$min,$max,$value,$step) {
-    $t = New-Object Windows.Forms.TrackBar
+    $t = New-Object DgxPreciseTrackBar
     $t.Location = New-Object Drawing.Point($x,$y)
     $t.Size = New-Object Drawing.Size($w,$h)
     $t.BackColor = $bg
     $t.Minimum = $min
     $t.Maximum = $max
     $t.TickFrequency = $step
+    $t.SmallChange = 1
     $t.Value = $value
     $page.Controls.Add($t)
     return $t
@@ -672,7 +733,11 @@ $precisionRoom.Location = New-Object Drawing.Point(32,326)
 $precisionRoom.Size = New-Object Drawing.Size(655,26)
 $precisionRoom.Checked = (($currentScene -shr 61) -band 1) -ne 0
 $page.Controls.Add($precisionRoom)
-$sceneMeter = Add-Meter 2 32 357 655 253
+[void](Add-Label 'Profil anatomique HRTF (comparaison à chaud)' 32 355 650 25 10 $muted)
+$hrtfProfile = Add-Combo 32 382 655
+[void]$hrtfProfile.Items.AddRange([object[]]@('D1 - Neumann KU100','D2 - KEMAR'))
+$hrtfProfile.SelectedIndex = [int](($currentScene -shr 62) -band 1)
+$sceneMeter = Add-Meter 2 32 418 655 205
 
 $page = $pages['Enceintes']
 [void](Add-Label 'Enceintes virtuelles' 30 23 650 38 25)
@@ -684,7 +749,7 @@ $sceneEnable.Size = New-Object Drawing.Size(650,30)
 $sceneEnable.Checked = (($currentScene -shr 56) -band 1) -ne 0
 $page.Controls.Add($sceneEnable)
 $sceneExpand = New-Object Windows.Forms.CheckBox
-$sceneExpand.Text = 'Expansion de la paire avant vers 7.1 (indépendante du Shifter)'
+$sceneExpand.Text = 'Expansion adaptative stéréo vers 7.1 (indépendante du Shifter)'
 $sceneExpand.Location = New-Object Drawing.Point(32,146)
 $sceneExpand.Size = New-Object Drawing.Size(650,30)
 $sceneExpand.Checked = (($currentScene -shr 57) -band 1) -ne 0
@@ -761,6 +826,7 @@ function Get-SceneWord {
     $word = $word -bor ([uint64]$roomBox.SelectedIndex -shl 58)
     if (-not $limiterCheck.Checked) { $word = $word -bor ([uint64]1 -shl 60) }
     if ($precisionRoom.Checked) { $word = $word -bor ([uint64]1 -shl 61) }
+    if ($hrtfProfile.SelectedIndex -eq 1) { $word = $word -bor ([uint64]1 -shl 62) }
     if (-not (Test-SceneWord $word)) { throw 'Configuration des enceintes invalide.' }
     return [uint64]$word
 }
@@ -804,7 +870,7 @@ $pathDiag.Add_Click({
 [void](Add-Label 'Relevé de configuration pendant la lecture. Ne mesure ni la tension analogique ni le gain de l''amplificateur.' 32 513 654 58 10 $muted)
 
 $page = $form
-$notice = Add-Label 'Appliquer en volume Windows bas. Matériel et DSP à chaud (lab).' 204 640 680 46 9 $muted
+$notice = Add-Label 'Appliquer en volume Windows bas. Matériel et DSP à chaud (lab).' 204 636 680 54 9 $muted
 $script:codecStatus = 'Codec : non vérifié.'
 $script:dspStatus = 'DSP : non vérifié.'
 $script:dspAck = $null
@@ -812,7 +878,7 @@ $script:dspDeadline = [datetime]::MinValue
 $ackTimer = New-Object Windows.Forms.Timer
 $ackTimer.Interval = 100
 function Update-Notice {
-    $notice.Text = $script:codecStatus + [Environment]::NewLine + $script:dspStatus
+    $notice.Text = $script:codecStatus + [Environment]::NewLine + $script:dspStatus + [Environment]::NewLine + 'Casque : volume Windows bas avant de modifier le gain. Sans limiteur, risque d''écrêtage.'
 }
 function Close-DspAck {
     $ackTimer.Stop()
@@ -837,17 +903,12 @@ $close.Add_Click({ $form.Close() })
 $apply.Add_Click({
     try { Set-EqPreset ([int]$script:eqPresets.SelectedIndex) }
     catch {
-        [void][Windows.Forms.MessageBox]::Show($form,$_.Exception.Message,'Profil EQ','OK','Error')
+        $script:dspStatus = 'DSP : profil EQ non appliqué : ' + $_.Exception.Message
+        Update-Notice
         return
     }
-    if ($processing.SelectedIndex -eq 0 -and -not $limiterCheck.Checked) {
-        $answer = [Windows.Forms.MessageBox]::Show($form,'Sans limiteur, les dépassements sont écrêtés et peuvent déformer le son. Réduisez le gain DSP et le volume du casque avant de continuer.','Comparaison sans limiteur','OKCancel','Warning')
-        if ($answer -ne 'OK') { return }
-    }
-    if ($slider.Value -gt $current -or $modeBox.SelectedIndex -ne $currentMode -or $mic.Value -gt $currentMic -or $balance.Value -ne $currentBalance -or @($script:eqSliders | Where-Object { $_.Value -gt 0 }).Count -gt 0) {
-        $answer = [Windows.Forms.MessageBox]::Show($form,'Le niveau peut augmenter fortement. Baissez le volume Windows avant de continuer.','Réglages audio','OKCancel','Warning')
-        if ($answer -ne 'OK') { return }
-    }
+    # No modal confirmation on Apply. Persistent inline warning and existing
+    # codec validation, gain boundaries, transition ramps and error status remain.
     # Independent DSP and codec paths: publish DSP even if codec is unavailable.
     Close-DspAck
     $script:dspStatus = 'DSP : publication en cours.'
