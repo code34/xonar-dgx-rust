@@ -173,6 +173,7 @@ struct LiveDsp {
     active: bool,
     limited_frames: u32,
     block_reduction: f32,
+    eq_headroom_db: u32,
 }
 
 impl LiveDsp {
@@ -184,7 +185,8 @@ impl LiveDsp {
         let active = config.db != 0
             || config.bands != [0; 10]
             || (packed & (1 << 55) == 0 && front_reference_gain > 1.0);
-        let gain = gain_table[120 + config.db - bank.headroom_db(config.bands)?];
+        let headroom = bank.headroom_db(config.bands)?;
+        let gain = gain_table[120 + config.db - headroom];
         let ceiling = if active { StereoMakeup::CEILING } else { 1.0 };
         Some(Self {
             bank,
@@ -207,6 +209,7 @@ impl LiveDsp {
             active,
             limited_frames: 0,
             block_reduction: 0.0,
+            eq_headroom_db: headroom as u32,
         })
     }
 
@@ -237,6 +240,7 @@ impl LiveDsp {
         let Some(headroom) = self.bank.headroom_db(config.bands) else {
             return false;
         };
+        self.eq_headroom_db=headroom as u32;
         self.target_gain = self.gain_table[120 + config.db - headroom];
         self.target_ceiling = if self.active {
             StereoMakeup::CEILING
@@ -669,9 +673,9 @@ pub unsafe extern "C" fn dgx_apo_scene_peaks(context: *const DgxContext, peaks: 
     ctx.scene_channels
 }
 
-/// Two scalar block metrics, linear true-peak estimate and gain loss fraction.
+/// Three scalar metrics: linear true peak, limiter gain loss fraction, and EQ headroom in dB.
 /// # Safety
-/// Context exclusively owned; values writable for two f32s.
+/// Context exclusively owned; values writable for three f32s.
 #[no_mangle]
 pub unsafe extern "C" fn dgx_apo_quality_metrics(context:*const DgxContext, values:*mut f32) {
     if !aligned(context) || !aligned(values) { return; }
@@ -679,6 +683,7 @@ pub unsafe extern "C" fn dgx_apo_quality_metrics(context:*const DgxContext, valu
     unsafe {
         *values=ctx.measured_true_peak;
         *values.add(1)=ctx.live.as_ref().map_or(0.0,|l|l.block_reduction);
+        *values.add(2)=ctx.live.as_ref().map_or(0.0,|l|l.eq_headroom_db as f32);
     }
 }
 
@@ -1292,6 +1297,34 @@ mod tests {
 
     // Observational timing only: CI scheduling and CPU differ from the
     // physical DGX host, so don't declare a realtime deadline from this test.
+    #[test]
+    fn measured_human_profiles_are_distinct_and_selectable() {
+        let paths=["DGX_MEASURED_PROFILE","DGX_ALTERNATE_PROFILE","DGX_PROFILE_H3","DGX_PROFILE_H4"];
+        let Some(profiles)=paths.iter().map(|p|std::env::var_os(p).map(|p|std::fs::read(p).unwrap())).collect::<Option<Vec<_>>>() else {return;};
+        for i in 0..profiles.len(){for j in 0..i {assert_ne!(profiles[i],profiles[j]);}}
+        let gains=[0.0;10];
+        let input:Vec<f32>=(0..480).flat_map(|i| [(i as f32*0.13).sin()*0.03,0.0]).collect();
+        let mut output=[0.0;960];
+        let mut snapshots=Vec::new();
+        unsafe {
+            let ctx=dgx_apo_create(48000,2,3,480,profiles[0].as_ptr(),profiles[0].len(),gains.as_ptr(),0.0);
+            assert!(!ctx.is_null());
+            for (i,p) in profiles.iter().enumerate().skip(1) {assert_eq!(dgx_apo_prepare_profile(ctx,i as u32,p.as_ptr(),p.len()),0);}
+            assert_eq!(dgx_apo_enable_live(ctx,packed([0;10],0,false)),0);
+            for i in 0..4 {
+                let word=(i as u64)<<62;
+                assert_eq!(dgx_apo_update_scene(ctx,word),0);
+                for _ in 0..4 {assert!(dgx_apo_process(ctx,input.as_ptr(),output.as_mut_ptr(),480)>=0);}
+                assert_eq!(dgx_apo_scene_settled(ctx),word);
+                assert!(output.iter().all(|v|v.is_finite() && v.abs()<=1.0));
+                assert!(output.iter().any(|v|v.abs()>1e-4));
+                snapshots.push(output);
+            }
+            for i in 0..4 {for j in 0..i {assert!(snapshots[i].iter().zip(snapshots[j]).any(|(a,b)|(*a-b).abs()>1e-5));}}
+            dgx_apo_destroy(ctx);
+        }
+    }
+
     #[test]
     fn four_profile_bank_switches_and_queues_rapid_requests() {
         let gains=[0.0;10];
