@@ -427,11 +427,11 @@ Frame capture_frame(const float* pcm, UINT channels) noexcept {
     if (!pcm) return {};
     return {clean(pcm[0]), clean(pcm[channels == 1 ? 0 : 1])};
 }
-void init_mic_render(IAudioClient* play, Event& event, UINT32 rate, UINT32& size) {
+void init_mic_render(IAudioClient* play, Event& event, UINT32 rate, UINT32& size, REFERENCE_TIME duration = 1000000) {
     auto f = stereo_float_format(rate);
     require(play->Initialize(AUDCLNT_SHAREMODE_SHARED,
         AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
-        AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, 1000000, 0, &f.Format, nullptr),
+        AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, duration, 0, &f.Format, nullptr),
         "Initialize DGX microphone return");
     require(play->SetEventHandle(event.value), "Microphone return event");
     require(play->GetBufferSize(&size), "Microphone return buffer size");
@@ -491,20 +491,24 @@ int monitor_mic(IMMDeviceEnumerator* e, UINT level, DWORD parent) {
         (f->wFormatTag == WAVE_FORMAT_EXTENSIBLE && f->cbSize >= 22 &&
          reinterpret_cast<const WAVEFORMATEXTENSIBLE&>(*f).SubFormat == ieeeFloat);
     if (!isFloat || f->wBitsPerSample != 32 || f->nChannels < 1 ||
-        f->nChannels > 2 || f->nSamplesPerSec != Rate || f->nBlockAlign != f->nChannels * 4)
-        throw std::runtime_error("Live monitor requires a 48 kHz float mono/stereo capture mix. Use the record/replay test otherwise.");
+        f->nChannels > 2 || f->nSamplesPerSec < 8000 || f->nSamplesPerSec > 96000 ||
+        f->nBlockAlign != f->nChannels * 4)
+        throw std::runtime_error("Unsupported capture mix; expected float mono/stereo at 8-96 kHz.");
     Event ce, pe;
     require(cap->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-        1000000, 0, f.get(), nullptr), "Initialize monitor capture");
+        200000, 0, f.get(), nullptr), "Initialize monitor capture");
     require(cap->SetEventHandle(ce.value), "Monitor capture event");
     UINT32 size = 0;
-    init_mic_render(play.Get(), pe, Rate, size);
+    // Match the capture stream clock rate; the shared render engine converts
+    // to the active DGX mix rate/format (including the virtual 7.1 endpoint).
+    init_mic_render(play.Get(), pe, f->nSamplesPerSec, size, 200000);
     ComPtr<IAudioCaptureClient> capture;
     ComPtr<IAudioRenderClient> render;
     require(cap->GetService(IID_PPV_ARGS(&capture)), "Monitor capture service");
     require(play->GetService(IID_PPV_ARGS(&render)), "Monitor render service");
     Queue q;
-    for (UINT i=0; i<Lead; ++i) q.push({});
+    const UINT32 lead = f->nSamplesPerSec / 100; // 10 ms, not 20 ms at every rate
+    for (UINT32 i=0; i<lead; ++i) q.push({});
     BYTE* initial = nullptr;
     require(render->GetBuffer(size, &initial), "Monitor initial buffer");
     require(render->ReleaseBuffer(size, AUDCLNT_BUFFERFLAGS_SILENT), "Monitor initial silence");
@@ -518,11 +522,15 @@ int monitor_mic(IMMDeviceEnumerator* e, UINT level, DWORD parent) {
     AudioStop ps{play.Get()};
     HANDLE handles[] = {owner.value, ce.value, pe.value};
     const ULONGLONG deadline = GetTickCount64() + 30000;
+    ULONGLONG nextReport = GetTickCount64() + 1000;
+    std::printf("MIC_MONITOR_STARTED rate=%u capture_channels=%u render_buffer=%u\n", f->nSamplesPerSec, f->nChannels, size);
+    std::fflush(stdout);
     while (GetTickCount64() < deadline) {
-        const DWORD event = WaitForMultipleObjects(3, handles, FALSE, 200);
+        const DWORD event = WaitForMultipleObjects(3, handles, FALSE, 10);
         if (event == WAIT_OBJECT_0) break;
-        if (event == WAIT_TIMEOUT) continue;
-        if (event != WAIT_OBJECT_0+1 && event != WAIT_OBJECT_0+2)
+        // Poll on timeout too, so missing event notifications cannot silently
+        // prevent the host from servicing otherwise available WASAPI packets.
+        if (event != WAIT_TIMEOUT && event != WAIT_OBJECT_0+1 && event != WAIT_OBJECT_0+2)
             throw std::runtime_error("Monitor wait failed.");
         UINT32 n = 0;
         require(capture->GetNextPacketSize(&n), "Monitor packet");
@@ -537,7 +545,9 @@ int monitor_mic(IMMDeviceEnumerator* e, UINT level, DWORD parent) {
                     peak = (std::max)(peak, std::abs(double(v)));
                     sum += double(v)*v;
                 }
-                if (!q.push(frame)) ++over;
+                if (!q.push(frame)) {
+                    Frame stale{}; q.pop(stale); q.push(frame); ++over;
+                }
             }
             captured += frames;
             require(capture->ReleaseBuffer(frames), "Monitor capture release");
@@ -558,6 +568,13 @@ int monitor_mic(IMMDeviceEnumerator* e, UINT level, DWORD parent) {
             }
             require(render->ReleaseBuffer(available, 0), "Monitor render release");
             rendered += available;
+        }
+        const auto now = GetTickCount64();
+        if (now >= nextReport) {
+            std::printf("MIC_MONITOR_LIVE frames=%llu rendered=%llu peak=%.1f dBFS underflow=%llu overflow=%llu\n",
+                captured, rendered, 20.0*std::log10((std::max)(peak,1e-8)), under, over);
+            std::fflush(stdout);
+            nextReport = now + 1000;
         }
     }
     std::printf("MIC_MONITOR frames=%llu rendered=%llu peak=%.1f dBFS rms=%.1f dBFS underflow=%llu overflow=%llu\n",
