@@ -76,9 +76,11 @@ pub extern "system" fn dgx_oxygen_initialize(
     mode: u32,
     balance: u32,
     mic_gain: u32,
+    mic_source: u32,
 ) -> u32 {
+    if mic_source > 1 { return 0; }
     let mut controller = OxygenController::new(CallbackRegisterIo { callbacks });
-    match controller.initialize_dgx_with_settings(mode, balance, mic_gain) {
+    match controller.initialize_dgx_with_input(mode, balance, mic_gain, mic_source == 1) {
         Ok(_) => 1,
         Err(SpiError::Timeout) => 0,
         Err(SpiError::UnexpectedDeviceId) => 2,
@@ -261,6 +263,27 @@ pub extern "system" fn dgx_oxygen_reapply_headphone(
 ) -> u32 {
     let mut controller = OxygenController::new(CallbackRegisterIo { callbacks });
     u32::from(controller.reapply_headphone_dac(mode, balance))
+}
+
+/// Return the physical microphone mux selection, not the cached setting.
+/// No arbitrary register offsets or raw port access.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "system" fn dgx_oxygen_read_mic_source(callbacks: DgxRegisterIoCallbacks) -> u32 {
+    let mut c = OxygenController::new(CallbackRegisterIo { callbacks });
+    match c.read_cs4245_register(Cs4245Register::AnalogInput) {
+        Ok(v) if v & 7 == 0 => 0,
+        Ok(v) if v & 7 == 2 => 1,
+        _ => u32::MAX,
+    }
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "system" fn dgx_oxygen_select_mic(callbacks: DgxRegisterIoCallbacks, source: u32) -> u32 {
+    if source > 1 { return 0; }
+    let mut c = OxygenController::new(CallbackRegisterIo { callbacks });
+    u32::from(c.select_microphone(source == 1))
 }
 
 /// Apply the CS4245 ADC speed-family and MCLK settings for a supported rate.
