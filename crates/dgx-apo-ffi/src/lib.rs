@@ -168,6 +168,7 @@ struct LiveDsp {
     ramp: u32,
     limiter: f32,
     hold: u32,
+    downmix_guard: bool,
     direct_mix: f32,
     target_direct_mix: f32,
     active: bool,
@@ -204,6 +205,7 @@ impl LiveDsp {
             ramp: 0,
             limiter: 1.0,
             hold: 0,
+            downmix_guard: false,
             direct_mix: 1.0 - config.strength,
             target_direct_mix: 1.0 - config.strength,
             active,
@@ -255,7 +257,9 @@ impl LiveDsp {
     }
 
     fn bypass(&self) -> bool {
-        !self.active && !self.eq.is_transitioning() && self.ramp == 0 && self.limiter >= 0.99999
+        // Even at neutral settings, a 5.1/7.1 matrix can exceed full scale.
+        !self.downmix_guard && !self.active && !self.eq.is_transitioning()
+            && self.ramp == 0 && self.limiter >= 0.99999
     }
 
     fn reset(&mut self) {
@@ -266,6 +270,7 @@ impl LiveDsp {
         self.ramp = 0;
         self.limiter = 1.0;
         self.hold = 0;
+        self.downmix_guard = false;
         self.direct_mix = self.target_direct_mix;
         self.limited_frames = 0;
         self.block_reduction = 0.0;
@@ -274,6 +279,8 @@ impl LiveDsp {
     // Mix in a conventional non-spatial downmix, keeping the binaural history
     // running. The same 10 ms control ramp is used in both paths.
     fn mix_direct(&mut self, input: &[f32], output: &mut [[f32; 2]], channels: usize) {
+        // Latch for the whole block: the dry ramp may reach zero halfway through it.
+        self.downmix_guard = channels > 2 && (self.direct_mix != 0.0 || self.target_direct_mix != 0.0);
         // Restore measured frontal reference level with one fixed scalar.
         // Direct remains independent; no per-ear or per-content normalization.
         for frame in output.iter_mut() {
@@ -291,12 +298,18 @@ impl LiveDsp {
                 left -= 1;
             }
             let direct = downmix(frame);
-            for (sample, dry) in stereo.iter_mut().zip(direct) {
-                *sample += (dry - *sample) * self.direct_mix;
+            if self.direct_mix == 1.0 {
+                // In Direct, don't round-trip the dry sample through wet arithmetic.
+                *stereo = direct;
+            } else {
+                for (sample, dry) in stereo.iter_mut().zip(direct) {
+                    *sample += (dry - *sample) * self.direct_mix;
+                }
             }
         }
     }
 
+    #[cfg(test)]
     fn process(&mut self, frames: &mut [[f32; 2]]) {
         self.process_with_room(frames, false);
     }
@@ -322,7 +335,7 @@ impl LiveDsp {
                 *frame = [0.0; 2];
                 continue;
             }
-            let protect = self.active || transitioning || room_active;
+            let protect = self.active || transitioning || room_active || self.downmix_guard;
             let peak = frame[0].abs().max(frame[1].abs()) * self.gain;
             let ceiling = if room_active { self.ceiling.min(StereoMakeup::CEILING) } else { self.ceiling };
             let target = if protect && peak > ceiling {
@@ -361,8 +374,8 @@ impl LiveDsp {
 }
 
 // WAVEFORMATEXTENSIBLE canonical order: FL FR FC LFE BL BR [SL SR].
-// Normalize both channels by their common worst-case sum, retaining all
-// input channels without clipping or changing the stereo image.
+// Preserve FL/FR at unity, keeping the relative center/LFE/surround
+// coefficients. The final output stage protects against actual overload.
 fn downmix(frame: &[f32]) -> [f32; 2] {
     const SURROUND: f32 = core::f32::consts::FRAC_1_SQRT_2;
     let clean = |i: usize| {
@@ -377,13 +390,11 @@ fn downmix(frame: &[f32]) -> [f32; 2] {
     let center = SURROUND * clean(2) + 0.5 * clean(3);
     let mut left = clean(0) + center + SURROUND * clean(4);
     let mut right = clean(1) + center + SURROUND * clean(5);
-    let mut bound = 1.5 + 2.0 * SURROUND;
     if frame.len() == 8 {
         left += SURROUND * clean(6);
         right += SURROUND * clean(7);
-        bound += SURROUND;
     }
-    [left / bound, right / bound]
+    [left, right]
 }
 
 fn aligned<T>(p: *const T) -> bool {
@@ -1133,7 +1144,11 @@ mod tests {
                 let out = downmix(&frame);
                 assert!(out[0] > 0.0 || out[1] > 0.0);
             }
-            assert!(downmix(&vec![1.0; channels]).iter().all(|v| *v <= 1.000001));
+            let mut out = [[0.0; 2]];
+            let mut live = LiveDsp::new(channels, packed([0; 10], 0, true), 1.0).unwrap();
+            live.mix_direct(&vec![1.0; channels], &mut out, channels);
+            live.process(&mut out);
+            assert!(out[0].iter().all(|v| (v - 1.0).abs() < 1e-6));
         }
         let mut live = LiveDsp::new(8, packed([0; 10], 0, false), 1.0).unwrap();
         assert!(live.update(8, packed([0; 10], 0, true)));
@@ -1146,7 +1161,95 @@ mod tests {
         live.process(&mut out);
         assert!(out[0][0] < 0.01);
         assert!((out[479][0] - downmix(&input[..8])[0]).abs() < 1e-6);
+        assert!(!live.bypass());
+    }
+
+    #[test]
+    fn front_pair_is_unattenuated_in_dry_fraction_of_spatial_blend() {
+        let settings = packed([0; 10], 0, false) | (51 << 56); // 50% HRTF
+        let mut live = LiveDsp::new(8, settings, 1.0).unwrap();
+        let input = [0.20, -0.10, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let mut output = [[0.10, -0.02]];
+        live.mix_direct(&input, &mut output, 8);
+        live.process(&mut output);
+        assert!((output[0][0] - 0.15).abs() < 1e-6);
+        assert!((output[0][1] + 0.06).abs() < 1e-6);
+
+        let mut direct = LiveDsp::new(8, packed([0; 10], 0, true), 1.0).unwrap();
+        let mut output = [[0.10, -0.02]];
+        direct.mix_direct(&[1e-9, -1e-9, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], &mut output, 8);
+        assert_eq!(output, [[1e-9, -1e-9]]);
+    }
+
+    #[test]
+    fn dry_overload_guard_does_not_change_fully_wet_path() {
+        let settings = packed([0; 10], 0, false); // 100% HRTF
+        let mut live = LiveDsp::new(8, settings, 1.0).unwrap();
+        let mut output = [[1.10, -0.02]];
+        live.mix_direct(&[1.0; 8], &mut output, 8);
+        live.process(&mut output);
+        // The FFI's final saturation boundary still protects full scale.
+        assert_eq!(output, [[1.10, -0.02]]);
         assert!(live.bypass());
+    }
+
+    #[test]
+    fn native_direct_front_pair_matches_stereo_at_unity() {
+        let gains = [0.0; 10];
+        let mut profile = vec![0_u8; PROFILE_BYTES];
+        for kernel in [0, 3] {
+            profile[kernel * 4096..kernel * 4096 + 8]
+                .copy_from_slice(&0.5_f64.to_le_bytes());
+        }
+        let front = [[0.08, -0.02], [0.0, 0.0], [-0.40, 0.20], [1.0, -0.85]];
+        for (channels, mask) in [(2, 0x03), (6, 0x3f), (8, 0x63f)] {
+            let mut input = vec![0.0; front.len() * channels];
+            for (frame, pair) in input.chunks_exact_mut(channels).zip(front) {
+                frame[..2].copy_from_slice(&pair);
+            }
+            let mut output = [[0.0; 2]; 4];
+            unsafe {
+                let ctx = dgx_apo_create(
+                    48000, channels as u32, mask, front.len() as u32,
+                    profile.as_ptr(), profile.len(), gains.as_ptr(), 0.0,
+                );
+                assert!(!ctx.is_null());
+                assert_eq!(dgx_apo_enable_live(ctx, packed([0; 10], 0, true)), 0);
+                assert_eq!(dgx_apo_process(
+                    ctx, input.as_ptr(), output.as_mut_ptr().cast(), front.len() as u32,
+                ), 0);
+                dgx_apo_destroy(ctx);
+            }
+            assert_eq!(output, front, "{channels} channels");
+        }
+    }
+
+    #[test]
+    fn native_direct_limits_overloaded_sum_without_clipping_each_ear() {
+        let gains = [0.0; 10];
+        let mut profile = vec![0_u8; PROFILE_BYTES];
+        profile[..8].copy_from_slice(&0.5_f64.to_le_bytes());
+        let hot = [0.75, -0.15, 0.5, 0.4, 0.7, 0.0, 0.9, 0.0];
+        let surround = core::f32::consts::FRAC_1_SQRT_2;
+        let center = surround * hot[2] + 0.5 * hot[3];
+        let raw_left = hot[0] + center + surround * hot[4] + surround * hot[6];
+        let raw_right = hot[1] + center;
+        for enabled in [true, false] {
+            let mut output = [0.0; 2];
+            unsafe {
+                let ctx = dgx_apo_create(
+                    48000, 8, 0x63f, 1, profile.as_ptr(), profile.len(), gains.as_ptr(), 0.0,
+                );
+                assert!(!ctx.is_null());
+                let settings = packed([0; 10], 0, true) | (u64::from(!enabled) << 63);
+                assert_eq!(dgx_apo_enable_live(ctx, settings), 0);
+                assert_eq!(dgx_apo_process(ctx, hot.as_ptr(), output.as_mut_ptr(), 1), 0);
+                dgx_apo_destroy(ctx);
+            }
+            assert!((output[0] - 1.0).abs() < 1e-6);
+            let expected = if enabled { raw_right / raw_left } else { raw_right };
+            assert!((output[1] - expected).abs() < 1e-6);
+        }
     }
 
     #[test]
