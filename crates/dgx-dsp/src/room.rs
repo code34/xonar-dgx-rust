@@ -1,0 +1,148 @@
+//! Independent room cues after headphone rendering. Not Dolby filters.
+//! Sparse stereo early/late reflections, no lookahead or added block delay.
+const SIZE: usize = 16384; // 341 ms at 48 kHz
+const RAMP: u32 = 480; // 10 ms
+
+// (delay in samples, same-ear gain, opposite-ear gain).
+// Deliberately bounded linear room models, not measured BRIRs.
+const SMALL: [(usize, f32, f32); 4] = [
+    (251, 0.035, 0.040), (487, 0.030, -0.020),
+    (911, -0.015, 0.020), (1637, 0.010, 0.010),
+];
+const MEDIUM: [(usize, f32, f32); 7] = [
+    (397, 0.045, 0.055), (719, 0.035, -0.035),
+    (1291, -0.030, 0.035), (2089, 0.025, 0.020),
+    (3253, -0.020, 0.015), (4591, 0.012, -0.012),
+    (6079, 0.008, 0.008),
+];
+const LARGE: [(usize, f32, f32); 11] = [
+    (619, 0.045, 0.065), (1103, 0.035, -0.055),
+    (1789, -0.040, 0.040), (2789, 0.035, 0.025),
+    (4001, -0.025, 0.030), (5351, 0.025, -0.020),
+    (6971, -0.018, 0.018), (8467, 0.015, 0.014),
+    (10427, -0.010, 0.011), (12689, 0.008, -0.008),
+    (14983, 0.005, 0.005),
+];
+
+pub struct Room {
+    history: Vec<[f32; 2]>,
+    cursor: usize,
+    mode: usize,
+    weights: [f32; 4],
+    remaining: u32,
+}
+
+impl Room {
+    pub fn new() -> Option<Self> {
+        let mut history = Vec::new();
+        history.try_reserve_exact(SIZE).ok()?;
+        history.resize(SIZE, [0.0; 2]);
+        Some(Self { history, cursor: 0, mode: 0,
+            weights: [1.0, 0.0, 0.0, 0.0], remaining: 0 })
+    }
+
+    pub fn select(&mut self, mode: usize) {
+        if mode < 4 && mode != self.mode {
+            self.mode = mode;
+            self.remaining = RAMP;
+        }
+    }
+
+    pub fn settled(&self) -> bool { self.remaining == 0 }
+
+    pub fn reset(&mut self) {
+        self.history.fill([0.0; 2]);
+        self.cursor = 0;
+        self.remaining = 0;
+        self.weights = core::array::from_fn(|i| if i == self.mode { 1.0 } else { 0.0 });
+    }
+
+    fn reflection(&self, dry: [f32; 2], taps: &[(usize, f32, f32)]) -> [f32; 2] {
+        let mut wet = [0.0; 2];
+        let mut bound = 1.0;
+        for &(delay, same, cross) in taps {
+            let l = self.history[self.cursor.wrapping_sub(delay) & (SIZE - 1)];
+            // Slightly different right-ear arrival times avoid a perfectly
+            // correlated artificial echo while retaining mirror symmetry in gain.
+            let r = self.history[self.cursor.wrapping_sub(delay + 23) & (SIZE - 1)];
+            wet[0] += same * l[0] + cross * l[1];
+            wet[1] += same * r[1] + cross * r[0];
+            bound += same.abs() + cross.abs();
+        }
+        // Common conservative peak bound. No makeup gain or hard clip here.
+        [(dry[0] + wet[0]) / bound, (dry[1] + wet[1]) / bound]
+    }
+
+    pub fn process(&mut self, frames: &mut [[f32; 2]]) {
+        for frame in frames {
+            let dry = frame.map(|v| if v.is_finite() { v } else { 0.0 });
+            self.history[self.cursor] = dry;
+            if self.remaining != 0 {
+                for (i, w) in self.weights.iter_mut().enumerate() {
+                    let target = if i == self.mode { 1.0 } else { 0.0 };
+                    *w += (target - *w) / self.remaining as f32;
+                }
+                self.remaining -= 1;
+            }
+            if self.mode != 0 || self.remaining != 0 {
+                let mut out = [dry[0] * self.weights[0], dry[1] * self.weights[0]];
+                for (i, taps) in [&SMALL[..], &MEDIUM[..], &LARGE[..]].iter().enumerate() {
+                    if self.weights[i + 1] != 0.0 {
+                        let wet = self.reflection(dry, taps);
+                        out[0] += wet[0] * self.weights[i + 1];
+                        out[1] += wet[1] * self.weights[i + 1];
+                    }
+                }
+                *frame = out;
+            }
+            self.cursor = (self.cursor + 1) & (SIZE - 1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn disabled_is_transparent() {
+        let mut room = Room::new().unwrap();
+        let mut x = [[0.3, -0.7]; 256];
+        room.process(&mut x);
+        assert_eq!(x, [[0.3, -0.7]; 256]);
+    }
+    #[test]
+    fn profiles_have_distinct_reflections_and_direct_arrival() {
+        let mut tails = Vec::new();
+        for mode in 1..=3 {
+            let mut room = Room::new().unwrap();
+            room.select(mode);
+            room.reset();
+            let mut x = vec![[0.0; 2]; SIZE];
+            x[0] = [1.0, 0.0];
+            room.process(&mut x);
+            assert!(x[0][0] > 0.5);
+            assert!(x.iter().all(|f| f.iter().all(|v| v.abs() <= 1.0)));
+            assert!(x[1..].iter().any(|f| f[1] != 0.0));
+            tails.push(x.iter().rposition(|f| *f != [0.0; 2]).unwrap());
+        }
+        assert!(tails[0] < tails[1] && tails[1] < tails[2]);
+    }
+    #[test]
+    fn transition_is_bounded_and_reset_clears_history() {
+        let mut room = Room::new().unwrap();
+        room.select(3);
+        let mut x = [[1.0, -1.0]; 480];
+        room.process(&mut x[..1]);
+        assert!(!room.settled());
+        room.process(&mut x[1..]);
+        assert!(room.settled());
+        room.select(0);
+        room.process(&mut x);
+        assert!(room.settled());
+        room.select(3);
+        room.reset();
+        let mut silence = [[0.0; 2]; 480];
+        room.process(&mut silence);
+        assert_eq!(silence, [[0.0; 2]; 480]);
+    }
+}
