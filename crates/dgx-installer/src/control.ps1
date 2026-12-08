@@ -142,8 +142,8 @@ public sealed class DgxPreciseTrackBar : TrackBar {
     void ReadAxis() {
         IntPtr saved=Send(Handle,GetPos,IntPtr.Zero,IntPtr.Zero);
         try {
-            Send(Handle,SetPos,IntPtr.Zero,new IntPtr(Minimum)); start=Center(Thumb());
-            Send(Handle,SetPos,IntPtr.Zero,new IntPtr(Maximum)); end=Center(Thumb());
+            Send(Handle,SetPos,new IntPtr(1),new IntPtr(Minimum)); start=Center(Thumb());
+            Send(Handle,SetPos,new IntPtr(1),new IntPtr(Maximum)); end=Center(Thumb());
         } finally { Send(Handle,SetPos,new IntPtr(1),saved); }
         if (Orientation==Orientation.Vertical ||
             (Orientation==Orientation.Horizontal && RightToLeft==RightToLeft.Yes && !IsMirrored)) {
@@ -749,7 +749,7 @@ $sceneEnable.Size = New-Object Drawing.Size(650,30)
 $sceneEnable.Checked = (($currentScene -shr 56) -band 1) -ne 0
 $page.Controls.Add($sceneEnable)
 $sceneExpand = New-Object Windows.Forms.CheckBox
-$sceneExpand.Text = 'Expansion de la paire avant vers 7.1 (indépendante du Shifter)'
+$sceneExpand.Text = 'Expansion adaptative stéréo vers 7.1 (indépendante du Shifter)'
 $sceneExpand.Location = New-Object Drawing.Point(32,146)
 $sceneExpand.Size = New-Object Drawing.Size(650,30)
 $sceneExpand.Checked = (($currentScene -shr 57) -band 1) -ne 0
