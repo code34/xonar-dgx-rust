@@ -90,6 +90,10 @@ jobs:
           $env:DGX_MEASURED_PROFILE = "$PWD/artifacts/apo/generated/71.raw"
           cargo test --release -p dgx-apo-ffi -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Test DSP core and register protocol
+        run: cargo test -p dgx-dsp -p dgx-hw -p dgx-kernel-ffi
+      - name: Measure synthetic full-chain DSP budget
+        run: cargo run --release -p dgx-dsp --example binaural_bench
       - run: cargo build --release -p dgx-apo-ffi
       - name: Build native DLL and COM test
         shell: cmd
