@@ -75,10 +75,10 @@ public:
         detach();
         if (present) {
             // Fixed prefix plus 128-bit GUI nonce. No arbitrary paths.
-            wchar_t mapName[64] = L"Global\\DgxMeters-";
-            wchar_t mutexName[64] = L"Global\\DgxMeterLock-";
-            constexpr size_t mp = sizeof(L"Global\\DgxMeters-") / sizeof(wchar_t) - 1;
-            constexpr size_t mx = sizeof(L"Global\\DgxMeterLock-") / sizeof(wchar_t) - 1;
+            wchar_t mapName[64] = L"Global\\DgxMetersV2-";
+            wchar_t mutexName[64] = L"Global\\DgxMeterLockV2-";
+            constexpr size_t mp = sizeof(L"Global\\DgxMetersV2-") / sizeof(wchar_t) - 1;
+            constexpr size_t mx = sizeof(L"Global\\DgxMeterLockV2-") / sizeof(wchar_t) - 1;
             const wchar_t digits[] = L"0123456789abcdef";
             for (unsigned i = 0; i < 16; ++i) {
                 mapName[mp + 2*i] = mutexName[mx + 2*i] = digits[token[i] >> 4];
