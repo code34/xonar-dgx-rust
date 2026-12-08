@@ -6,6 +6,7 @@ Development versions are test-signed laboratory builds, not Microsoft-signed rel
 
 - Physical 0.1.24 feedback: improved sound quality, occasional crackling; causality and physical latency are not established.
 - Precision room response preserves the first 15 ms of synthetic reflections and smoothly suppresses late amplitude to 0.025 beyond 100 ms (about -32 dB). No additional render buffering; not dereverberation of the original recording.
+- Large room redesigned from 11 strong discrete reflections to 19 weaker arrivals; shorter decay (194.5 ms including right-ear offset). Common-mode reflections smoothly attenuate further after 15–30 ms for voice clarity, while differential stereo cues are retained. Synthetic model, not Dolby or measured BRIR. Impulse tests bound centered reflected energy and late echo amplitude; listening evaluation pending.
 - Adaptive expansion belongs to the Scene page, independent of the speaker-position reset.
 - Skip exactly silent FIR histories after every nonzero sample has completed its full convolution tail. No coefficient truncation, threshold gating, or added delay.
 - Optional host-side APO wall-clock timing, measured with QPC, includes preemption and meter overhead. Display the maximum duration and percentage of audio block duration, observed budget excess and processing error in System. A nominal budget excess is not proof of a missed Windows deadline or measured DAC latency.
