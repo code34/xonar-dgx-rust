@@ -2,6 +2,14 @@
 
 Development versions are test-signed laboratory builds, not Microsoft-signed releases. Physical observations and CI results are distinguished below.
 
+## 0.1.23 — room level and measured virtual scene candidate
+
+- Physical 0.1.22 feedback: spatial processing reduces perceived level, room selection is not audibly distinct, stereo playback lights only two input channels whereas the Windows channel test lights eight.
+- Improve fixed frontal HRTF level calibration (up to 6 dB above the former conservative frequency bound; actual gain is profile-dependent). Preserve front amplitude during optional expansion. This is not a hardware gain correction or a guarantee of matching perceived loudness.
+- Apply independent room models after the HRTF/direct blend and increase reflected energy with energy-based normalization. Direct Hi-Fi bypasses the room after transition. Models remain synthetic, not Dolby or measured BRIRs.
+- Separate expansion from speaker-position enable; publish actual post-matrix virtual channel peaks. No synthesized LFE. Preserve native input overload telemetry. Tests cover distinct room impulse tails, independence from HRTF strength, expanded signal and dry bypass.
+- No EQ coefficient changes. Final output remains bounded; higher spatial gain and stronger reflections can increase limiting or clipping. Physical clarity, latency and Exciter output equivalence remain unverified.
+
 ## 0.1.22 — room and stereo spatialization candidate
 
 - Physical 0.1.21 observation: DAC A/B 00/00, live DSP acknowledgment, +24 dB digital gain and active limiter, output peak -0.4 dBFS; user reports roughly ASUS 40–50% loudness and degraded sound, ineffective spatial blend. This is not a calibrated analog voltage measurement.
