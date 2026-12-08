@@ -103,7 +103,8 @@ impl Room {
             // differential stereo component. This is a linear mid/side
             // operation, not a vocal detector; no pumping or extra latency.
             let (same,cross)=if taps.len()==LARGE.len() {
-                let mid=(same+cross)*0.45;
+                let voice_t = ((delay as f32 - 720.0) / 720.0).clamp(0.0,1.0);
+                let mid=(same+cross)*(0.45-0.30*voice_t*voice_t*(3.0-2.0*voice_t));
                 let side=same-cross;
                 ((mid+side)*0.5,(mid-side)*0.5)
             } else { (same,cross) };
