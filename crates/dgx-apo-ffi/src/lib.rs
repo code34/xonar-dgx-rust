@@ -687,8 +687,12 @@ pub unsafe extern "C" fn dgx_apo_process(
                 }
             }
         }
-        let Some(overloads) = dsp.process(spatial_input, output) else {
-            return -1;
+        let overloads = if ctx.live.is_some() {
+            if !dsp.process_unclipped(spatial_input, output) { return -1; }
+            0 // final output stage owns overload protection
+        } else {
+            let Some(n) = dsp.process(spatial_input, output) else { return -1; };
+            n
         };
         if let Some(live) = &mut ctx.live {
             live.mix_direct(input, output, ctx.channels);
