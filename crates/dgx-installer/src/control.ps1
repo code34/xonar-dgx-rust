@@ -615,7 +615,7 @@ $inputSettings = Add-Button 'Entrées' 558 432 128
 $inputSettings.Add_Click({ Start-Process -FilePath "$env:SystemRoot\System32\control.exe" -ArgumentList 'mmsys.cpl,,1' })
 $micResult = Add-Label 'Test en mémoire vive. Casque uniquement ; baissez le volume Windows.' 32 482 655 100 10 $muted
 $measureMic = Add-Button 'Mesurer capture 5 s' 32 590 200
-[void](Add-Label 'Retour logiciel WASAPI, sans annulation d’écho ni sidetone matériel.' 242 595 445 34 9 $muted)
+[void](Add-Label 'Retour logiciel WASAPI, sans annulation d''écho ni sidetone matériel.' 242 595 445 34 9 $muted)
 $script:micChild = $null
 function Verified-Diagnostic {
     $exe = Join-Path ([IO.Path]::GetDirectoryName($env:DGX_INSTALLER_EXE)) 'diagnostics\DgxLive.exe'
@@ -631,7 +631,7 @@ function Stop-Mic {
 }
 function Start-Mic([bool]$live,[bool]$measureOnly=$false) {
     if ($null -ne $script:micChild) { return }
-    if ($micSource.SelectedIndex -ne $currentMicSource) { $micResult.Text = 'Appliquez le changement d’entrée avant le test.'; return }
+    if ($micSource.SelectedIndex -ne $currentMicSource) { $micResult.Text = 'Appliquez le changement d''entrée avant le test.'; return }
     $answer = [Windows.Forms.MessageBox]::Show($form,'Utilisez uniquement un casque, volume Windows bas. Le test ouvre le micro. Aucun fichier audio ne sera écrit.','Retour micro','OKCancel','Warning')
     if ($answer -ne 'OK') { return }
     try {
