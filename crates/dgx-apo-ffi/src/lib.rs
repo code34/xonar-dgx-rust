@@ -7,6 +7,7 @@ use dgx_dsp::{
     prepared::{PreparedHeadphone, PROFILE_BYTES},
     speaker_shifter::{valid_scene, SpeakerShifter},
     room::Room,
+    true_peak::TruePeak,
     OutputStage,
 };
 use std::{mem, ptr, slice};
@@ -33,6 +34,8 @@ pub struct DgxContext {
     meter_scene: bool,
     scene_peaks: [f32; 8],
     scene_channels: u32,
+    true_peak: TruePeak,
+    measured_true_peak: f32,
 }
 
 // Linked sample-peak protection, no lookahead or processing allocations.
@@ -166,6 +169,7 @@ struct LiveDsp {
     target_direct_mix: f32,
     active: bool,
     limited_frames: u32,
+    block_reduction: f32,
 }
 
 impl LiveDsp {
@@ -199,6 +203,7 @@ impl LiveDsp {
             target_direct_mix: 1.0 - config.strength,
             active,
             limited_frames: 0,
+            block_reduction: 0.0,
         })
     }
 
@@ -256,6 +261,7 @@ impl LiveDsp {
         self.hold = 0;
         self.direct_mix = self.target_direct_mix;
         self.limited_frames = 0;
+        self.block_reduction = 0.0;
     }
 
     // Mix in a conventional non-spatial downmix, keeping the binaural history
@@ -289,6 +295,7 @@ impl LiveDsp {
     }
 
     fn process_with_room(&mut self, frames: &mut [[f32; 2]], room_active: bool) {
+        self.block_reduction = 0.0;
         if self.bypass() && !room_active {
             return;
         }
@@ -330,6 +337,7 @@ impl LiveDsp {
                 self.limiter = 1.0;
             }
             let applied = 1.0 + (self.limiter - 1.0) * self.limiter_mix;
+            self.block_reduction = self.block_reduction.max((1.0-applied).clamp(0.0,1.0));
             // Off means no dynamic gain reduction. Final hard saturation is
             // still necessary; excessive input then clips rather than pumps.
             let final_ceiling = ceiling + (1.0 - ceiling) * (1.0 - self.limiter_mix);
@@ -467,6 +475,8 @@ pub unsafe extern "C" fn dgx_apo_create(
         meter_scene: false,
         scene_peaks: [0.0; 8],
         scene_channels: 0,
+        true_peak: TruePeak::new(),
+        measured_true_peak: 0.0,
     }))
 }
 
@@ -626,7 +636,7 @@ pub unsafe extern "C" fn dgx_apo_scene_settled(context: *const DgxContext) -> u6
 /// Context must be exclusively owned and valid.
 #[no_mangle]
 pub unsafe extern "C" fn dgx_apo_set_scene_metering(context: *mut DgxContext, enabled: u32) {
-    if aligned(context) { unsafe { (*context).meter_scene = enabled != 0; } }
+    if aligned(context) { let ctx=unsafe { &mut *context }; if ctx.meter_scene!=(enabled!=0) { ctx.true_peak.reset(); ctx.measured_true_peak=0.0; } ctx.meter_scene=enabled!=0; }
 }
 /// Copy eight measured post-matrix peaks and return the actual virtual count.
 /// # Safety
@@ -637,6 +647,19 @@ pub unsafe extern "C" fn dgx_apo_scene_peaks(context: *const DgxContext, peaks: 
     let ctx = unsafe { &*context };
     unsafe { ptr::copy_nonoverlapping(ctx.scene_peaks.as_ptr(), peaks, 8); }
     ctx.scene_channels
+}
+
+/// Two scalar block metrics, linear true-peak estimate and gain loss fraction.
+/// # Safety
+/// Context exclusively owned; values writable for two f32s.
+#[no_mangle]
+pub unsafe extern "C" fn dgx_apo_quality_metrics(context:*const DgxContext, values:*mut f32) {
+    if !aligned(context) || !aligned(values) { return; }
+    let ctx=unsafe { &*context };
+    unsafe {
+        *values=ctx.measured_true_peak;
+        *values.add(1)=ctx.live.as_ref().map_or(0.0,|l|l.block_reduction);
+    }
 }
 
 /// Read gain-reduction telemetry from the processing owner or after streaming has stopped.
@@ -798,6 +821,7 @@ pub unsafe extern "C" fn dgx_apo_process(
         ctx.scene_channels = 2;
         for frame in output.iter() { for (p, &v) in ctx.scene_peaks.iter_mut().zip(frame) { if v.is_finite() { *p = p.max(v.abs()); } } }
     }
+    ctx.measured_true_peak=if ctx.meter_scene { ctx.true_peak.measure(output) } else { 0.0 };
     overloads as i32
 }
 
@@ -821,6 +845,8 @@ pub unsafe extern "C" fn dgx_apo_reset(context: *mut DgxContext) -> i32 {
         scene.reset();
     }
     ctx.room.reset();
+    ctx.true_peak.reset();
+    ctx.measured_true_peak=0.0;
     if let Some(eq) = &mut ctx.eq {
         eq.reset();
     }
