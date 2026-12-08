@@ -82,7 +82,6 @@ uint64_t pack_settings(bool direct, DWORD db, const float (&gains)[10], DWORD st
 }
 
 bool valid_scene(uint64_t word) noexcept {
-    if (word >> 63) return false;
     for (unsigned ch = 0; ch < 8; ++ch) {
         const auto angle = (word >> (7 * ch)) & 31;
         if (angle >= 24 || (ch == 3 && angle)) return false;
@@ -527,6 +526,14 @@ public:
         const size_t alternateSize = ch == 6 ? sizeof(kProfile51D2) : sizeof(kProfile71D2);
         if (dgx_apo_prepare_alternate(context_, alternate, alternateSize) != 0) {
             clear(); return diagnostic(L"Lock alternate HRTF preparation", E_FAIL);
+        }
+        const auto* human3=ch==6 ? kProfile51H3 : kProfile71H3;
+        const auto* human4=ch==6 ? kProfile51H4 : kProfile71H4;
+        const size_t human3Size=ch==6 ? sizeof(kProfile51H3) : sizeof(kProfile71H3);
+        const size_t human4Size=ch==6 ? sizeof(kProfile51H4) : sizeof(kProfile71H4);
+        if (dgx_apo_prepare_profile(context_,2,human3,human3Size)!=0 ||
+            dgx_apo_prepare_profile(context_,3,human4,human4Size)!=0) {
+            clear(); return diagnostic(L"Lock human HRTF preparation", E_FAIL);
         }
         const bool watching = settings_.start(initial);
         uint64_t control = initial, scene = 0;
