@@ -124,6 +124,14 @@ impl PreparedHeadphone {
         self.layout.channels()
     }
 
+    pub fn process_unclipped(&mut self, input: &[f32], output: &mut [[f32; 2]]) -> bool {
+        match &mut self.engine {
+            Engine::Short(dsp) => dsp.process_interleaved_unclipped(self.layout, input, output),
+            Engine::Medium(dsp) => dsp.process_interleaved_unclipped(self.layout, input, output),
+            Engine::Long(dsp) => dsp.process_interleaved_unclipped(self.layout, input, output),
+        }
+    }
+
     pub fn process(&mut self, input: &[f32], output: &mut [[f32; 2]]) -> Option<usize> {
         match &mut self.engine {
             Engine::Short(dsp) => dsp.process_interleaved(self.layout, input, output),
