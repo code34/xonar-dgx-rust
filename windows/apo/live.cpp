@@ -509,7 +509,8 @@ int monitor_mic(IMMDeviceEnumerator* e, UINT level, DWORD parent) {
     require(render->GetBuffer(size, &initial), "Monitor initial buffer");
     require(render->ReleaseBuffer(size, AUDCLNT_BUFFERFLAGS_SILENT), "Monitor initial silence");
     const float gain = float(level) * 0.0025f;
-    UINT64 under = 0, over = 0, captured = 0;
+    UINT64 under = 0, over = 0, captured = 0, rendered = 0;
+    double peak = 0.0, sum = 0.0;
     Mmcss mmcss;
     require(cap->Start(), "Start monitor capture");
     AudioStop cs{cap.Get()};
@@ -532,6 +533,10 @@ int monitor_mic(IMMDeviceEnumerator* e, UINT level, DWORD parent) {
                 reinterpret_cast<const float*>(bytes);
             for (UINT32 i=0; i<frames; ++i) {
                 Frame frame = capture_frame(pcm ? pcm + i*f->nChannels : nullptr, f->nChannels);
+                for (float v : frame) {
+                    peak = (std::max)(peak, std::abs(double(v)));
+                    sum += double(v)*v;
+                }
                 if (!q.push(frame)) ++over;
             }
             captured += frames;
@@ -552,10 +557,15 @@ int monitor_mic(IMMDeviceEnumerator* e, UINT level, DWORD parent) {
                 pcm[i*2] = frame[0]*gain; pcm[i*2+1] = frame[1]*gain;
             }
             require(render->ReleaseBuffer(available, 0), "Monitor render release");
+            rendered += available;
         }
     }
-    std::printf("MIC_MONITOR frames=%llu underflow=%llu overflow=%llu\n", captured, under, over);
-    return captured ? 0 : 3;
+    std::printf("MIC_MONITOR frames=%llu rendered=%llu peak=%.1f dBFS rms=%.1f dBFS underflow=%llu overflow=%llu\n",
+        captured, rendered, 20.0*std::log10((std::max)(peak,1e-8)),
+        20.0*std::log10((std::max)(captured ? std::sqrt(sum/(2.0*double(captured))) : 0.0,1e-8)), under, over);
+    if (!captured || !rendered) return 3;
+    if (peak < 0.0000316228) { std::puts("MIC_NO_SIGNAL: peak below -90 dBFS"); return 4; }
+    return 0;
 }
 
 // Explicit operator-initiated measurement and optional RAM-only playback.
@@ -623,11 +633,13 @@ int test_mic(IMMDeviceEnumerator* enumerator, bool replay = false, UINT level = 
         20.0*std::log10((std::max)(samples ? std::sqrt(sum/double(samples)) : 0.0,1e-8)),
         near_full, discontinuities);
     std::fflush(stdout);
+    if (!frames) return 3;
+    if (peak < 0.0000316228) { std::puts("MIC_NO_SIGNAL: peak below -90 dBFS; replay skipped"); return 4; }
     if (replay && !recorded.empty()) {
         std::puts("MIC_REPLAY"); std::fflush(stdout);
         replay_mic(enumerator, recorded, f->nSamplesPerSec, level);
     }
-    return frames ? 0 : 3;
+    return 0;
 }
 
 int run(IMMDevice* source, IMMDevice* sink, UINT seconds) {
