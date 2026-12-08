@@ -220,7 +220,11 @@ mod tests {
         assert_eq!(shifter.settled(), None);
         assert!(shifter.process(&input[8..], &mut out[8..]));
         assert_eq!(shifter.settled(), Some(ENABLE | 4));
-        assert!(out.iter().all(|x| x.abs() <= 1.0));
+        // The intermediate float path intentionally no longer clips.
+        // Convex matrix rows bound unit PCM mathematically; allow only
+        // small f32 interpolation/rounding error, not actual excess gain.
+        let peak = out.iter().map(|x| x.abs()).fold(0.0_f32, f32::max);
+        assert!(peak <= 1.00001, "transition peak {peak}");
         assert!(shifter.update(0));
         shifter.reset();
         assert!(shifter.bypass());
