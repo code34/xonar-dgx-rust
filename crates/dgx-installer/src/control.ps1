@@ -325,7 +325,7 @@ $currentBands = [int[]]::new(10)
 $currentSpatial = 100
 $currentScene = [uint64]0
 function Test-SceneWord([uint64]$word) {
-    if (($word -shr 58) -ne 0) { return $false }
+    if (($word -shr 60) -ne 0) { return $false }
     for ($i=0; $i -lt 8; $i++) {
         $angle = ($word -shr (7*$i)) -band 31
         if ($angle -ge 24 -or ($i -eq 3 -and $angle -ne 0)) { return $false }
@@ -649,13 +649,17 @@ $stopMic.Add_Click({ Stop-Mic; $micResult.Text = 'Retour arrêté.' })
 
 $page = $pages['Scène']
 [void](Add-Label 'Scène sonore' 30 23 650 38 25)
-[void](Add-Label 'Dosage HRTF mesurée / mixage conventionnel (5.1 / 7.1).' 32 67 655 30 10 $muted)
+[void](Add-Label 'Spatialisation HRTF stéréo, 5.1 et 7.1.' 32 67 655 30 10 $muted)
 [void](Add-Label 'Spatialisation' 32 110 480 25 12)
 $spatialDisplay = Add-Label ($currentSpatial.ToString() + ' %') 550 105 136 32 16 $accent
 $spatial = Add-Track 28 142 658 52 0 100 $currentSpatial 25
 $spatial.Add_ValueChanged({ $spatialDisplay.Text = $spatial.Value.ToString() + ' %' })
-[void](Add-Label '100 % : HRTF SADIE II. 0 % : mixage sans HRTF. Direct ignore ce réglage. Le dosage ne crée pas de nouveaux canaux.' 32 204 655 46 10 $muted)
-$sceneMeter = Add-Meter 2 32 260 655 350
+[void](Add-Label '100 % : HRTF et acoustique de pièce. 0 % : son sans spatialisation. Direct ignore ces réglages.' 32 204 655 46 10 $muted)
+[void](Add-Label 'Acoustique de pièce (modèle indépendant)' 32 259 650 26 12)
+$roomBox = Add-Combo 32 289 655
+[void]$roomBox.Items.AddRange([object[]]@('Sans pièce','Petite pièce amortie','Pièce moyenne','Grande pièce'))
+$roomBox.SelectedIndex = [int](($currentScene -shr 58) -band 3)
+$sceneMeter = Add-Meter 2 32 336 655 274
 
 $page = $pages['Enceintes']
 [void](Add-Label 'Enceintes virtuelles' 30 23 650 38 25)
@@ -741,10 +745,11 @@ function Get-SceneWord {
     }
     if ($sceneEnable.Checked) { $word = $word -bor ([uint64]1 -shl 56) }
     if ($sceneExpand.Checked) { $word = $word -bor ([uint64]1 -shl 57) }
+    $word = $word -bor ([uint64]$roomBox.SelectedIndex -shl 58)
     if (-not (Test-SceneWord $word)) { throw 'Configuration des enceintes invalide.' }
     return [uint64]$word
 }
-[void](Add-Label 'Appliquer : transition à chaud. Positif = rotation vers la gauche. En mode Direct / flux stéréo natif, le Shifter est sans effet. Expansion : graphe 7.1 uniquement, sans création de LFE.' 32 510 655 94 10 $muted)
+[void](Add-Label 'Appliquer : transition à chaud. Positif = rotation vers la gauche. En mode Direct, le Shifter est sans effet. Expansion stéréo vers enceintes virtuelles, sans création de LFE.' 32 510 655 94 10 $muted)
 
 $page = $pages['Système']
 [void](Add-Label 'Système' 30 23 650 38 25)
