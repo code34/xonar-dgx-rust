@@ -113,7 +113,7 @@ public:
         last_limited_ = 0;
     }
     bool enabled() noexcept { return InterlockedCompareExchange(&enabled_, 0, 0) != 0; }
-    void sample(const float* input, const float* stereo, UINT32 frames, UINT32 channels, UINT32 limited) noexcept {
+    void sample(const float* input, const float* stereo, UINT32 frames, UINT32 channels, UINT32 limited, const float* virtual_peaks, UINT32 virtual_channels) noexcept {
         const UINT32 delta = limited >= last_limited_ ? limited - last_limited_ : limited;
         last_limited_ = limited;
         if (!enabled() || !frames || (channels != 2 && channels != 6 && channels != 8)) return;
@@ -123,7 +123,7 @@ public:
             for (UINT32 ch = 0; ch < channels; ++ch) {
                 const double v = std::abs(input[i * channels + ch]);
                 if (!std::isfinite(v)) continue;
-                peaks[ch] = (std::max)(peaks[ch], v);
+                // Native input is used only for the overload indicator.
                 if (v >= 0.999) inputFull = 1;
             }
             for (unsigned ear = 0; ear < 2; ++ear) {
@@ -134,11 +134,17 @@ public:
                 if (v >= 0.999) outputFull = 1;
             }
         }
+        if (virtual_channels == 2 || virtual_channels == 6 || virtual_channels == 8) {
+            for (unsigned i = 0; i < virtual_channels; ++i) {
+                const double v = virtual_peaks[i];
+                if (std::isfinite(v) && v >= 0.0) peaks[i] = v;
+            }
+        }
         for (unsigned i = 0; i < 10; ++i) maximum(&values_[i], fixed(peaks[i]));
         for (unsigned i = 0; i < 2; ++i) maximum(&values_[10 + i], fixed(energy[i] / frames));
         maximum(&values_[12], delta ? 1 : 0); // limiter active in at least one block
         maximum(&values_[13], outputFull);
-        maximum(&values_[14], static_cast<LONG>(channels));
+        maximum(&values_[14], static_cast<LONG>(virtual_channels));
         maximum(&values_[15], 1); // fresh processed block
         maximum(&values_[16], inputFull);
     }
