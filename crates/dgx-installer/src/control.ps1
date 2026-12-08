@@ -72,6 +72,24 @@ public static class DgxCodecControl {
             return value;
         }
     }
+    public static int ReadMicSource(string id) {
+        using (SafeFileHandle h = Open(id)) {
+            byte[] actual = new byte[4];
+            Property(h, 1, actual, 2);
+            int source = BitConverter.ToInt32(actual,0);
+            if (source < 0 || source > 1) throw new InvalidOperationException("Unknown microphone input.");
+            return source;
+        }
+    }
+    public static void SelectMicSource(string id, int source) {
+        if (source < 0 || source > 1) throw new ArgumentOutOfRangeException();
+        using (SafeFileHandle h = Open(id)) {
+            Property(h, 2, BitConverter.GetBytes(source), 2);
+            byte[] actual = new byte[4];
+            Property(h, 1, actual, 2);
+            if (BitConverter.ToInt32(actual,0) != source) throw new InvalidOperationException("Microphone source readback differs.");
+        }
+    }
     public static byte[] Apply(string id, int mode, int balance, int mic) {
         if (mode < 0 || mode > 3 || balance < 0 || balance > 48 || mic < 0 || mic > 48)
             throw new ArgumentOutOfRangeException();
@@ -301,6 +319,7 @@ $current = 0
 $currentMode = 0
 $currentDirect = 0
 $currentMic = 24
+$currentMicSource = 0
 $currentBalance = 24
 $currentBands = [int[]]::new(10)
 $currentSpatial = 100
@@ -326,6 +345,7 @@ if ($null -ne $key) {
         $currentMode = Read-Setting $key 'HeadphoneMode' 0 3
         $currentDirect = Read-Setting $key 'DirectStereo' 0 1
         $currentMic = Read-Setting $key 'MicGainCode' 24 48
+        $currentMicSource = Read-Setting $key 'MicSource' 0 1
         $currentBalance = Read-Setting $key 'DacBalanceCode' 24 48
         $blob = $key.GetValue('EqBands',$null)
         if ($blob -is [byte[]] -and $blob.Length -eq 40) {
@@ -568,7 +588,16 @@ $flat.Add_Click({ Set-EqPreset 0 })
 
 $page = $pages['Microphone']
 [void](Add-Label 'Microphone' 30 23 650 38 25)
-[void](Add-Label 'Capture et communication, indépendantes de la sortie audio.' 32 67 650 25 10 $muted)
+[void](Add-Label 'Entrée physique' 32 67 200 25 11)
+$micSource = New-Object Windows.Forms.ComboBox
+$micSource.Location = New-Object Drawing.Point(250,64)
+$micSource.Size = New-Object Drawing.Size(437,28)
+$micSource.DropDownStyle = 'DropDownList'
+[void]$micSource.Items.AddRange(@('Micro arrière','Micro façade'))
+try { $currentMicSource = [DgxCodecControl]::ReadMicSource($devices[0].InstanceId) }
+catch { Write-Warning ('Entrée micro non confirmée : ' + $_.Exception.Message) }
+$micSource.SelectedIndex = $currentMicSource
+$page.Controls.Add($micSource)
 [void](Add-Label 'Gain matériel de capture · PGA CS4245' 32 110 500 25 12)
 $micDisplay = Add-Label ("{0:+0.0;-0.0;0.0} dB" -f (($currentMic-24)/2)) 550 105 136 32 16 $accent
 $mic = Add-Track 28 142 658 50 0 48 $currentMic 12
@@ -585,7 +614,8 @@ $stopMic.Enabled = $false
 $inputSettings = Add-Button 'Entrées' 558 432 128
 $inputSettings.Add_Click({ Start-Process -FilePath "$env:SystemRoot\System32\control.exe" -ArgumentList 'mmsys.cpl,,1' })
 $micResult = Add-Label 'Test en mémoire vive. Casque uniquement ; baissez le volume Windows.' 32 482 655 100 10 $muted
-[void](Add-Label 'AEC non implémentée. Le retour est logiciel (latence WASAPI), pas un sidetone matériel.' 32 595 655 34 9 $muted)
+$measureMic = Add-Button 'Mesurer capture 5 s' 32 590 200
+[void](Add-Label 'Retour logiciel WASAPI, sans annulation d’écho ni sidetone matériel.' 242 595 445 34 9 $muted)
 $script:micChild = $null
 function Verified-Diagnostic {
     $exe = Join-Path ([IO.Path]::GetDirectoryName($env:DGX_INSTALLER_EXE)) 'diagnostics\DgxLive.exe'
@@ -596,22 +626,24 @@ function Verified-Diagnostic {
 }
 function Stop-Mic {
     if ($null -ne $script:micChild) { $script:micChild.Dispose(); $script:micChild = $null }
-    $test.Enabled = $true; $monitor.Enabled = $true; $stopMic.Enabled = $false
+    $test.Enabled = $true; $monitor.Enabled = $true; $measureMic.Enabled = $true; $stopMic.Enabled = $false
     $returnLevel.Enabled = $true
 }
-function Start-Mic([bool]$live) {
+function Start-Mic([bool]$live,[bool]$measureOnly=$false) {
     if ($null -ne $script:micChild) { return }
+    if ($micSource.SelectedIndex -ne $currentMicSource) { $micResult.Text = 'Appliquez le changement d’entrée avant le test.'; return }
     $answer = [Windows.Forms.MessageBox]::Show($form,'Utilisez uniquement un casque, volume Windows bas. Le test ouvre le micro. Aucun fichier audio ne sera écrit.','Retour micro','OKCancel','Warning')
     if ($answer -ne 'OK') { return }
     try {
         $exe = Verified-Diagnostic
-        $arg = if ($live) { "--monitor-mic $($returnLevel.Value) $PID" } else { "--replay-mic $($returnLevel.Value)" }
+        $arg = if ($measureOnly) { "--test-mic" } elseif ($live) { "--monitor-mic $($returnLevel.Value) $PID" } else { "--replay-mic $($returnLevel.Value)" }
         $script:micChild = New-Object DgxChild($exe,$arg)
-        $test.Enabled = $false; $monitor.Enabled = $false; $stopMic.Enabled = $true; $returnLevel.Enabled = $false
-        $micResult.Text = if ($live) { 'Retour logiciel actif (30 s maximum). Parlez normalement.' } else { 'Parlez pendant cinq secondes ; réécoute automatique ensuite.' }
+        $test.Enabled = $false; $monitor.Enabled = $false; $measureMic.Enabled = $false; $stopMic.Enabled = $true; $returnLevel.Enabled = $false
+        $micResult.Text = if ($measureOnly) { 'Mesure du signal de capture pendant cinq secondes, sans retour.' } elseif ($live) { 'Retour logiciel actif (30 s maximum). Parlez normalement.' } else { 'Parlez pendant cinq secondes ; réécoute automatique ensuite.' }
     } catch { Stop-Mic; $micResult.Text = $_.Exception.Message }
 }
 $test.Add_Click({ Start-Mic $false })
+$measureMic.Add_Click({ Start-Mic $false $true })
 $monitor.Add_Click({ Start-Mic $true })
 $stopMic.Add_Click({ Stop-Mic; $micResult.Text = 'Retour arrêté.' })
 
@@ -743,7 +775,7 @@ $pathDiag.Add_Click({
             ('CHIP_ID={0:X2} POWER={1:X2} ADC_CTRL={2:X2} ANALOG_IN={3:X2}' -f $raw[12],$raw[13],$raw[14],$raw[15])
             ('GPIO_DATA={0:X4} GPIO_DIR={1:X4} ROUTE={2:X4} I2S={3:X4}' -f [BitConverter]::ToUInt16($raw,16),[BitConverter]::ToUInt16($raw,18),[BitConverter]::ToUInt16($raw,20),[BitConverter]::ToUInt16($raw,22))
             ('CHANNELS={0:X2} PLAY_FORMAT={1:X2} FUNCTION={2:X2} MISC={3:X2}' -f $raw[24],$raw[25],$raw[26],$raw[27])
-            ('Requested mode={0} balance={1} mic={2}' -f $raw[28],$raw[29],$raw[30])
+            ('Requested mode={0} balance={1} mic={2} mic source={3}' -f $raw[28],$raw[29],$raw[30],$raw[31])
         ) -join [Environment]::NewLine
         [Windows.Forms.Clipboard]::SetText($report)
         [void][Windows.Forms.MessageBox]::Show($form,$report + [Environment]::NewLine + 'Copié dans le presse-papiers.','Lecture matérielle (aucune modification)','OK','Information')
@@ -863,6 +895,18 @@ $apply.Add_Click({
             } finally { $write.Dispose() }
         } catch { $script:codecStatus += ' Sauvegarde incomplète.' }
     } catch { $script:codecStatus = 'Codec : non confirmé : ' + $_.Exception.Message }
+    try {
+        $requestedSource = $micSource.SelectedIndex
+        $actualSource = [DgxCodecControl]::ReadMicSource($devices[0].InstanceId)
+        if ($actualSource -ne $requestedSource) {
+            [DgxCodecControl]::SelectMicSource($devices[0].InstanceId,$requestedSource)
+        }
+        $script:currentMicSource = $requestedSource
+        $write = $root.CreateSubKey($keyName)
+        try { $write.SetValue('MicSource',[int]$currentMicSource,[Microsoft.Win32.RegistryValueKind]::DWord) }
+        finally { $write.Dispose() }
+        $micResult.Text = 'Entrée micro confirmée : ' + $micSource.SelectedItem
+    } catch { $micResult.Text = 'Entrée micro non confirmée. Fermez les applications de capture et réessayez : ' + $_.Exception.Message }
     Update-Notice
 })
 
@@ -928,7 +972,8 @@ $meterTimer.Add_Tick({
             $text = $script:micChild.Result
             if ($text) { $micResult.Text = $text.Replace('MIC_REPLAY','Réécoute terminée.') }
             $code = $script:micChild.ExitCode
-            if ($code -ne 0) { $micResult.Text = 'Test non concluant (' + $code + ') : ' + $text }
+            if ($code -eq 4) { $micResult.Text = 'Signal absent ou très faible : ' + $text }
+            elseif ($code -ne 0) { $micResult.Text = 'Test non concluant (' + $code + ') : ' + $text }
             elseif (-not $text) { $micResult.Text = 'Test terminé.' }
             Stop-Mic
         }
