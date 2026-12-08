@@ -9,6 +9,7 @@ pub mod prepared;
 pub mod speaker_shifter;
 pub mod room;
 pub mod true_peak;
+pub mod adaptive_expansion;
 
 /// Apply linear gain. Clipping policy is intentionally left to the caller.
 pub fn apply_gain(samples: &mut [f32], gain: f32) {
