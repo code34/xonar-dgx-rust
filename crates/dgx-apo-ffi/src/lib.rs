@@ -35,7 +35,7 @@ struct StereoMakeup {
 }
 
 impl StereoMakeup {
-    const CEILING: f32 = 0.95;
+    const CEILING: f32 = 0.99; // sample peak, not a true-peak guarantee
     const RELEASE: f32 = 0.00010416; // 200 ms at 48 kHz
     const HOLD_FRAMES: u32 = 1440; // 30 ms; avoid tracking individual waveform peaks
 
@@ -839,7 +839,7 @@ mod tests {
         assert!((quiet[0][0] + 2.0 * quiet[0][1]).abs() < 1e-6);
         let mut loud = [[1.0, -0.5], [0.1, -0.05]];
         stage.process(&mut loud);
-        assert_eq!(loud[0], [0.95, -0.475]);
+        assert_eq!(loud[0], [0.99, -0.495]);
         assert!(loud
             .iter()
             .flatten()
