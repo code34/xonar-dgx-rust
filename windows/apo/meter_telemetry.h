@@ -9,7 +9,7 @@
 // atomics, never the mapping, registry, mutex, timer, or a file. The control
 // timer merges stream maxima under a nonblocking cross-process mutex.
 class DgxMeters {
-    static constexpr unsigned Slots = 19;
+    static constexpr unsigned Slots = 23;
     SRWLOCK lock_ = SRWLOCK_INIT;
     volatile LONG enabled_ = 0;
     volatile LONG values_[Slots]{};
@@ -75,10 +75,10 @@ public:
         detach();
         if (present) {
             // Fixed prefix plus 128-bit GUI nonce. No arbitrary paths.
-            wchar_t mapName[64] = L"Global\\DgxMetersV2-";
-            wchar_t mutexName[64] = L"Global\\DgxMeterLockV2-";
-            constexpr size_t mp = sizeof(L"Global\\DgxMetersV2-") / sizeof(wchar_t) - 1;
-            constexpr size_t mx = sizeof(L"Global\\DgxMeterLockV2-") / sizeof(wchar_t) - 1;
+            wchar_t mapName[64] = L"Global\\DgxMetersV3-";
+            wchar_t mutexName[64] = L"Global\\DgxMeterLockV3-";
+            constexpr size_t mp = sizeof(L"Global\\DgxMetersV3-") / sizeof(wchar_t) - 1;
+            constexpr size_t mx = sizeof(L"Global\\DgxMeterLockV3-") / sizeof(wchar_t) - 1;
             const wchar_t digits[] = L"0123456789abcdef";
             for (unsigned i = 0; i < 16; ++i) {
                 mapName[mp + 2*i] = mutexName[mx + 2*i] = digits[token[i] >> 4];
@@ -113,6 +113,18 @@ public:
         last_limited_ = 0;
     }
     bool enabled() noexcept { return InterlockedCompareExchange(&enabled_, 0, 0) != 0; }
+    // Wall-clock elapsed time of the callback (including preemption).
+    // Compare with the duration represented by its frame count, not a
+    // measured engine deadline. No kernel event, I/O or allocation.
+    void timing(double elapsed_us, UINT32 frames, bool error) noexcept {
+        if (!enabled() || !frames || !std::isfinite(elapsed_us) || elapsed_us < 0.0) return;
+        const double budget_us = static_cast<double>(frames) * (1000000.0 / 48000.0);
+        const double permille = elapsed_us * 1000.0 / budget_us;
+        maximum(&values_[19],static_cast<LONG>((std::min)(2147483647.0,elapsed_us+0.5)));
+        maximum(&values_[20],static_cast<LONG>((std::min)(2147483647.0,permille+0.5)));
+        if (elapsed_us >= budget_us) maximum(&values_[21],1);
+        if (error) maximum(&values_[22],1);
+    }
     void sample(const float* input, const float* stereo, UINT32 frames, UINT32 channels, UINT32 limited, const float* virtual_peaks, UINT32 virtual_channels, const float* quality) noexcept {
         const UINT32 delta = limited >= last_limited_ ? limited - last_limited_ : limited;
         last_limited_ = limited;

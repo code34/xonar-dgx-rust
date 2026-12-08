@@ -15,13 +15,20 @@ const MEDIUM: [(usize, f32, f32); 7] = [
     (3253, -0.020, 0.015), (4591, 0.012, -0.012),
     (6079, 0.008, 0.008),
 ];
-const LARGE: [(usize, f32, f32); 11] = [
-    (619, 0.045, 0.065), (1103, 0.035, -0.055),
-    (1789, -0.040, 0.040), (2789, 0.035, 0.025),
-    (4001, -0.025, 0.030), (5351, 0.025, -0.020),
-    (6971, -0.018, 0.018), (8467, 0.015, 0.014),
-    (10427, -0.010, 0.011), (12689, 0.008, -0.008),
-    (14983, 0.005, 0.005),
+// Large does not mean long, loud discrete repeats. A distributed, low-level
+// reflection field is more appropriate for a clear listening room.
+// Each group spans multiple arrivals; the direct signal is dominant.
+const LARGE: [(usize, f32, f32); 19] = [
+    (521, 0.036, 0.032), (663, -0.024, 0.028),
+    (827, 0.029, -0.025), (1019, 0.024, 0.020),
+    (1247, -0.019, 0.022), (1493, 0.017, -0.019),
+    (1777, 0.014, 0.016), (2099, -0.014, 0.013),
+    (2459, 0.011, -0.012), (2879, 0.009, 0.010),
+    (3319, -0.008, 0.008), (3797, 0.006, -0.007),
+    (4337, 0.005, 0.006), (4937, -0.004, 0.004),
+    (5623, 0.003, -0.003), (6397, 0.002, 0.002),
+    (7253, -0.0015, 0.0015), (8209, 0.001, -0.001),
+    (9311, 0.0007, 0.0007),
 ];
 
 pub struct Room {
@@ -76,16 +83,31 @@ impl Room {
     fn reflection(&self, dry: [f32; 2], taps: &[(usize, f32, f32)]) -> [f32; 2] {
         let mut wet = [0.0; 2];
         let mut energy = 0.0;
-        let reflection_gain = match taps.len() { 4 => 2.5, 7 => 4.0, _ => 6.0 };
+        let reflection_gain = match taps.len() { 4 => 2.5, 7 => 4.0, _ => 3.2 };
         for &(delay, same, cross) in taps {
             // Preserve early directional cues more strongly than the late
             // diffuse field. No transient synthesis, AGC or extra latency.
-            let precision_scale = if delay <= 1440 { 0.8 } else if delay <= 4800 { 0.45 } else { 0.2 };
+            // Continuous delay-dependent decay instead of three abrupt bands.
+            // Keep the first 15 ms intact, smoothly reduce subsequent energy,
+            // and approach -32 dB by 100 ms. No attenuation of the dry signal
+            // beyond the existing common energy normalization.
+            let t = ((delay as f32 - 720.0) / 4080.0).clamp(0.0, 1.0);
+            let smooth = t*t*(3.0-2.0*t);
+            let precision_scale = 1.0 - 0.975*smooth;
             let reflection_gain = reflection_gain * (1.0 + self.clarity * (precision_scale - 1.0));
             let l = self.history[self.cursor.wrapping_sub(delay) & (SIZE - 1)];
             // Slightly different right-ear arrival times avoid a perfectly
             // correlated artificial echo while retaining mirror symmetry in gain.
             let r = self.history[self.cursor.wrapping_sub(delay + 23) & (SIZE - 1)];
+            // The common (voice-centred) component gets less room than the
+            // differential stereo component. This is a linear mid/side
+            // operation, not a vocal detector; no pumping or extra latency.
+            let (same,cross)=if taps.len()==LARGE.len() {
+                let voice_t = ((delay as f32 - 720.0) / 720.0).clamp(0.0,1.0);
+                let mid=(same+cross)*(0.45-0.30*voice_t*voice_t*(3.0-2.0*voice_t));
+                let side=same-cross;
+                ((mid+side)*0.5,(mid-side)*0.5)
+            } else { (same,cross) };
             wet[0] += reflection_gain * (same * l[0] + cross * l[1]);
             wet[1] += reflection_gain * (same * r[1] + cross * r[0]);
             energy += reflection_gain * reflection_gain * (same * same + cross * cross);
@@ -156,8 +178,9 @@ mod tests {
             tails.push(x.iter().rposition(|f| *f != [0.0; 2]).unwrap());
         }
         assert!(tails[0] < tails[1] && tails[1] < tails[2]);
-        assert!(reflected_energy[0] < reflected_energy[1] && reflected_energy[1] < reflected_energy[2]);
-        assert!(reflected_energy[2] > 0.35, "large room reflections too weak: {:?}", reflected_energy);
+        assert!(reflected_energy[0] < reflected_energy[1]);
+        // Large has longer arrivals, not necessarily more reverberant energy.
+        assert!((0.025..0.2).contains(&reflected_energy[2]), "large room energy: {:?}", reflected_energy);
     }
     #[test]
     fn precision_increases_direct_to_late_energy_without_moving_first_arrival() {
@@ -177,7 +200,8 @@ mod tests {
         assert_eq!(sharp[0][1], 0.0);
         let energy = |x: &[[f32;2]]| x.iter().map(|f| f[0]*f[0]+f[1]*f[1]).sum::<f32>();
         let late_ratio = |x: &[[f32;2]]| energy(&x[4800..]) / (x[0][0]*x[0][0]);
-        assert!(late_ratio(&sharp) < late_ratio(&normal)*0.05);
+        assert!(late_ratio(&sharp) < late_ratio(&normal)*0.001);
+        assert!((sharp[521][0]/sharp[0][0]-normal[521][0]/normal[0][0]).abs()<1e-6);
         assert!(energy(&sharp[1..1440]) > 0.0);
         let mut room = Room::new().unwrap();
         room.set_precision(true);
@@ -185,6 +209,25 @@ mod tests {
         room.process(&mut flat);
         assert!(room.settled());
         assert_eq!(flat, [[0.2,-0.1];480]); // no room, bit-exact bypass
+    }
+
+    #[test]
+    fn large_room_keeps_centered_voice_dry_and_avoids_strong_late_echoes() {
+        let impulse=|right:f32| {
+            let mut room=Room::new().unwrap();
+            room.select(3); room.reset();
+            let mut x=vec![[0.0;2];SIZE]; x[0]=[0.5,right]; room.process(&mut x); x
+        };
+        let center=impulse(0.5);
+        let side=impulse(-0.5);
+        let energy=|x:&[[f32;2]]| x.iter().map(|f| f[0]*f[0]+f[1]*f[1]).sum::<f32>();
+        let direct=energy(&center[..1]);
+        assert!(energy(&center[1..])/direct < 0.045);
+        assert!(energy(&center[1..]) < energy(&side[1..])*0.35);
+        assert!(center[0][0]>0.46 && center[0][0]==center[0][1]);
+        // No individual reflected voice impulse after 30 ms above -34 dB
+        // relative to the direct voice (amplitude ratio).
+        assert!(center[1440..].iter().flatten().all(|v| v.abs()/center[0][0].abs()<0.02));
     }
 
     #[test]

@@ -1199,7 +1199,7 @@ mod tests {
                 assert!(dgx_apo_process(ctx,input.as_ptr(),out.as_mut_ptr(),480)>=0);
                 wet_energy += out.iter().map(|v| v*v).sum::<f32>();
             }
-            assert!(wet_energy>0.002, "room tail too weak: {wet_energy}");
+            assert!((0.00025..0.001).contains(&wet_energy), "large-room tail outside clear-room target: {wet_energy}");
             assert_eq!(dgx_apo_update_live(ctx,packed([0;10],0,true)),0);
             assert!(dgx_apo_process(ctx,input.as_ptr(),out.as_mut_ptr(),480)>=0);
             assert_eq!(dgx_apo_reset(ctx),0);
@@ -1270,6 +1270,50 @@ mod tests {
             assert_eq!(dgx_apo_scene_settled(ctx),1<<62);
             assert!(out[958].abs()<1e-6 && out[959]>0.09);
             dgx_apo_destroy(ctx);
+        }
+    }
+
+    // Observational timing only: CI scheduling and CPU differ from the
+    // physical DGX host, so don't declare a realtime deadline from this test.
+    #[test]
+    fn measured_live_graph_timing_with_room_meter_and_profile_transition() {
+        let (Some(a),Some(b))=(std::env::var_os("DGX_MEASURED_PROFILE"),std::env::var_os("DGX_ALTERNATE_PROFILE")) else {return;};
+        let primary=std::fs::read(a).unwrap();
+        let alternate=std::fs::read(b).unwrap();
+        const FRAMES:usize=96;
+        let gains=[0.0;10];
+        for channels in [2usize,8] {
+            let input:Vec<f32>=(0..FRAMES*channels).map(|i| (i as f32*0.137).sin()*0.02).collect();
+            let mut out=[0.0_f32;FRAMES*2];
+            unsafe {
+                let ctx=dgx_apo_create(48000,channels as u32,if channels==2 {3} else {0x63f},FRAMES as u32,primary.as_ptr(),primary.len(),gains.as_ptr(),0.0);
+                assert!(!ctx.is_null());
+                assert_eq!(dgx_apo_prepare_alternate(ctx,alternate.as_ptr(),alternate.len()),0);
+                assert_eq!(dgx_apo_enable_live(ctx,packed([0;10],0,false)),0);
+                dgx_apo_set_scene_metering(ctx,1);
+                let scene=(3<<58)|(1<<61);
+                assert_eq!(dgx_apo_update_scene(ctx,scene),0);
+                for _ in 0..20 {assert!(dgx_apo_process(ctx,input.as_ptr(),out.as_mut_ptr(),FRAMES as u32)>=0);}
+                let mut times=Vec::with_capacity(256);
+                for _ in 0..256 {
+                    let t=std::time::Instant::now();
+                    assert!(dgx_apo_process(ctx,input.as_ptr(),out.as_mut_ptr(),FRAMES as u32)>=0);
+                    times.push(t.elapsed().as_secs_f64()*1e6);
+                }
+                times.sort_by(f64::total_cmp);
+                println!("Live APO {channels}ch 2 ms block, room precision and meter: mean {:.1} us, p99 {:.1} us, max {:.1} us, over nominal budget {}",times.iter().sum::<f64>()/times.len() as f64,times[253],times[255],times.iter().filter(|v|**v>=2000.0).count());
+                assert_eq!(dgx_apo_update_scene(ctx,scene|(1<<62)),0);
+                let mut max=0.0_f64;
+                for _ in 0..16 {
+                    let t=std::time::Instant::now();
+                    assert!(dgx_apo_process(ctx,input.as_ptr(),out.as_mut_ptr(),FRAMES as u32)>=0);
+                    max=max.max(t.elapsed().as_secs_f64()*1e6);
+                }
+                assert_eq!(dgx_apo_scene_settled(ctx),scene|(1<<62));
+                println!("Live APO {channels}ch profile switch, max {:.1} us per 2 ms block",max);
+                assert!(out.iter().all(|v|v.is_finite() && v.abs()<=1.0));
+                dgx_apo_destroy(ctx);
+            }
         }
     }
 

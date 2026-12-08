@@ -5,6 +5,7 @@ pub struct Binaural<const TAPS: usize> {
     history: Box<[f64]>,
     cursor: usize,
     channels: usize,
+    remaining_signal: [usize; 8],
 }
 
 impl<const TAPS: usize> Binaural<TAPS> {
@@ -41,6 +42,7 @@ impl<const TAPS: usize> Binaural<TAPS> {
             history: history.into_boxed_slice(),
             cursor: 0,
             channels,
+            remaining_signal: [0; 8],
         })
     }
 
@@ -84,6 +86,7 @@ impl<const TAPS: usize> Binaural<TAPS> {
 
     pub fn reset(&mut self) {
         self.history.fill(0.0);
+        self.remaining_signal.fill(0);
         self.cursor = 0;
     }
 
@@ -106,11 +109,16 @@ impl<const TAPS: usize> Binaural<TAPS> {
     fn process_frame(&mut self, frame: &[f32], stereo: &mut [f32; 2]) {
         let mut sum = [0.0_f64; 2];
         for (ch, sample) in frame.iter().take(self.channels).enumerate() {
-            self.history[ch * TAPS + self.cursor] = if sample.is_finite() {
-                f64::from(*sample)
+            let value = if sample.is_finite() { f64::from(*sample) } else { 0.0 };
+            self.history[ch * TAPS + self.cursor] = value;
+            // Skip exactly silent histories only. The last nonzero input
+            // remains audible for all TAPS samples, across callback boundaries.
+            if value != 0.0 {
+                self.remaining_signal[ch] = TAPS;
             } else {
-                0.0
-            };
+                self.remaining_signal[ch] = self.remaining_signal[ch].saturating_sub(1);
+            }
+            if self.remaining_signal[ch] == 0 { continue; }
             // Two contiguous spans of the cyclic history, newest first.
             // Retain the original per-ear accumulation order without a wrap
             // branch or coefficient indexing inside the convolution loop.
@@ -165,6 +173,29 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn silent_channels_skip_only_after_complete_fir_tail() {
+        let mut kernels = [[[0.0; 8]; 2]; 8];
+        kernels[0][0][7] = 0.5;
+        kernels[7][1][0] = 0.25;
+        let mut dsp = Binaural::new(kernels, 8).unwrap();
+        let mut input = [[0.0; 8]; 19];
+        input[0][0] = 1.0;
+        input[9][7] = 1.0;
+        input[12][0] = 0.5;
+        let mut output = [[0.0; 2]; 19];
+        for (i,o) in input.chunks(3).zip(output.chunks_mut(3)) { assert!(dsp.process(i,o)); }
+        for (i,frame) in output.iter().enumerate() {
+            assert_eq!(frame[0], if i==7 {0.5} else {0.0});
+            assert_eq!(frame[1], if i==9 {0.25} else {0.0});
+        }
+        let mut tail = [[0.0;2];2];
+        assert!(dsp.process(&[[0.0;8];2],&mut tail));
+        assert_eq!(tail, [[0.25,0.0],[0.0,0.0]]);
+        dsp.reset();
+        assert_eq!(dsp.remaining_signal,[0;8]);
     }
 
     #[test]
