@@ -1052,6 +1052,41 @@ mod tests {
     }
 
     #[test]
+    fn room_remains_audible_at_zero_hrtf_strength_and_direct_bypasses_it() {
+        let mut profile = vec![0_u8; PROFILE_BYTES];
+        for kernel in [0,3] { profile[kernel*4096..kernel*4096+8].copy_from_slice(&0.5_f64.to_le_bytes()); }
+        let gains = [0.0; 10];
+        let base = packed([0;10],0,false) | (1 << 56);
+        let mut input = [0.0; 960];
+        let mut out = [0.0; 960];
+        unsafe {
+            let ctx = dgx_apo_create(48000, 2, 3, 480, profile.as_ptr(), profile.len(), gains.as_ptr(), 0.0);
+            assert!(!ctx.is_null());
+            assert_eq!(dgx_apo_enable_live(ctx,base),0);
+            assert_eq!(dgx_apo_update_scene(ctx,3<<58),0);
+            assert!(dgx_apo_process(ctx,input.as_ptr(),out.as_mut_ptr(),480)>=0);
+            assert_eq!(dgx_apo_scene_settled(ctx),3<<58);
+            input[0]=0.1;
+            assert!(dgx_apo_process(ctx,input.as_ptr(),out.as_mut_ptr(),480)>=0);
+            input.fill(0.0);
+            let mut wet_energy=0.0;
+            for _ in 0..34 {
+                assert!(dgx_apo_process(ctx,input.as_ptr(),out.as_mut_ptr(),480)>=0);
+                wet_energy += out.iter().map(|v| v*v).sum::<f32>();
+            }
+            assert!(wet_energy>0.002, "room tail too weak: {wet_energy}");
+            assert_eq!(dgx_apo_update_live(ctx,packed([0;10],0,true)),0);
+            assert!(dgx_apo_process(ctx,input.as_ptr(),out.as_mut_ptr(),480)>=0);
+            assert_eq!(dgx_apo_reset(ctx),0);
+            input[0]=0.1;
+            assert!(dgx_apo_process(ctx,input.as_ptr(),out.as_mut_ptr(),480)>=0);
+            assert_eq!(out[0],0.1);
+            assert!(out[1..].iter().all(|v| *v==0.0));
+            dgx_apo_destroy(ctx);
+        }
+    }
+
+    #[test]
     fn scene_meter_reports_expanded_signal_not_original_stereo() {
         let mut profile = vec![0_u8; PROFILE_BYTES];
         for kernel in 0..16 { profile[kernel*4096..kernel*4096+8].copy_from_slice(&0.1_f64.to_le_bytes()); }
