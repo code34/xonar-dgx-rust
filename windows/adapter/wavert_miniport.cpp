@@ -100,18 +100,20 @@ static KSDATARANGE_AUDIO g_DgxPcmRanges[] = {
 #ifdef DGX_VIRTUAL_HEADPHONE
 // A dedicated headphone endpoint: 48 kHz stereo or virtual 7.1 only.
 // Capture is independent, and the baseline build keeps physical 5.1.
-// Prefer the eight-channel ranges for broad intersection requests. Stereo
-// remains available through the existing PortCls PCM path.
+// Prefer the eight-channel ranges for broad intersection requests.
+// KS PCM range bit counts describe valid precision, not transport width.
+// Retain the existing PortCls 16-bit stereo path; negotiate 24 valid bits
+// explicitly in the 32-bit Oxygen DMA slots.
 static KSDATARANGE_AUDIO g_DgxModeRanges[] = {
     {{sizeof(KSDATARANGE_AUDIO), KSDATARANGE_ATTRIBUTES, 0, 0,
         STATICGUIDOF(KSDATAFORMAT_TYPE_AUDIO), STATICGUIDOF(KSDATAFORMAT_SUBTYPE_PCM),
-        STATICGUIDOF(KSDATAFORMAT_SPECIFIER_WAVEFORMATEX)}, 8, 32, 32, 48000, 48000},
+        STATICGUIDOF(KSDATAFORMAT_SPECIFIER_WAVEFORMATEX)}, 8, 24, 24, 48000, 48000},
     {{sizeof(KSDATARANGE_AUDIO), KSDATARANGE_ATTRIBUTES, 0, 0,
         STATICGUIDOF(KSDATAFORMAT_TYPE_AUDIO), STATICGUIDOF(KSDATAFORMAT_SUBTYPE_PCM),
         STATICGUIDOF(KSDATAFORMAT_SPECIFIER_WAVEFORMATEX)}, 8, 16, 16, 48000, 48000},
     {{sizeof(KSDATARANGE_AUDIO), KSDATARANGE_ATTRIBUTES, 0, 0,
         STATICGUIDOF(KSDATAFORMAT_TYPE_AUDIO), STATICGUIDOF(KSDATAFORMAT_SUBTYPE_PCM),
-        STATICGUIDOF(KSDATAFORMAT_SPECIFIER_WAVEFORMATEX)}, 2, 32, 32, 48000, 48000},
+        STATICGUIDOF(KSDATAFORMAT_SPECIFIER_WAVEFORMATEX)}, 2, 24, 24, 48000, 48000},
     {{sizeof(KSDATARANGE_AUDIO), KSDATARANGE_ATTRIBUTES, 0, 0,
         STATICGUIDOF(KSDATAFORMAT_TYPE_AUDIO), STATICGUIDOF(KSDATAFORMAT_SUBTYPE_PCM),
         STATICGUIDOF(KSDATAFORMAT_SPECIFIER_WAVEFORMATEX)}, 2, 16, 16, 48000, 48000}
@@ -854,11 +856,16 @@ STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::DataRangeIntersection(
     // hardware speaker mode is advertised in the baseline build.
     const ULONG channels = supported->MaximumChannels;
     if (channels == 2) {
+#ifdef DGX_VIRTUAL_HEADPHONE
+        if (supported->MinimumBitsPerSample != 24 || supported->MaximumBitsPerSample != 24)
+            return STATUS_NOT_IMPLEMENTED; // unchanged 16-bit stereo path
+#else
         return STATUS_NOT_IMPLEMENTED;
+#endif
     }
     if (channels != 6
 #ifdef DGX_VIRTUAL_HEADPHONE
-        && channels != 8
+        && channels != 8 && channels != 2
 #endif
     ) {
         return STATUS_NO_MATCH;
@@ -880,10 +887,17 @@ STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::DataRangeIntersection(
     const ULONG maximumBits = min(
         client->MaximumBitsPerSample, supported->MaximumBitsPerSample);
 
-    // Prefer 16-bit PCM when both formats intersect; otherwise use the
-    // hardware's 24-valid-bit samples in a 32-bit transport container.
-    const ULONG bits = (minimumBits <= 16 && maximumBits >= 16) ? 16 :
-        ((minimumBits <= 32 && maximumBits >= 32) ? 32 : 0);
+#ifdef DGX_VIRTUAL_HEADPHONE
+    // Microsoft PCM high-bitdepth ranges express valid bits, while
+    // WAVEFORMATEXTENSIBLE expresses both valid bits and container width.
+    const ULONG validBits = (minimumBits <= 24 && maximumBits >= 24) ? 24 :
+        ((minimumBits <= 16 && maximumBits >= 16) ? 16 : 0);
+#else
+    // Leave the baseline physical-speaker and capture paths unchanged.
+    const ULONG validBits = (minimumBits <= 16 && maximumBits >= 16) ? 16 :
+        ((minimumBits <= 32 && maximumBits >= 32) ? 24 : 0);
+#endif
+    const ULONG bits = validBits == 24 ? 32 : validBits;
     if (bits == 0) {
         return STATUS_NO_MATCH;
     }
@@ -929,8 +943,9 @@ STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::DataRangeIntersection(
     result->WaveFormatExt.Format.cbSize =
         sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
     result->WaveFormatExt.Samples.wValidBitsPerSample =
-        static_cast<WORD>(bits == 32 ? 24 : 16);
-    result->WaveFormatExt.dwChannelMask = channels == 8 ? KSAUDIO_SPEAKER_7POINT1_SURROUND : KSAUDIO_SPEAKER_5POINT1;
+        static_cast<WORD>(validBits);
+    result->WaveFormatExt.dwChannelMask = channels == 2 ? KSAUDIO_SPEAKER_STEREO :
+        (channels == 8 ? KSAUDIO_SPEAKER_7POINT1_SURROUND : KSAUDIO_SPEAKER_5POINT1);
     result->WaveFormatExt.SubFormat = KSDATAFORMAT_SUBTYPE_PCM;
 
     *ResultantFormatLength = requiredSize;
