@@ -90,6 +90,22 @@ public static class DgxCodecControl {
             if (BitConverter.ToInt32(actual,0) != source) throw new InvalidOperationException("Microphone source readback differs.");
         }
     }
+    public static int ReadHeadphoneOutput(string id) {
+        using (SafeFileHandle h=Open(id)) {
+            byte[] actual=new byte[4]; Property(h,1,actual,3);
+            int route=BitConverter.ToInt32(actual,0);
+            if(route<0 || route>1) throw new InvalidOperationException("Unknown headphone output preference.");
+            return route;
+        }
+    }
+    public static void SelectHeadphoneOutput(string id,int route) {
+        if(route<0 || route>1) throw new ArgumentOutOfRangeException();
+        using(SafeFileHandle h=Open(id)) {
+            Property(h,2,BitConverter.GetBytes(route),3);
+            byte[] actual=new byte[4]; Property(h,1,actual,3);
+            if(BitConverter.ToInt32(actual,0)!=route) throw new InvalidOperationException("Headphone output preference not confirmed.");
+        }
+    }
     public static byte[] Apply(string id, int mode, int balance, int mic) {
         if (mode < 0 || mode > 3 || balance < 0 || balance > 48 || mic < 0 || mic > 48)
             throw new ArgumentOutOfRangeException();
@@ -380,12 +396,12 @@ $currentMode = 0
 $currentDirect = 0
 $currentMic = 24
 $currentMicSource = 0
+$currentHeadphoneOutput = 0
 $currentBalance = 24
 $currentBands = [int[]]::new(10)
 $currentSpatial = 100
 $currentScene = [uint64]0
 function Test-SceneWord([uint64]$word) {
-    if (($word -shr 63) -ne 0) { return $false }
     for ($i=0; $i -lt 8; $i++) {
         $angle = ($word -shr (7*$i)) -band 31
         if ($angle -ge 24 -or ($i -eq 3 -and $angle -ne 0)) { return $false }
@@ -406,6 +422,7 @@ if ($null -ne $key) {
         $currentDirect = Read-Setting $key 'DirectStereo' 0 1
         $currentMic = Read-Setting $key 'MicGainCode' 24 48
         $currentMicSource = Read-Setting $key 'MicSource' 0 1
+        $currentHeadphoneOutput = Read-Setting $key 'HeadphoneOutput' 0 1
         $currentBalance = Read-Setting $key 'DacBalanceCode' 24 48
         $blob = $key.GetValue('EqBands',$null)
         if ($blob -is [byte[]] -and $blob.Length -eq 40) {
@@ -578,23 +595,25 @@ Update-DirectUi
 
 $page = $pages['Égaliseur']
 [void](Add-Label 'Égaliseur' 30 23 650 38 25)
-[void](Add-Label '10 bandes · marge EQ automatique · profils musicaux non calibrés.' 32 67 650 25 10 $muted)
+[void](Add-Label '10 bandes · presets modérés · marge EQ automatique.' 32 67 650 25 10 $muted)
 # Independent octave-band listening profiles; see docs/EQ-PROFILES.md.
 $script:eqProfiles = [ordered]@{
     'Neutre' = @(0,0,0,0,0,0,0,0,0,0)
-    'Rock' = @(5,4,0,-4,-3,1,4,6,5,3)
-    'Jazz' = @(4,4,1,-3,-2,1,3,4,2,1)
-    'Techno' = @(7,6,2,-3,-4,-1,2,4,5,3)
-    'Rap / Hip-hop' = @(7,6,3,-2,-3,0,3,3,1,0)
-    'Drum and Bass' = @(8,6,1,-3,-4,-2,2,5,4,2)
-    'Pop' = @(-2,1,3,4,3,0,-1,-2,-1,-2)
-    'Classique' = @(0,0,0,0,0,-1,-3,-4,-4,-5)
-    'Voix' = @(-6,-5,-3,-1,2,4,5,4,1,-2)
-    'Jeux' = @(-4,-3,-2,-2,0,2,5,6,3,0)
-    'Basses profondes' = @(8,7,3,0,-2,-2,-1,0,0,0)
-    'Acoustique' = @(1,2,2,-2,-1,1,3,4,2,0)
-    'Douceur' = @(2,2,1,0,0,-1,-3,-5,-5,-4)
-    'Écoute en V' = @(6,5,1,-4,-5,-2,2,5,6,4)
+    'Précision' = @(0,0,-1,-2,-1,0,1,2,1,0)
+    'Naturel' = @(1,1,0,-1,0,0,0,1,0,0)
+    'Rock' = @(2,2,0,-1,-1,0,1,2,1,0)
+    'Jazz' = @(1,2,1,0,-1,0,1,1,0,0)
+    'Techno' = @(3,2,1,-1,-2,-1,0,1,1,0)
+    'Rap / Hip-hop' = @(3,2,1,-1,-1,0,1,1,0,0)
+    'Drum and Bass' = @(4,3,0,-2,-1,0,1,2,1,0)
+    'Pop' = @(0,1,0,0,-1,0,1,2,1,0)
+    'Classique' = @(0,0,0,0,0,0,0,1,0,0)
+    'Voix' = @(-3,-2,-1,-1,0,1,2,2,0,-1)
+    'Jeux' = @(-2,-1,-1,-1,0,1,2,2,1,0)
+    'Basses profondes' = @(4,3,1,0,-1,0,0,0,0,0)
+    'Acoustique' = @(0,1,0,-1,-1,0,1,2,1,0)
+    'Douceur' = @(1,1,0,0,0,0,-1,-2,-2,-1)
+    'Écoute en V' = @(3,2,0,-1,-2,-1,0,1,2,1)
 }
 
 [void](Add-Label 'Profil musical' 32 114 200 27 12)
@@ -735,8 +754,8 @@ $precisionRoom.Checked = (($currentScene -shr 61) -band 1) -ne 0
 $page.Controls.Add($precisionRoom)
 [void](Add-Label 'Profil anatomique HRTF (comparaison à chaud)' 32 355 650 25 10 $muted)
 $hrtfProfile = Add-Combo 32 382 655
-[void]$hrtfProfile.Items.AddRange([object[]]@('D1 - Neumann KU100','D2 - KEMAR'))
-$hrtfProfile.SelectedIndex = [int](($currentScene -shr 62) -band 1)
+[void]$hrtfProfile.Items.AddRange([object[]]@('D1 - Neumann KU100','D2 - KEMAR','H3 - SADIE II Human','H4 - SADIE II Human'))
+$hrtfProfile.SelectedIndex = [int](($currentScene -shr 62) -band 3)
 $sceneExpand = New-Object Windows.Forms.CheckBox
 $sceneExpand.Text = 'Expansion adaptative stéréo vers 7.1 (indépendante du Shifter)'
 $sceneExpand.Location = New-Object Drawing.Point(32,420)
@@ -825,7 +844,7 @@ function Get-SceneWord {
     $word = $word -bor ([uint64]$roomBox.SelectedIndex -shl 58)
     if (-not $limiterCheck.Checked) { $word = $word -bor ([uint64]1 -shl 60) }
     if ($precisionRoom.Checked) { $word = $word -bor ([uint64]1 -shl 61) }
-    if ($hrtfProfile.SelectedIndex -eq 1) { $word = $word -bor ([uint64]1 -shl 62) }
+    $word = $word -bor ([uint64]$hrtfProfile.SelectedIndex -shl 62)
     if (-not (Test-SceneWord $word)) { throw 'Configuration des enceintes invalide.' }
     return [uint64]$word
 }
@@ -878,7 +897,12 @@ $pathDiag.Add_Click({
         [void][Windows.Forms.MessageBox]::Show($form,$report + [Environment]::NewLine + 'Copié dans le presse-papiers.','Lecture matérielle (aucune modification)','OK','Information')
     } catch { [void][Windows.Forms.MessageBox]::Show($form,$_.Exception.Message,'Diagnostic matériel','OK','Error') }
 })
-[void](Add-Label 'Relevé de configuration pendant la lecture. Ne mesure ni la tension analogique ni le gain de l''amplificateur.' 32 513 654 58 10 $muted)
+[void](Add-Label 'Relevé de configuration pendant la lecture. Ne mesure ni la tension analogique ni le gain de l''amplificateur.' 32 513 654 44 10 $muted)
+[void](Add-Label 'Sortie casque (changement au prochain démarrage du flux)' 32 564 655 24 11)
+$hpOutput = Add-Combo 32 591 655
+[void]$hpOutput.Items.AddRange([object[]]@('Casque façade (connecteur avant)','Casque arrière (amplificateur arrière)'))
+try { $currentHeadphoneOutput = [DgxCodecControl]::ReadHeadphoneOutput($devices[0].InstanceId) } catch { Write-Warning $_.Exception.Message }
+$hpOutput.SelectedIndex = $currentHeadphoneOutput
 
 $page = $form
 $notice = Add-Label 'Appliquer en volume Windows bas. Matériel et DSP à chaud (lab).' 204 636 680 54 9 $muted
@@ -1003,6 +1027,17 @@ $apply.Add_Click({
         finally { $write.Dispose() }
         $micResult.Text = 'Entrée micro confirmée : ' + $micSource.SelectedItem
     } catch { $micResult.Text = 'Entrée micro non confirmée. Fermez les applications de capture et réessayez : ' + $_.Exception.Message }
+    try {
+        $route = $hpOutput.SelectedIndex
+        if ($route -ne $currentHeadphoneOutput) {
+            [DgxCodecControl]::SelectHeadphoneOutput($devices[0].InstanceId,$route)
+            $script:currentHeadphoneOutput = $route
+            $write=$root.CreateSubKey($keyName)
+            try { $write.SetValue('HeadphoneOutput',[int]$route,[Microsoft.Win32.RegistryValueKind]::DWord) }
+            finally { $write.Dispose() }
+            $script:codecStatus += ' Sortie casque demandée : redémarrer Windows à volume faible.'
+        }
+    } catch { $script:codecStatus += ' Sortie casque non confirmée : ' + $_.Exception.Message }
     Update-Notice
 })
 
