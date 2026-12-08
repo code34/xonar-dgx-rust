@@ -16,6 +16,7 @@
 #include <iterator>
 #include <cmath>
 #include <cstring>
+#include <cstdint>
 using Microsoft::WRL::ComPtr;
 
 namespace {
@@ -427,11 +428,55 @@ Frame capture_frame(const float* pcm, UINT channels) noexcept {
     if (!pcm) return {};
     return {clean(pcm[0]), clean(pcm[channels == 1 ? 0 : 1])};
 }
-void init_mic_render(IAudioClient* play, Event& event, UINT32 rate, UINT32& size) {
+// Decode the actual shared capture mix, including PCM used by some
+// Windows endpoint configurations. PCM24 in 32-bit slots is left-aligned.
+enum class MicEncoding { Float32, Pcm16, Pcm24, Pcm32 };
+MicEncoding mic_encoding(const WAVEFORMATEX& f) {
+    if (f.nChannels < 1 || f.nChannels > 2 || f.nSamplesPerSec < 8000 ||
+        f.nSamplesPerSec > 96000 || f.nBlockAlign != f.nChannels * (f.wBitsPerSample / 8))
+        throw std::runtime_error("Unsupported microphone layout/rate.");
+    static const GUID pcm = {1,0,0x0010,{0x80,0,0,0xaa,0,0x38,0x9b,0x71}};
+    bool isFloat = f.wFormatTag == WAVE_FORMAT_IEEE_FLOAT;
+    bool isPcm = f.wFormatTag == WAVE_FORMAT_PCM;
+    unsigned valid = f.wBitsPerSample;
+    if (f.wFormatTag == WAVE_FORMAT_EXTENSIBLE && f.cbSize >= 22) {
+        const auto& ext = reinterpret_cast<const WAVEFORMATEXTENSIBLE&>(f);
+        isFloat = ext.SubFormat == ieeeFloat;
+        isPcm = ext.SubFormat == pcm;
+        valid = ext.Samples.wValidBitsPerSample;
+    }
+    if (isFloat && f.wBitsPerSample == 32 && valid == 32) return MicEncoding::Float32;
+    if (isPcm && f.wBitsPerSample == 16 && valid == 16) return MicEncoding::Pcm16;
+    if (isPcm && f.wBitsPerSample == 24 && valid == 24) return MicEncoding::Pcm24;
+    if (isPcm && f.wBitsPerSample == 32 && (valid == 24 || valid == 32)) return MicEncoding::Pcm32;
+    throw std::runtime_error("Unsupported microphone sample encoding.");
+}
+float mic_sample(const BYTE* p, MicEncoding encoding) noexcept {
+    if (!p) return 0.0f;
+    if (encoding == MicEncoding::Float32) {
+        float v; std::memcpy(&v,p,4);
+        return std::isfinite(v) ? std::clamp(v,-1.0f,1.0f) : 0.0f;
+    }
+    if (encoding == MicEncoding::Pcm16) {
+        int16_t v; std::memcpy(&v,p,2); return float(v)/32768.0f;
+    }
+    if (encoding == MicEncoding::Pcm24) {
+        const int32_t v = int32_t(p[0]) + (int32_t(p[1]) << 8) +
+            (int32_t(p[2]) << 16);
+        return float(v >= 0x800000 ? v - 0x1000000 : v)/8388608.0f;
+    }
+    int32_t v; std::memcpy(&v,p,4); return float(double(v)/2147483648.0);
+}
+Frame mic_frame(const BYTE* p, const WAVEFORMATEX& f, MicEncoding encoding) noexcept {
+    if (!p) return {};
+    const float l = mic_sample(p,encoding);
+    return {l, f.nChannels == 1 ? l : mic_sample(p + f.wBitsPerSample/8,encoding)};
+}
+void init_mic_render(IAudioClient* play, Event& event, UINT32 rate, UINT32& size, REFERENCE_TIME duration = 1000000) {
     auto f = stereo_float_format(rate);
     require(play->Initialize(AUDCLNT_SHAREMODE_SHARED,
         AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM |
-        AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, 1000000, 0, &f.Format, nullptr),
+        AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, duration, 0, &f.Format, nullptr),
         "Initialize DGX microphone return");
     require(play->SetEventHandle(event.value), "Microphone return event");
     require(play->GetBufferSize(&size), "Microphone return buffer size");
@@ -487,24 +532,22 @@ int monitor_mic(IMMDeviceEnumerator* e, UINT level, DWORD parent) {
     auto input = unique_dgx(e, eCapture), output = unique_dgx(e, eRender);
     auto cap = client(input.Get()), play = client(output.Get());
     auto f = mix(cap.Get());
-    const bool isFloat = f->wFormatTag == WAVE_FORMAT_IEEE_FLOAT ||
-        (f->wFormatTag == WAVE_FORMAT_EXTENSIBLE && f->cbSize >= 22 &&
-         reinterpret_cast<const WAVEFORMATEXTENSIBLE&>(*f).SubFormat == ieeeFloat);
-    if (!isFloat || f->wBitsPerSample != 32 || f->nChannels < 1 ||
-        f->nChannels > 2 || f->nSamplesPerSec != Rate || f->nBlockAlign != f->nChannels * 4)
-        throw std::runtime_error("Live monitor requires a 48 kHz float mono/stereo capture mix. Use the record/replay test otherwise.");
+    const auto encoding = mic_encoding(*f);
     Event ce, pe;
     require(cap->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-        1000000, 0, f.get(), nullptr), "Initialize monitor capture");
+        200000, 0, f.get(), nullptr), "Initialize monitor capture");
     require(cap->SetEventHandle(ce.value), "Monitor capture event");
     UINT32 size = 0;
-    init_mic_render(play.Get(), pe, Rate, size);
+    // Match the capture stream clock rate; the shared render engine converts
+    // to the active DGX mix rate/format (including the virtual 7.1 endpoint).
+    init_mic_render(play.Get(), pe, f->nSamplesPerSec, size, 200000);
     ComPtr<IAudioCaptureClient> capture;
     ComPtr<IAudioRenderClient> render;
     require(cap->GetService(IID_PPV_ARGS(&capture)), "Monitor capture service");
     require(play->GetService(IID_PPV_ARGS(&render)), "Monitor render service");
     Queue q;
-    for (UINT i=0; i<Lead; ++i) q.push({});
+    const UINT32 lead = f->nSamplesPerSec / 100; // 10 ms, not 20 ms at every rate
+    for (UINT32 i=0; i<lead; ++i) q.push({});
     BYTE* initial = nullptr;
     require(render->GetBuffer(size, &initial), "Monitor initial buffer");
     require(render->ReleaseBuffer(size, AUDCLNT_BUFFERFLAGS_SILENT), "Monitor initial silence");
@@ -518,26 +561,31 @@ int monitor_mic(IMMDeviceEnumerator* e, UINT level, DWORD parent) {
     AudioStop ps{play.Get()};
     HANDLE handles[] = {owner.value, ce.value, pe.value};
     const ULONGLONG deadline = GetTickCount64() + 30000;
+    ULONGLONG nextReport = GetTickCount64() + 1000;
+    std::printf("MIC_MONITOR_STARTED rate=%u capture_channels=%u render_buffer=%u\n", f->nSamplesPerSec, f->nChannels, size);
+    std::fflush(stdout);
     while (GetTickCount64() < deadline) {
-        const DWORD event = WaitForMultipleObjects(3, handles, FALSE, 200);
+        const DWORD event = WaitForMultipleObjects(3, handles, FALSE, 10);
         if (event == WAIT_OBJECT_0) break;
-        if (event == WAIT_TIMEOUT) continue;
-        if (event != WAIT_OBJECT_0+1 && event != WAIT_OBJECT_0+2)
+        // Poll on timeout too, so missing event notifications cannot silently
+        // prevent the host from servicing otherwise available WASAPI packets.
+        if (event != WAIT_TIMEOUT && event != WAIT_OBJECT_0+1 && event != WAIT_OBJECT_0+2)
             throw std::runtime_error("Monitor wait failed.");
         UINT32 n = 0;
         require(capture->GetNextPacketSize(&n), "Monitor packet");
         while (n && GetTickCount64() < deadline) {
             BYTE* bytes = nullptr; UINT32 frames = 0; DWORD flags = 0;
             require(capture->GetBuffer(&bytes, &frames, &flags, nullptr, nullptr), "Monitor capture buffer");
-            const auto* pcm = (flags & AUDCLNT_BUFFERFLAGS_SILENT) || !bytes ? nullptr :
-                reinterpret_cast<const float*>(bytes);
+            const auto* pcm = (flags & AUDCLNT_BUFFERFLAGS_SILENT) ? nullptr : bytes;
             for (UINT32 i=0; i<frames; ++i) {
-                Frame frame = capture_frame(pcm ? pcm + i*f->nChannels : nullptr, f->nChannels);
+                Frame frame = mic_frame(pcm ? pcm + size_t(i)*f->nBlockAlign : nullptr, *f, encoding);
                 for (float v : frame) {
                     peak = (std::max)(peak, std::abs(double(v)));
                     sum += double(v)*v;
                 }
-                if (!q.push(frame)) ++over;
+                if (!q.push(frame)) {
+                    Frame stale{}; q.pop(stale); q.push(frame); ++over;
+                }
             }
             captured += frames;
             require(capture->ReleaseBuffer(frames), "Monitor capture release");
@@ -559,6 +607,13 @@ int monitor_mic(IMMDeviceEnumerator* e, UINT level, DWORD parent) {
             require(render->ReleaseBuffer(available, 0), "Monitor render release");
             rendered += available;
         }
+        const auto now = GetTickCount64();
+        if (now >= nextReport) {
+            std::printf("MIC_MONITOR_LIVE frames=%llu rendered=%llu peak=%.1f dBFS underflow=%llu overflow=%llu\n",
+                captured, rendered, 20.0*std::log10((std::max)(peak,1e-8)), under, over);
+            std::fflush(stdout);
+            nextReport = now + 1000;
+        }
     }
     std::printf("MIC_MONITOR frames=%llu rendered=%llu peak=%.1f dBFS rms=%.1f dBFS underflow=%llu overflow=%llu\n",
         captured, rendered, 20.0*std::log10((std::max)(peak,1e-8)),
@@ -573,13 +628,7 @@ int test_mic(IMMDeviceEnumerator* enumerator, bool replay = false, UINT level = 
     auto selected = unique_dgx(enumerator, eCapture);
     auto c = client(selected.Get());
     auto f = mix(c.Get());
-    const bool isFloat = f->wFormatTag == WAVE_FORMAT_IEEE_FLOAT ||
-        (f->wFormatTag == WAVE_FORMAT_EXTENSIBLE && f->cbSize >= 22 &&
-         reinterpret_cast<const WAVEFORMATEXTENSIBLE&>(*f).SubFormat == ieeeFloat);
-    if (!isFloat || f->wBitsPerSample != 32 || f->nChannels < 1 ||
-        f->nChannels > 2 || f->nBlockAlign != f->nChannels * sizeof(float) ||
-        f->nSamplesPerSec < 8000 || f->nSamplesPerSec > 96000)
-        throw std::runtime_error("Unsupported capture mix format; use Windows microphone test.");
+    const auto encoding = mic_encoding(*f);
     Event event;
     require(c->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
         1000000, 0, f.get(), nullptr), "Initialize microphone");
@@ -595,9 +644,8 @@ int test_mic(IMMDeviceEnumerator* enumerator, bool replay = false, UINT level = 
     std::vector<Frame> recorded;
     if (replay) recorded.reserve(max_frames);
     while (GetTickCount64() < deadline) {
-        const DWORD wait = WaitForSingleObject(event.value, 200);
-        if (wait == WAIT_TIMEOUT) continue;
-        if (wait != WAIT_OBJECT_0) throw std::runtime_error("Microphone wait failed.");
+        const DWORD wait = WaitForSingleObject(event.value, 20);
+        if (wait != WAIT_TIMEOUT && wait != WAIT_OBJECT_0) throw std::runtime_error("Microphone wait failed.");
         UINT32 next = 0;
         require(capture->GetNextPacketSize(&next), "Next microphone packet");
         while (next && GetTickCount64() < deadline) {
@@ -607,20 +655,16 @@ int test_mic(IMMDeviceEnumerator* enumerator, bool replay = false, UINT level = 
             const size_t total = size_t(n) * f->nChannels;
             samples += total;
             if (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) ++discontinuities;
-            if (!(flags & AUDCLNT_BUFFERFLAGS_SILENT) && bytes) {
-                const auto* pcm = reinterpret_cast<const float*>(bytes);
-                for (size_t i = 0; i < total; ++i) {
-                    const double v = std::isfinite(pcm[i]) ? double(pcm[i]) : 0.0;
-                    peak = (std::max)(peak, std::abs(v));
-                    if (std::abs(v) >= 0.999) ++near_full;
-                    sum += v*v;
+            const BYTE* pcm = (flags & AUDCLNT_BUFFERFLAGS_SILENT) ? nullptr : bytes;
+            for (UINT32 i=0; i<n; ++i) {
+                const Frame frame = mic_frame(pcm ? pcm + size_t(i)*f->nBlockAlign : nullptr,*f,encoding);
+                for (UINT j=0; j<f->nChannels; ++j) {
+                    const double v=frame[j];
+                    peak=(std::max)(peak,std::abs(v));
+                    if (std::abs(v)>=0.999) ++near_full;
+                    sum+=v*v;
                 }
-            }
-            if (replay) {
-                const auto* pcm = (flags & AUDCLNT_BUFFERFLAGS_SILENT) || !bytes ? nullptr :
-                    reinterpret_cast<const float*>(bytes);
-                for (UINT32 i = 0; i < n && recorded.size() < max_frames; ++i)
-                    recorded.push_back(capture_frame(pcm ? pcm + i*f->nChannels : nullptr, f->nChannels));
+                if (replay && recorded.size()<max_frames) recorded.push_back(frame);
             }
             require(capture->ReleaseBuffer(n), "Release microphone packet");
             require(capture->GetNextPacketSize(&next), "Next microphone packet");
@@ -825,6 +869,18 @@ int wmain(int argc, wchar_t** argv) {
             if (capture_frame(mono,1) != Frame{0.5f,0.5f} ||
                 capture_frame(stereo,2) != Frame{1.0f,-1.0f} ||
                 capture_frame(nullptr,2) != Frame{}) return 1;
+            const BYTE pcm16[] = {0,0x40,0,0xc0};
+            const BYTE pcm24[] = {0,0,0x40,0,0,0xc0};
+            const BYTE pcm32[] = {0,0,0,0x40,0,0,0,0xc0};
+            WAVEFORMATEX mic{};
+            mic.wFormatTag=WAVE_FORMAT_PCM; mic.nChannels=2; mic.nSamplesPerSec=44100;
+            mic.wBitsPerSample=16; mic.nBlockAlign=4;
+            if (mic_frame(pcm16,mic,mic_encoding(mic))!=Frame{0.5f,-0.5f}) return 1;
+            mic.wBitsPerSample=24; mic.nBlockAlign=6;
+            if (mic_frame(pcm24,mic,mic_encoding(mic))!=Frame{0.5f,-0.5f}) return 1;
+            mic.wBitsPerSample=32; mic.nBlockAlign=8;
+            if (mic_frame(pcm32,mic,mic_encoding(mic))!=Frame{0.5f,-0.5f}) return 1;
+            if (mic_frame(nullptr,mic,mic_encoding(mic))!=Frame{}) return 1;
             Module dll;
             if (!GetProcAddress(dll.value,"DllGetClassObject")) return 1;
             std::puts("Live host queue and DLL loading: OK");

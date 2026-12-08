@@ -325,7 +325,7 @@ $currentBands = [int[]]::new(10)
 $currentSpatial = 100
 $currentScene = [uint64]0
 function Test-SceneWord([uint64]$word) {
-    if (($word -shr 58) -ne 0) { return $false }
+    if (($word -shr 61) -ne 0) { return $false }
     for ($i=0; $i -lt 8; $i++) {
         $angle = ($word -shr (7*$i)) -band 31
         if ($angle -ge 24 -or ($i -eq 3 -and $angle -ne 0)) { return $false }
@@ -501,9 +501,16 @@ function Add-Meter([int]$kind,$x,$y,$w,$h) {
     $page.Controls.Add($meter)
     $meter
 }
-$outputMeter = Add-Meter 0 32 505 655 116
+$limiterCheck = New-Object Windows.Forms.CheckBox
+$limiterCheck.Text = 'Limiteur dynamique (désactiver pour comparaison à faible gain)'
+$limiterCheck.Location = New-Object Drawing.Point(32,495)
+$limiterCheck.Size = New-Object Drawing.Size(655,26)
+$limiterCheck.Checked = (($currentScene -shr 60) -band 1) -eq 0
+$page.Controls.Add($limiterCheck)
+$outputMeter = Add-Meter 0 32 523 655 110
 function Update-DirectUi {
     $slider.Enabled = ($processing.SelectedIndex -eq 0)
+    $limiterCheck.Enabled = ($processing.SelectedIndex -eq 0)
 }
 $processing.Add_SelectedIndexChanged({ Update-DirectUi })
 Update-DirectUi
@@ -649,13 +656,17 @@ $stopMic.Add_Click({ Stop-Mic; $micResult.Text = 'Retour arrêté.' })
 
 $page = $pages['Scène']
 [void](Add-Label 'Scène sonore' 30 23 650 38 25)
-[void](Add-Label 'Dosage HRTF mesurée / mixage conventionnel (5.1 / 7.1).' 32 67 655 30 10 $muted)
+[void](Add-Label 'Spatialisation HRTF stéréo, 5.1 et 7.1.' 32 67 655 30 10 $muted)
 [void](Add-Label 'Spatialisation' 32 110 480 25 12)
 $spatialDisplay = Add-Label ($currentSpatial.ToString() + ' %') 550 105 136 32 16 $accent
 $spatial = Add-Track 28 142 658 52 0 100 $currentSpatial 25
 $spatial.Add_ValueChanged({ $spatialDisplay.Text = $spatial.Value.ToString() + ' %' })
-[void](Add-Label '100 % : HRTF SADIE II. 0 % : mixage sans HRTF. Direct ignore ce réglage. Le dosage ne crée pas de nouveaux canaux.' 32 204 655 46 10 $muted)
-$sceneMeter = Add-Meter 2 32 260 655 350
+[void](Add-Label '100 % : HRTF et acoustique de pièce. 0 % : son sans spatialisation. Direct ignore ces réglages.' 32 204 655 46 10 $muted)
+[void](Add-Label 'Acoustique de pièce (modèle indépendant)' 32 259 650 26 12)
+$roomBox = Add-Combo 32 289 655
+[void]$roomBox.Items.AddRange([object[]]@('Sans pièce','Petite pièce amortie','Pièce moyenne','Grande pièce'))
+$roomBox.SelectedIndex = [int](($currentScene -shr 58) -band 3)
+$sceneMeter = Add-Meter 2 32 336 655 274
 
 $page = $pages['Enceintes']
 [void](Add-Label 'Enceintes virtuelles' 30 23 650 38 25)
@@ -741,10 +752,12 @@ function Get-SceneWord {
     }
     if ($sceneEnable.Checked) { $word = $word -bor ([uint64]1 -shl 56) }
     if ($sceneExpand.Checked) { $word = $word -bor ([uint64]1 -shl 57) }
+    $word = $word -bor ([uint64]$roomBox.SelectedIndex -shl 58)
+    if (-not $limiterCheck.Checked) { $word = $word -bor ([uint64]1 -shl 60) }
     if (-not (Test-SceneWord $word)) { throw 'Configuration des enceintes invalide.' }
     return [uint64]$word
 }
-[void](Add-Label 'Appliquer : transition à chaud. Positif = rotation vers la gauche. En mode Direct / flux stéréo natif, le Shifter est sans effet. Expansion : graphe 7.1 uniquement, sans création de LFE.' 32 510 655 94 10 $muted)
+[void](Add-Label 'Appliquer : transition à chaud. Positif = rotation vers la gauche. En mode Direct, le Shifter est sans effet. Expansion stéréo vers enceintes virtuelles, sans création de LFE.' 32 510 655 94 10 $muted)
 
 $page = $pages['Système']
 [void](Add-Label 'Système' 30 23 650 38 25)
@@ -819,6 +832,10 @@ $apply.Add_Click({
     catch {
         [void][Windows.Forms.MessageBox]::Show($form,$_.Exception.Message,'Profil EQ','OK','Error')
         return
+    }
+    if ($processing.SelectedIndex -eq 0 -and -not $limiterCheck.Checked) {
+        $answer = [Windows.Forms.MessageBox]::Show($form,'Sans limiteur, les dépassements sont écrêtés et peuvent déformer le son. Réduisez le gain DSP et le volume du casque avant de continuer.','Comparaison sans limiteur','OKCancel','Warning')
+        if ($answer -ne 'OK') { return }
     }
     if ($slider.Value -gt $current -or $modeBox.SelectedIndex -ne $currentMode -or $mic.Value -gt $currentMic -or $balance.Value -ne $currentBalance -or @($script:eqSliders | Where-Object { $_.Value -gt 0 }).Count -gt 0) {
         $answer = [Windows.Forms.MessageBox]::Show($form,'Le niveau peut augmenter fortement. Baissez le volume Windows avant de continuer.','Réglages audio','OKCancel','Warning')

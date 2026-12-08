@@ -2,6 +2,13 @@
 
 Development versions are test-signed laboratory builds, not Microsoft-signed releases. Physical observations and CI results are distinguished below.
 
+## 0.1.22 — room and stereo spatialization candidate
+
+- Physical 0.1.21 observation: DAC A/B 00/00, live DSP acknowledgment, +24 dB digital gain and active limiter, output peak -0.4 dBFS; user reports roughly ASUS 40–50% loudness and degraded sound, ineffective spatial blend. This is not a calibrated analog voltage measurement.
+- Native stereo previously bypassed HRTF entirely; prepare the existing measured 7.1 bank, route stereo to the front pair, apply optional speaker matrix/expansion, and blend with original stereo. Direct and 0% remain dry. Add sample-level regression test.
+- Independent small/medium/large room models with bounded early and late stereo reflections, no lookahead, no block delay; models are synthetic rather than Dolby or measured BRIRs. Room effect is part of the spatial blend. No hardware gain changes.
+- Compilation and physical validation pending; Exciter output equivalence unresolved.
+
 ## 0.1.21 — integrated laboratory candidate
 
 - Integrate bounded 24-valid-bit PCM negotiation, playback-path snapshot and serialized SPI timing/readback. No claim of Exciter analog gain equivalence.

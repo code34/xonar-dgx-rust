@@ -82,7 +82,7 @@ uint64_t pack_settings(bool direct, DWORD db, const float (&gains)[10], DWORD st
 }
 
 bool valid_scene(uint64_t word) noexcept {
-    if (word >> 58) return false;
+    if (word >> 61) return false;
     for (unsigned ch = 0; ch < 8; ++ch) {
         const auto angle = (word >> (7 * ch)) & 31;
         if (angle >= 24 || (ch == 3 && angle)) return false;
@@ -178,7 +178,8 @@ class LiveSettings {
         uint64_t scene = 0;
         if (settings[0] == 4) std::memcpy(&scene, &settings[18], sizeof(scene));
         if (!valid_scene(scene)) return;
-        const auto value = pack_settings(settings[1] != 0, static_cast<DWORD>(settings[2]), gains, strength);
+        const auto value = pack_settings(settings[1] != 0, static_cast<DWORD>(settings[2]), gains, strength) |
+            ((scene & (1ull << 60)) ? (1ull << 63) : 0ull);
         if (settings[0] >= 2) request_ack(reinterpret_cast<const BYTE*>(&settings[13]), value, scene);
         else cancel_ack();
         // One nonblocking read attempt on the audio owner: mixed snapshots
