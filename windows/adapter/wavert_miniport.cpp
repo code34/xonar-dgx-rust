@@ -293,6 +293,8 @@ static PCPROPERTY_ITEM g_DgxLevelProperties[] = {
     { &kDgxLevelsProperty, 0, PCPROPERTY_ITEM_FLAG_GET | PCPROPERTY_ITEM_FLAG_SET |
         PCPROPERTY_ITEM_FLAG_BASICSUPPORT, DgxLevelsProperty },
     { &kDgxLevelsProperty, 1, PCPROPERTY_ITEM_FLAG_GET |
+        PCPROPERTY_ITEM_FLAG_BASICSUPPORT, DgxLevelsProperty },
+    { &kDgxLevelsProperty, 2, PCPROPERTY_ITEM_FLAG_GET | PCPROPERTY_ITEM_FLAG_SET |
         PCPROPERTY_ITEM_FLAG_BASICSUPPORT, DgxLevelsProperty }
 };
 DEFINE_PCAUTOMATION_TABLE_PROP(g_DgxLevelsAutomation, g_DgxLevelProperties);
@@ -413,9 +415,10 @@ public:
     {
         if (KeGetCurrentIrql() != PASSIVE_LEVEL || !m_Context)
             return STATUS_INVALID_DEVICE_STATE;
-        if (!request->PropertyItem || request->PropertyItem->Id > 1)
+        if (!request->PropertyItem || request->PropertyItem->Id > 2)
             return STATUS_INVALID_PARAMETER;
         const bool snapshot = request->PropertyItem->Id == 1;
+        const bool micSource = request->PropertyItem->Id == 2;
         if (request->Verb & KSPROPERTY_TYPE_BASICSUPPORT) {
             if (request->ValueSize == 0) {
                 request->ValueSize = sizeof(ULONG);
@@ -432,13 +435,14 @@ public:
         const bool set = (request->Verb & KSPROPERTY_TYPE_SET) != 0;
         const bool get = (request->Verb & KSPROPERTY_TYPE_GET) != 0;
         if (set == get || (snapshot && set)) return STATUS_INVALID_DEVICE_REQUEST;
-        const ULONG needed = snapshot ? 8 * sizeof(ULONG) : (set ? 3 * sizeof(ULONG) : sizeof(ULONG));
+        const ULONG needed = snapshot ? 8 * sizeof(ULONG) :
+            (set && !micSource ? 3 * sizeof(ULONG) : sizeof(ULONG));
         if (!request->ValueSize) { request->ValueSize = needed; return STATUS_BUFFER_OVERFLOW; }
         if (!request->Value || request->ValueSize < needed) return STATUS_BUFFER_TOO_SMALL;
         ULONG values[3] = {};
         if (set) {
             RtlCopyMemory(values, request->Value, needed);
-            if (values[0] > 3 || values[1] > 48 || values[2] > 48)
+            if (micSource ? values[0] > 1 : (values[0] > 3 || values[1] > 48 || values[2] > 48))
                 return STATUS_INVALID_PARAMETER;
         }
         auto* context = m_Context;
@@ -446,7 +450,25 @@ public:
         NTSTATUS status = STATUS_DEVICE_NOT_READY;
         if (context->ResourcesValidated && context->HardwareReady &&
             context->PowerState == PowerDeviceD0 && context->InterruptState.HardwareAccessible) {
-            if (set) {
+            if (micSource) {
+                if (set) {
+                    // Do not change the analog input while a capture stream owns it.
+                    if (InterlockedCompareExchange(&context->CaptureStreamActive, 0, 0) != 0 &&
+                        values[0] != context->MicSource) {
+                        status = STATUS_DEVICE_BUSY;
+                    } else if (dgx_oxygen_select_mic(DgxBuildRegisterIo(context), values[0]) == 1) {
+                        context->MicSource = values[0];
+                        status = STATUS_SUCCESS;
+                    } else status = STATUS_IO_DEVICE_ERROR;
+                } else {
+                    const ULONG actual = dgx_oxygen_read_mic_source(DgxBuildRegisterIo(context));
+                    if (actual != MAXULONG) {
+                        RtlCopyMemory(request->Value, &actual, sizeof(actual));
+                        request->ValueSize = sizeof(actual);
+                        status = STATUS_SUCCESS;
+                    } else status = STATUS_IO_DEVICE_ERROR;
+                }
+            } else if (set) {
                 if (dgx_oxygen_set_levels(DgxBuildRegisterIo(context), values[0], values[1], values[2]) == 1) {
                     context->HeadphoneMode = values[0];
                     context->DacBalance = values[1];
@@ -479,7 +501,7 @@ public:
                     result[6] = static_cast<ULONG>(channels) | (static_cast<ULONG>(format) << 8) |
                         (static_cast<ULONG>(function) << 16) | (static_cast<ULONG>(misc) << 24);
                     result[7] = context->HeadphoneMode | (context->DacBalance << 8) |
-                        (context->MicGain << 16);
+                        (context->MicGain << 16) | (context->MicSource << 24);
                     RtlCopyMemory(request->Value, result, sizeof(result));
                     request->ValueSize = sizeof(result);
                     status = STATUS_SUCCESS;
@@ -982,7 +1004,7 @@ STDMETHODIMP_(NTSTATUS) DgxWaveMiniport::Init(
 
     const ULONG initializeResult =
         dgx_oxygen_initialize(DgxBuildRegisterIo(m_Context), m_Context->HeadphoneMode,
-                              m_Context->DacBalance, m_Context->MicGain);
+                              m_Context->DacBalance, m_Context->MicGain, m_Context->MicSource);
     if (initializeResult != 1) {
         DgxDisconnectInterruptSync(&m_Context->InterruptSync, &m_Context->InterruptState);
         m_UnknownAdapter->Release();
