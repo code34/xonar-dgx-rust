@@ -285,8 +285,8 @@ public sealed class DgxMeterDisplay : Control {
                 (limiter?"LIMITEUR ACTIF   ":"Limiteur inactif   ")+(near?"PLEINE ÉCHELLE SORTIE":"Marge mesurée"),3,91,limiter||near?amber:teal);
             return;
         }
-        // Real pre-DSP channel activity, not estimated source locations.
-        TextAt(g,active?"ENTRÉE APO • "+channels+" canaux (max. par flux)":"ENTRÉE APO • aucune mesure récente",3,0,ink);
+        // Measured virtual speaker activity after expansion, before HRTF.
+        TextAt(g,active?"SCÈNE DSP • "+channels+" canaux (max. par flux)":"SCÈNE DSP • aucune mesure récente",3,0,ink);
         float cx=Width*0.34f,cy=Height*0.52f,r=Math.Min(Height*0.27f,Width*0.22f);
         using(var p=new Pen(dim,1)) { g.DrawEllipse(p,cx-r,cy-r,r*2,r*2); g.DrawEllipse(p,cx-r/2,cy-r/2,r,r); }
         string[] labels={"FL","FR","C","LFE","BL","BR","SL","SR"};
@@ -661,7 +661,7 @@ $page = $pages['Scène']
 $spatialDisplay = Add-Label ($currentSpatial.ToString() + ' %') 550 105 136 32 16 $accent
 $spatial = Add-Track 28 142 658 52 0 100 $currentSpatial 25
 $spatial.Add_ValueChanged({ $spatialDisplay.Text = $spatial.Value.ToString() + ' %' })
-[void](Add-Label '100 % : HRTF et acoustique de pièce. 0 % : son sans spatialisation. Direct ignore ces réglages.' 32 204 655 46 10 $muted)
+[void](Add-Label '100 % : HRTF. 0 % : mixage sans HRTF. La pièce reste indépendante. Direct ignore les deux.' 32 204 655 46 10 $muted)
 [void](Add-Label 'Acoustique de pièce (modèle indépendant)' 32 259 650 26 12)
 $roomBox = Add-Combo 32 289 655
 [void]$roomBox.Items.AddRange([object[]]@('Sans pièce','Petite pièce amortie','Pièce moyenne','Grande pièce'))
@@ -678,7 +678,7 @@ $sceneEnable.Size = New-Object Drawing.Size(650,30)
 $sceneEnable.Checked = (($currentScene -shr 56) -band 1) -ne 0
 $page.Controls.Add($sceneEnable)
 $sceneExpand = New-Object Windows.Forms.CheckBox
-$sceneExpand.Text = 'Expansion de la paire avant vers 7.1'
+$sceneExpand.Text = 'Expansion de la paire avant vers 7.1 (indépendante du Shifter)'
 $sceneExpand.Location = New-Object Drawing.Point(32,146)
 $sceneExpand.Size = New-Object Drawing.Size(650,30)
 $sceneExpand.Checked = (($currentScene -shr 57) -band 1) -ne 0
