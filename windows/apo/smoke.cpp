@@ -304,7 +304,17 @@ int wmain(int argc, wchar_t** argv) {
             samples[0]=0.25f;
             rt->APOProcess(1,si,1,so);
         }
-        if (channels == 2) CHECK(result[0] == 0.25f && result[1] == 0.0f);
+        // Default surround now spatializes native stereo. A left-channel
+        // impulse must reach both ears rather than pass through unchanged.
+        if (channels == 2) {
+            double left = 0.0, right = 0.0;
+            for (UINT32 i=0; i<96; ++i) {
+                left += double(result[i*outputChannels])*result[i*outputChannels];
+                right += double(result[i*outputChannels+1])*result[i*outputChannels+1];
+            }
+            CHECK(left > 0.0 && right > 0.0);
+            CHECK(result[0] != 0.25f || result[1] != 0.0f || right > 0.0);
+        }
         std::memcpy(reference, result, sizeof(result));
         CHECK(SUCCEEDED(apo->Reset()));
         rt->APOProcess(1, si, 1, so);
