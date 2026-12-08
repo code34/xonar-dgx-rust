@@ -168,8 +168,8 @@ impl SpeakerShifter {
             }
             for (row, value) in dest.iter_mut().enumerate() {
                 *value = source.iter().zip(self.current[row].iter())
-                    .map(|(&x, &w)| if x.is_finite() { x.clamp(-1.0, 1.0) * w } else { 0.0 })
-                    .sum::<f32>().clamp(-1.0, 1.0);
+                    .map(|(&x, &w)| if x.is_finite() { f64::from(x) * f64::from(w) } else { 0.0 })
+                    .sum::<f64>().clamp(-f64::from(f32::MAX), f64::from(f32::MAX)) as f32;
             }
         }
         true
@@ -224,6 +224,16 @@ mod tests {
         assert!(shifter.update(0));
         shifter.reset();
         assert!(shifter.bypass());
+    }
+
+    #[test]
+    fn intermediate_matrix_preserves_float_headroom() {
+        let mut shifter=SpeakerShifter::new(8).unwrap();
+        assert!(shifter.update(EXPAND));
+        shifter.reset();
+        let mut out=[0.0;8];
+        assert!(shifter.process(&[1.25,-1.5,0.0,0.0,0.0,0.0,0.0,0.0],&mut out));
+        assert_eq!(&out[..2], &[1.25,-1.5]);
     }
 
     #[test]
