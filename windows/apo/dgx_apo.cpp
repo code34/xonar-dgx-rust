@@ -240,7 +240,7 @@ public:
     void measure(const float* input, const float* output, UINT32 n, UINT32 ch, UINT32 limited, DgxContext* context) noexcept {
         float virtual_peaks[8]{};
         const UINT32 virtual_channels = dgx_apo_scene_peaks(context, virtual_peaks);
-        float quality[2]{};
+        float quality[3]{};
         dgx_apo_quality_metrics(context, quality);
         meters_.sample(input, output, n, ch, limited, virtual_peaks, virtual_channels, quality);
     }
