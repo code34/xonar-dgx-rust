@@ -385,7 +385,7 @@ $currentBands = [int[]]::new(10)
 $currentSpatial = 100
 $currentScene = [uint64]0
 function Test-SceneWord([uint64]$word) {
-    if (($word -shr 62) -ne 0) { return $false }
+    if (($word -shr 63) -ne 0) { return $false }
     for ($i=0; $i -lt 8; $i++) {
         $angle = ($word -shr (7*$i)) -band 31
         if ($angle -ge 24 -or ($i -eq 3 -and $angle -ne 0)) { return $false }
@@ -733,7 +733,11 @@ $precisionRoom.Location = New-Object Drawing.Point(32,326)
 $precisionRoom.Size = New-Object Drawing.Size(655,26)
 $precisionRoom.Checked = (($currentScene -shr 61) -band 1) -ne 0
 $page.Controls.Add($precisionRoom)
-$sceneMeter = Add-Meter 2 32 357 655 253
+[void](Add-Label 'Profil anatomique HRTF (comparaison à chaud)' 32 355 650 25 10 $muted)
+$hrtfProfile = Add-Combo 32 382 655
+[void]$hrtfProfile.Items.AddRange([object[]]@('D1 - Neumann KU100','D2 - KEMAR'))
+$hrtfProfile.SelectedIndex = [int](($currentScene -shr 62) -band 1)
+$sceneMeter = Add-Meter 2 32 418 655 205
 
 $page = $pages['Enceintes']
 [void](Add-Label 'Enceintes virtuelles' 30 23 650 38 25)
@@ -822,6 +826,7 @@ function Get-SceneWord {
     $word = $word -bor ([uint64]$roomBox.SelectedIndex -shl 58)
     if (-not $limiterCheck.Checked) { $word = $word -bor ([uint64]1 -shl 60) }
     if ($precisionRoom.Checked) { $word = $word -bor ([uint64]1 -shl 61) }
+    if ($hrtfProfile.SelectedIndex -eq 1) { $word = $word -bor ([uint64]1 -shl 62) }
     if (-not (Test-SceneWord $word)) { throw 'Configuration des enceintes invalide.' }
     return [uint64]$word
 }
