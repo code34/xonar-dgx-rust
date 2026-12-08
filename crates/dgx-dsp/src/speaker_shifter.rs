@@ -37,18 +37,23 @@ fn expansion(channels: usize, word: u64) -> Matrix {
     if channels != 8 || word & EXPAND == 0 {
         return m;
     }
-    m[0][0] = 0.5;
-    m[1][1] = 0.5;
+    // Retain full front amplitude. Use convex rows for derived channels
+    // so enabling expansion alone does not attenuate the entire scene.
+    m[2][2] = 0.6;
     m[2][0] = 0.2;
     m[2][1] = 0.2;
-    m[4][0] = 0.1;
-    m[4][1] = -0.1;
-    m[5][0] = -0.1;
-    m[5][1] = 0.1;
-    m[6][0] = 0.05;
-    m[6][1] = -0.05;
-    m[7][0] = -0.05;
-    m[7][1] = 0.05;
+    m[4][4] = 0.7;
+    m[4][0] = 0.15;
+    m[4][1] = -0.15;
+    m[5][5] = 0.7;
+    m[5][0] = -0.15;
+    m[5][1] = 0.15;
+    m[6][6] = 0.8;
+    m[6][0] = 0.1;
+    m[6][1] = -0.1;
+    m[7][7] = 0.8;
+    m[7][0] = -0.1;
+    m[7][1] = 0.1;
     m
 }
 
@@ -231,6 +236,7 @@ mod tests {
         assert!(shifter.process(&[0.6, -0.2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], &mut out));
         for ch in [0,1,2,4,5,6,7] { assert!(out[ch].abs() > 0.001); }
         assert_eq!(out[3], 0.0);
+        assert!((out[0]-0.6).abs()<1e-6 && (out[1]+0.2).abs()<1e-6);
     }
 
     #[test]
