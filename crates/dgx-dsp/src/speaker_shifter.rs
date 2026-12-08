@@ -57,7 +57,10 @@ fn matrix(channels: usize, word: u64) -> Option<Matrix> {
         return None;
     }
     if word & ENABLE == 0 {
-        return Some(identity(channels));
+        let mut m = expansion(channels, word);
+        let bound = m.iter().map(|row| row.iter().map(|x| x.abs()).sum::<f32>()).fold(1.0, f32::max);
+        for value in m.iter_mut().flatten() { *value /= bound; }
+        return Some(m);
     }
     let anchors: &[(usize, i32)] = if channels == 6 { &ANGLES_51 } else { &ANGLES_71 };
     let mut shifted = [[0.0; 8]; 8];
@@ -132,7 +135,7 @@ impl SpeakerShifter {
     }
 
     pub fn bypass(&self) -> bool {
-        self.remaining == 0 && self.word & ENABLE == 0
+        self.remaining == 0 && self.word & (ENABLE | EXPAND) == 0
     }
 
     pub fn reset(&mut self) {
@@ -216,6 +219,18 @@ mod tests {
         assert!(shifter.update(0));
         shifter.reset();
         assert!(shifter.bypass());
+    }
+
+    #[test]
+    fn expansion_is_independent_of_position_switch() {
+        let mut shifter = SpeakerShifter::new(8).unwrap();
+        assert!(shifter.update(EXPAND));
+        shifter.reset();
+        assert!(!shifter.bypass());
+        let mut out = [0.0; 8];
+        assert!(shifter.process(&[0.6, -0.2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], &mut out));
+        for ch in [0,1,2,4,5,6,7] { assert!(out[ch].abs() > 0.001); }
+        assert_eq!(out[3], 0.0);
     }
 
     #[test]
