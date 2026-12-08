@@ -82,7 +82,7 @@ uint64_t pack_settings(bool direct, DWORD db, const float (&gains)[10], DWORD st
 }
 
 bool valid_scene(uint64_t word) noexcept {
-    if (word >> 62) return false;
+    if (word >> 63) return false;
     for (unsigned ch = 0; ch < 8; ++ch) {
         const auto angle = (word >> (7 * ch)) & 31;
         if (angle >= 24 || (ch == 3 && angle)) return false;
@@ -519,6 +519,11 @@ public:
         context_ = dgx_apo_create(48000, ch, a.dwChannelMask, cap, profile, size, flat, 0.0f);
         diagnostic(L"Lock DSP create return", context_ ? S_OK : E_FAIL, ch, cap);
         if (!context_) return diagnostic(L"Lock DSP creation", E_FAIL, ch, outputCh);
+        const auto* alternate = ch == 6 ? kProfile51D2 : kProfile71D2;
+        const size_t alternateSize = ch == 6 ? sizeof(kProfile51D2) : sizeof(kProfile71D2);
+        if (dgx_apo_prepare_alternate(context_, alternate, alternateSize) != 0) {
+            clear(); return diagnostic(L"Lock alternate HRTF preparation", E_FAIL);
+        }
         const bool watching = settings_.start(initial);
         uint64_t control = initial, scene = 0;
         (void)settings_.snapshot(control, scene);
