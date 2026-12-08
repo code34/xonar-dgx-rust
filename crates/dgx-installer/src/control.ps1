@@ -200,13 +200,13 @@ public sealed class DgxMeterSession : IDisposable {
                 lockSecurity.AddAccessRule(new MutexAccessRule(identity, MutexRights.Synchronize | MutexRights.Modify, AccessControlType.Allow));
             }
             bool created;
-            mutex = new Mutex(false, "Global\\DgxMeterLockV2-" + suffix, out created, lockSecurity);
+            mutex = new Mutex(false, "Global\\DgxMeterLockV3-" + suffix, out created, lockSecurity);
             if (!created) throw new InvalidOperationException("Meter mutex already exists.");
-            map = MemoryMappedFile.CreateNew("Global\\DgxMetersV2-" + suffix, 80,
+            map = MemoryMappedFile.CreateNew("Global\\DgxMetersV3-" + suffix, 96,
                 MemoryMappedFileAccess.ReadWrite, MemoryMappedFileOptions.None,
                 security, HandleInheritability.None);
-            view = map.CreateViewAccessor(0, 80, MemoryMappedFileAccess.ReadWrite);
-            view.Write(76, Environment.TickCount);
+            view = map.CreateViewAccessor(0, 96, MemoryMappedFileAccess.ReadWrite);
+            view.Write(92, Environment.TickCount);
         } catch { Dispose(); throw; }
     }
     public int[] ReadAndReset() {
@@ -215,10 +215,10 @@ public sealed class DgxMeterSession : IDisposable {
             try { held = mutex.WaitOne(0); }
             catch (AbandonedMutexException) { held = true; }
             if (!held) return null;
-            var data = new int[19];
+            var data = new int[23];
             view.ReadArray(0, data, 0, data.Length);
-            for (int i=0;i<19;i++) view.Write(i*4,0);
-            view.Write(76,Environment.TickCount);
+            for (int i=0;i<23;i++) view.Write(i*4,0);
+            view.Write(92,Environment.TickCount);
             return data;
         } finally { if (held) mutex.ReleaseMutex(); }
     }
@@ -271,7 +271,7 @@ public sealed class DgxChild : IDisposable {
 }
 public sealed class DgxMeterDisplay : Control {
     readonly int style;
-    int[] data = new int[19];
+    int[] data = new int[23];
     double mic = -1, win = -1;
     double[] hold = new double[2];
     bool limiter, near;
@@ -290,7 +290,7 @@ public sealed class DgxMeterDisplay : Control {
     public void UpdateLevels(int[] values,double capture,double render) {
         int now=Environment.TickCount;
         mic=capture; win=render;
-        if (values!=null && values.Length==19) {
+        if (values!=null && values.Length==23) {
             data=values;
             if (values[15]>0) { lastLive=now; channels=values[14]; }
             if (values[12]>0) lastLimit=now;
@@ -839,7 +839,19 @@ $page = $pages['Système']
 $sound = Add-Button 'Périphériques audio' 32 226 208
 $sound.Add_Click({ Start-Process -FilePath "$env:SystemRoot\System32\control.exe" -ArgumentList 'mmsys.cpl' })
 [void](Add-Label 'Temps réel' 32 286 650 26 12)
-[void](Add-Label 'Mesures optionnelles : atomiques privées dans APOProcess, publication hors temps réel. Aucun échantillon transmis. La latence physique reste à mesurer.' 32 318 654 58 10 $muted)
+$timingLabel = Add-Label 'APO : aucune mesure de durée disponible.' 32 318 654 58 10 $muted
+$script:timingMax = 0
+$script:timingRatio = 0
+$script:timingOver = $false
+$script:timingError = $false
+$resetTiming = Add-Button 'Réinitialiser mesures' 320 384 272 32
+$resetTiming.Add_Click({
+    $script:timingMax = 0
+    $script:timingRatio = 0
+    $script:timingOver = $false
+    $script:timingError = $false
+    $timingLabel.Text = 'APO : en attente de nouvelles mesures.'
+})
 $diag = Add-Button 'Lire le codec' 32 384 218 32
 $diag.Add_Click({
     try {
@@ -1043,6 +1055,13 @@ $meterTimer.Add_Tick({
                 $render = [double]::Parse($Matches[1],[Globalization.CultureInfo]::InvariantCulture)
                 $capture = [double]::Parse($Matches[2],[Globalization.CultureInfo]::InvariantCulture)
             }
+        }
+        if ($null -ne $data -and $data.Length -eq 23 -and $data[19] -gt 0) {
+            $script:timingMax = [Math]::Max($script:timingMax,$data[19])
+            $script:timingRatio = [Math]::Max($script:timingRatio,$data[20])
+            $script:timingOver = $script:timingOver -or ($data[21] -ne 0)
+            $script:timingError = $script:timingError -or ($data[22] -ne 0)
+            $timingLabel.Text = ('APO : maximum {0} µs ; {1:0.0} % de la durée du bloc.' -f $script:timingMax,($script:timingRatio/10)) + [Environment]::NewLine + ('Dépassement observé : {0} ; erreur DSP : {1}.' -f $(if ($script:timingOver) {'oui'} else {'non'}),$(if ($script:timingError) {'oui'} else {'non'}))
         }
         $outputMeter.UpdateLevels($data,$capture,$render)
         $micMeter.UpdateLevels($data,$capture,$render)
