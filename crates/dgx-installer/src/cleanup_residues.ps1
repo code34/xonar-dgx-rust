@@ -212,7 +212,7 @@ try {
     $audio = $settings.OpenSubKey('SOFTWARE\code34\XonarDgxRust',$true)
     if ($null -ne $audio) {
         try {
-            foreach ($name in @('MakeupGainDb','HeadphoneMode','EqBands','DirectStereo','MicGainCode','DacBalanceCode','LiveDspSettings','MeterToken')) { $audio.DeleteValue($name,$false) }
+            foreach ($name in @('MakeupGainDb','HeadphoneMode','EqBands','DirectStereo','MicGainCode','MicSource','DacBalanceCode','LiveDspSettings','MeterToken')) { $audio.DeleteValue($name,$false) }
         } finally { $audio.Dispose() }
     }
 } finally { $settings.Dispose() }
