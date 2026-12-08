@@ -737,7 +737,13 @@ $page.Controls.Add($precisionRoom)
 $hrtfProfile = Add-Combo 32 382 655
 [void]$hrtfProfile.Items.AddRange([object[]]@('D1 - Neumann KU100','D2 - KEMAR'))
 $hrtfProfile.SelectedIndex = [int](($currentScene -shr 62) -band 1)
-$sceneMeter = Add-Meter 2 32 418 655 205
+$sceneExpand = New-Object Windows.Forms.CheckBox
+$sceneExpand.Text = 'Expansion adaptative stéréo vers 7.1 (indépendante du Shifter)'
+$sceneExpand.Location = New-Object Drawing.Point(32,420)
+$sceneExpand.Size = New-Object Drawing.Size(655,26)
+$sceneExpand.Checked = (($currentScene -shr 57) -band 1) -ne 0
+$page.Controls.Add($sceneExpand)
+$sceneMeter = Add-Meter 2 32 450 655 173
 
 $page = $pages['Enceintes']
 [void](Add-Label 'Enceintes virtuelles' 30 23 650 38 25)
@@ -748,12 +754,6 @@ $sceneEnable.Location = New-Object Drawing.Point(32,108)
 $sceneEnable.Size = New-Object Drawing.Size(650,30)
 $sceneEnable.Checked = (($currentScene -shr 56) -band 1) -ne 0
 $page.Controls.Add($sceneEnable)
-$sceneExpand = New-Object Windows.Forms.CheckBox
-$sceneExpand.Text = 'Expansion adaptative stéréo vers 7.1 (indépendante du Shifter)'
-$sceneExpand.Location = New-Object Drawing.Point(32,146)
-$sceneExpand.Size = New-Object Drawing.Size(650,30)
-$sceneExpand.Checked = (($currentScene -shr 57) -band 1) -ne 0
-$page.Controls.Add($sceneExpand)
 [void](Add-Label 'Canal à déplacer' 32 191 650 26 12)
 $sceneSpeaker = Add-Combo 32 222 655
 [void]$sceneSpeaker.Items.AddRange([object[]]@('Avant gauche (FL)','Avant droite (FR)','Centre (FC)','Caisson (LFE)','Arrière gauche (BL)','Arrière droite (BR)','Latéral gauche (SL)','Latéral droite (SR)'))
@@ -812,7 +812,6 @@ $rotateRight.Add_Click({
 $resetScene.Add_Click({
     $script:sceneAngles = [int[]]::new(8)
     $script:sceneDistances = [int[]]::new(8)
-    $sceneExpand.Checked = $false
     Update-SceneEditor
 })
 function Get-SceneWord {
@@ -830,7 +829,7 @@ function Get-SceneWord {
     if (-not (Test-SceneWord $word)) { throw 'Configuration des enceintes invalide.' }
     return [uint64]$word
 }
-[void](Add-Label 'Appliquer : transition à chaud. Positif = rotation vers la gauche. En mode Direct, le Shifter est sans effet. Expansion stéréo vers enceintes virtuelles, sans création de LFE.' 32 510 655 94 10 $muted)
+[void](Add-Label 'Appliquer : transition à chaud. Positif = rotation vers la gauche. En mode Direct, le Shifter est sans effet. L''expansion adaptative se règle dans Scène, indépendamment du Shifter.' 32 510 655 94 10 $muted)
 
 $page = $pages['Système']
 [void](Add-Label 'Système' 30 23 650 38 25)
