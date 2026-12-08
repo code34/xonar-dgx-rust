@@ -8,6 +8,7 @@ use dgx_dsp::{
     speaker_shifter::{valid_scene, SpeakerShifter},
     room::Room,
     true_peak::TruePeak,
+    adaptive_expansion::AdaptiveExpansion,
     OutputStage,
 };
 use std::{mem, ptr, slice};
@@ -30,6 +31,8 @@ pub struct DgxContext {
     scene_word: u64,
     scene_scratch: Vec<f32>,
     stereo_scratch: Vec<f32>,
+    adaptive: AdaptiveExpansion,
+    expansion_scratch: Vec<f32>,
     room: Room,
     meter_scene: bool,
     scene_peaks: [f32; 8],
@@ -444,6 +447,12 @@ pub unsafe extern "C" fn dgx_apo_create(
         if stereo_scratch.try_reserve_exact(count).is_err() { return ptr::null_mut(); }
         stereo_scratch.resize(count, 0.0);
     }
+    let mut expansion_scratch=Vec::new();
+    if render_channels==8 {
+        let count=max_frames as usize*8;
+        if expansion_scratch.try_reserve_exact(count).is_err(){return ptr::null_mut();}
+        expansion_scratch.resize(count,0.0);
+    }
     let Some(room) = Room::new() else { return ptr::null_mut(); };
     let mut scene_scratch = Vec::new();
     if scene.is_some() {
@@ -471,6 +480,8 @@ pub unsafe extern "C" fn dgx_apo_create(
         scene_word: 0,
         scene_scratch,
         stereo_scratch,
+        adaptive: AdaptiveExpansion::new(),
+        expansion_scratch,
         room,
         meter_scene: false,
         scene_peaks: [0.0; 8],
@@ -594,7 +605,7 @@ pub unsafe extern "C" fn dgx_apo_update_scene(context: *mut DgxContext, word: u6
     let target=if word & (1<<62)!=0 { 1.0 } else { 0.0 };
     if target!=0.0 && ctx.alternate.is_none() { return -1; }
     if let Some(scene) = &mut ctx.scene {
-        if !scene.update(word & SPEAKER_MASK) {
+        if !scene.update(word & SPEAKER_MASK & !(1<<57)) {
             return -1;
         }
     }
@@ -610,6 +621,7 @@ pub unsafe extern "C" fn dgx_apo_update_scene(context: *mut DgxContext, word: u6
             ctx.profile_warm=512;
         } else { ctx.profile_warm=0; }
     }
+    ctx.adaptive.set_enabled(!ctx.expansion_scratch.is_empty() && word & (1<<57)!=0);
     ctx.scene_word = word;
     0
 }
@@ -624,7 +636,7 @@ pub unsafe extern "C" fn dgx_apo_scene_settled(context: *const DgxContext) -> u6
         return u64::MAX;
     }
     let ctx = unsafe { &*context };
-    if ctx.profile_warm!=0 || ctx.profile_ramp!=0 || !ctx.room.settled() || ctx.scene.as_ref().is_some_and(|scene| scene.settled().is_none()) {
+    if ctx.profile_warm!=0 || ctx.profile_ramp!=0 || !ctx.adaptive.settled() || !ctx.room.settled() || ctx.scene.as_ref().is_some_and(|scene| scene.settled().is_none()) {
         u64::MAX
     } else {
         ctx.scene_word
@@ -733,18 +745,23 @@ pub unsafe extern "C" fn dgx_apo_process(
             }
             &scratch[..]
         } else { input };
+        let expanded_input=if !ctx.adaptive.bypass() && dsp.channels()==8 {
+            let scratch=&mut ctx.expansion_scratch[..render_input.len()];
+            if !ctx.adaptive.process(render_input,scratch){return -1;}
+            &scratch[..]
+        } else { render_input };
         let spatial_input = if let Some(scene) = &mut ctx.scene {
             if scene.bypass() {
-                render_input
+                expanded_input
             } else {
-                let scratch = &mut ctx.scene_scratch[..render_input.len()];
-                if !scene.process(render_input, scratch) {
+                let scratch = &mut ctx.scene_scratch[..expanded_input.len()];
+                if !scene.process(expanded_input, scratch) {
                     return -1;
                 }
                 scratch
             }
         } else {
-            render_input
+            expanded_input
         };
         if ctx.meter_scene {
             let n = dsp.channels();
@@ -845,6 +862,7 @@ pub unsafe extern "C" fn dgx_apo_reset(context: *mut DgxContext) -> i32 {
         scene.reset();
     }
     ctx.room.reset();
+    ctx.adaptive.reset();
     ctx.true_peak.reset();
     ctx.measured_true_peak=0.0;
     if let Some(eq) = &mut ctx.eq {
