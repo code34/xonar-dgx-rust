@@ -453,9 +453,11 @@ public:
             if (micSource) {
                 if (set) {
                     // Do not change the analog input while a capture stream owns it.
-                    if (InterlockedCompareExchange(&context->CaptureStreamActive, 0, 0) != 0 &&
-                        values[0] != context->MicSource) {
-                        status = STATUS_DEVICE_BUSY;
+                    if (InterlockedCompareExchange(&context->CaptureStreamActive, 0, 0) != 0) {
+                        // A readback is permitted, but never write the mux during capture.
+                        const ULONG actual = dgx_oxygen_read_mic_source(DgxBuildRegisterIo(context));
+                        status = actual == values[0] ? STATUS_SUCCESS : STATUS_DEVICE_BUSY;
+                        if (NT_SUCCESS(status)) context->MicSource = values[0];
                     } else if (dgx_oxygen_select_mic(DgxBuildRegisterIo(context), values[0]) == 1) {
                         context->MicSource = values[0];
                         status = STATUS_SUCCESS;
