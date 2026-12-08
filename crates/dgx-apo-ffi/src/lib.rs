@@ -168,7 +168,7 @@ struct LiveDsp {
     ramp: u32,
     limiter: f32,
     hold: u32,
-    multichannel: bool,
+    downmix_guard: bool,
     direct_mix: f32,
     target_direct_mix: f32,
     active: bool,
@@ -205,7 +205,7 @@ impl LiveDsp {
             ramp: 0,
             limiter: 1.0,
             hold: 0,
-            multichannel: channels > 2,
+            downmix_guard: false,
             direct_mix: 1.0 - config.strength,
             target_direct_mix: 1.0 - config.strength,
             active,
@@ -258,7 +258,7 @@ impl LiveDsp {
 
     fn bypass(&self) -> bool {
         // Even at neutral settings, a 5.1/7.1 matrix can exceed full scale.
-        !self.multichannel && !self.active && !self.eq.is_transitioning()
+        !self.downmix_guard && !self.active && !self.eq.is_transitioning()
             && self.ramp == 0 && self.limiter >= 0.99999
     }
 
@@ -270,6 +270,7 @@ impl LiveDsp {
         self.ramp = 0;
         self.limiter = 1.0;
         self.hold = 0;
+        self.downmix_guard = false;
         self.direct_mix = self.target_direct_mix;
         self.limited_frames = 0;
         self.block_reduction = 0.0;
@@ -278,6 +279,8 @@ impl LiveDsp {
     // Mix in a conventional non-spatial downmix, keeping the binaural history
     // running. The same 10 ms control ramp is used in both paths.
     fn mix_direct(&mut self, input: &[f32], output: &mut [[f32; 2]], channels: usize) {
+        // Latch for the whole block: the dry ramp may reach zero halfway through it.
+        self.downmix_guard = channels > 2 && (self.direct_mix != 0.0 || self.target_direct_mix != 0.0);
         // Restore measured frontal reference level with one fixed scalar.
         // Direct remains independent; no per-ear or per-content normalization.
         for frame in output.iter_mut() {
@@ -332,7 +335,7 @@ impl LiveDsp {
                 *frame = [0.0; 2];
                 continue;
             }
-            let protect = self.active || transitioning || room_active || self.multichannel;
+            let protect = self.active || transitioning || room_active || self.downmix_guard;
             let peak = frame[0].abs().max(frame[1].abs()) * self.gain;
             let ceiling = if room_active { self.ceiling.min(StereoMakeup::CEILING) } else { self.ceiling };
             let target = if protect && peak > ceiling {
@@ -1141,8 +1144,9 @@ mod tests {
                 let out = downmix(&frame);
                 assert!(out[0] > 0.0 || out[1] > 0.0);
             }
-            let mut out = [downmix(&vec![1.0; channels])];
+            let mut out = [[0.0; 2]];
             let mut live = LiveDsp::new(channels, packed([0; 10], 0, true), 1.0).unwrap();
+            live.mix_direct(&vec![1.0; channels], &mut out, channels);
             live.process(&mut out);
             assert!(out[0].iter().all(|v| (v - 1.0).abs() < 1e-6));
         }
@@ -1175,6 +1179,18 @@ mod tests {
         let mut output = [[0.10, -0.02]];
         direct.mix_direct(&[1e-9, -1e-9, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], &mut output, 8);
         assert_eq!(output, [[1e-9, -1e-9]]);
+    }
+
+    #[test]
+    fn dry_overload_guard_does_not_change_fully_wet_path() {
+        let settings = packed([0; 10], 0, false); // 100% HRTF
+        let mut live = LiveDsp::new(8, settings, 1.0).unwrap();
+        let mut output = [[1.10, -0.02]];
+        live.mix_direct(&[1.0; 8], &mut output, 8);
+        live.process(&mut output);
+        // The FFI's final saturation boundary still protects full scale.
+        assert_eq!(output, [[1.10, -0.02]]);
+        assert!(live.bypass());
     }
 
     #[test]
