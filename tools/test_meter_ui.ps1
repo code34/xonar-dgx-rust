@@ -16,6 +16,8 @@ foreach ($kind in 0..2) {
     try {
         $meter.UpdateLevels($data,0.2,0.3)
         $meter.DrawToBitmap($bitmap,(New-Object Drawing.Rectangle(0,0,655,350)))
+        $meter.English=$true
+        $meter.DrawToBitmap($bitmap,(New-Object Drawing.Rectangle(0,0,655,350)))
         $meter.UpdateLevels($null,-1,-1)
     } finally { $bitmap.Dispose(); $meter.Dispose() }
 }
