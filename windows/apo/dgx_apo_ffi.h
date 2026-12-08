@@ -17,6 +17,7 @@ int32_t dgx_apo_process(DgxContext* context, const float* input, float* output,
 int32_t dgx_apo_reset(DgxContext* context);
 // Non-real-time configuration and telemetry; exclusive context ownership.
 int32_t dgx_apo_set_makeup_gain(DgxContext* context, float db);
+int32_t dgx_apo_prepare_alternate(DgxContext* context, const uint8_t* profile, size_t profile_len);
 int32_t dgx_apo_enable_live(DgxContext* context, uint64_t packed);
 int32_t dgx_apo_update_live(DgxContext* context, uint64_t packed);
 // Audio owner only, after a successful non-empty block. UINT64_MAX if not settled.
