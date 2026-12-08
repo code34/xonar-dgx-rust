@@ -6,6 +6,7 @@ use dgx_dsp::{
     pipeline::SurroundLayout,
     prepared::{PreparedHeadphone, PROFILE_BYTES},
     speaker_shifter::{valid_scene, SpeakerShifter},
+    room::Room,
     OutputStage,
 };
 use std::{mem, ptr, slice};
@@ -21,6 +22,8 @@ pub struct DgxContext {
     scene: Option<SpeakerShifter>,
     scene_word: u64,
     scene_scratch: Vec<f32>,
+    stereo_scratch: Vec<f32>,
+    room: Room,
 }
 
 // Linked sample-peak protection, no lookahead or processing allocations.
@@ -162,7 +165,7 @@ impl LiveDsp {
         let gain_table = core::array::from_fn(|i| 10.0_f32.powf((i as f32 - 120.0) / 20.0));
         let active = config.db != 0
             || config.bands != [0; 10]
-            || (channels > 2 && packed & (1 << 55) == 0 && front_reference_gain > 1.0);
+            || (packed & (1 << 55) == 0 && front_reference_gain > 1.0);
         let gain = gain_table[120 + config.db - bank.headroom_db(config.bands)?];
         let ceiling = if active { StereoMakeup::CEILING } else { 1.0 };
         Some(Self {
@@ -209,7 +212,7 @@ impl LiveDsp {
         }
         self.active = config.db != 0
             || config.bands != [0; 10]
-            || (channels > 2 && packed & (1 << 55) == 0 && self.front_reference_gain > 1.0);
+            || (packed & (1 << 55) == 0 && self.front_reference_gain > 1.0);
         let Some(headroom) = self.bank.headroom_db(config.bands) else {
             return false;
         };
@@ -330,6 +333,7 @@ fn downmix(frame: &[f32]) -> [f32; 2] {
             0.0
         }
     };
+    if frame.len() == 2 { return [clean(0), clean(1)]; }
     let center = SURROUND * clean(2) + 0.5 * clean(3);
     let mut left = clean(0) + center + SURROUND * clean(4);
     let mut right = clean(1) + center + SURROUND * clean(5);
@@ -380,13 +384,15 @@ pub unsafe extern "C" fn dgx_apo_create(
         return ptr::null_mut();
     };
     let eq = gains.iter().any(|&db| db != 0.0).then(|| Box::new(eq));
-    let dsp = if channels == 2 && mask == 3 {
-        None
+    let native_stereo = channels == 2 && mask == 3;
+    let dsp = if native_stereo && profile.is_null() && profile_len == 0 {
+        None // legacy standalone stereo-only callers
     } else {
         if profile_len != PROFILE_BYTES || profile.is_null() {
             return ptr::null_mut();
         }
-        let Some(layout) = SurroundLayout::from_windows_mask(channels as usize, mask) else {
+        let layout = if native_stereo { Some(SurroundLayout::SevenOne) } else { SurroundLayout::from_windows_mask(channels as usize, mask) };
+        let Some(layout) = layout else {
             return ptr::null_mut();
         };
         let profile = unsafe { slice::from_raw_parts(profile, profile_len) };
@@ -397,10 +403,18 @@ pub unsafe extern "C" fn dgx_apo_create(
         Some(dsp)
     };
     let makeup = eq.as_ref().and_then(|_| StereoMakeup::new(0.0));
-    let scene = SpeakerShifter::new(channels as usize);
+    let render_channels = if native_stereo && dsp.is_some() { 8 } else { channels as usize };
+    let scene = SpeakerShifter::new(render_channels);
+    let mut stereo_scratch = Vec::new();
+    if native_stereo && dsp.is_some() {
+        let count = max_frames as usize * 8;
+        if stereo_scratch.try_reserve_exact(count).is_err() { return ptr::null_mut(); }
+        stereo_scratch.resize(count, 0.0);
+    }
+    let Some(room) = Room::new() else { return ptr::null_mut(); };
     let mut scene_scratch = Vec::new();
     if scene.is_some() {
-        let count = max_frames as usize * channels as usize;
+        let count = max_frames as usize * render_channels;
         if scene_scratch.try_reserve_exact(count).is_err() {
             return ptr::null_mut();
         }
@@ -417,6 +431,8 @@ pub unsafe extern "C" fn dgx_apo_create(
         scene,
         scene_word: 0,
         scene_scratch,
+        stereo_scratch,
+        room,
     }))
 }
 
@@ -507,12 +523,13 @@ pub unsafe extern "C" fn dgx_apo_live_settled(context: *const DgxContext) -> u64
 /// Exclusively owned valid context; no concurrent calls.
 #[no_mangle]
 pub unsafe extern "C" fn dgx_apo_update_scene(context: *mut DgxContext, word: u64) -> i32 {
-    if !aligned(context) || !valid_scene(word) {
+    const SPEAKER_MASK: u64 = (1 << 58) - 1;
+    if !aligned(context) || word >> 60 != 0 || !valid_scene(word & SPEAKER_MASK) {
         return -1;
     }
     let ctx = unsafe { &mut *context };
     if let Some(scene) = &mut ctx.scene {
-        if !scene.update(word) {
+        if !scene.update(word & SPEAKER_MASK) {
             return -1;
         }
     }
@@ -530,9 +547,11 @@ pub unsafe extern "C" fn dgx_apo_scene_settled(context: *const DgxContext) -> u6
         return u64::MAX;
     }
     let ctx = unsafe { &*context };
-    ctx.scene
-        .as_ref()
-        .map_or(ctx.scene_word, |scene| scene.settled().unwrap_or(u64::MAX))
+    if !ctx.room.settled() || ctx.scene.as_ref().is_some_and(|scene| scene.settled().is_none()) {
+        u64::MAX
+    } else {
+        ctx.scene_word
+    }
 }
 
 /// Read gain-reduction telemetry from the processing owner or after streaming has stopped.
@@ -594,28 +613,40 @@ pub unsafe extern "C" fn dgx_apo_process(
     unsafe { ptr::write_bytes(output, 0, out_len) };
     let input = unsafe { slice::from_raw_parts(input, in_len) };
     let output = unsafe { slice::from_raw_parts_mut(output.cast::<[f32; 2]>(), frames) };
-    let overloads = if let Some(dsp) = &mut ctx.dsp {
+    let use_spatial = ctx.channels != 2 || ctx.live.is_some();
+    let overloads = if let Some(dsp) = ctx.dsp.as_mut().filter(|_| use_spatial) {
+        let render_input = if ctx.channels == 2 {
+            let scratch = &mut ctx.stereo_scratch[..frames * 8];
+            for (src, dst) in input.chunks_exact(2).zip(scratch.chunks_exact_mut(8)) {
+                dst.fill(0.0);
+                dst[..2].copy_from_slice(src);
+            }
+            &scratch[..]
+        } else { input };
         let spatial_input = if let Some(scene) = &mut ctx.scene {
             if scene.bypass() {
-                input
+                render_input
             } else {
-                let scratch = &mut ctx.scene_scratch[..in_len];
-                if !scene.process(input, scratch) {
+                let scratch = &mut ctx.scene_scratch[..render_input.len()];
+                if !scene.process(render_input, scratch) {
                     return -1;
                 }
                 scratch
             }
         } else {
-            input
+            render_input
         };
         let Some(overloads) = dsp.process(spatial_input, output) else {
             return -1;
         };
+        ctx.room.select(((ctx.scene_word >> 58) & 3) as usize);
+        ctx.room.process(output);
         if let Some(live) = &mut ctx.live {
             live.mix_direct(input, output, ctx.channels);
         }
         overloads
     } else {
+        ctx.room.select(0);
         for (frame, stereo) in input.as_chunks::<2>().0.iter().zip(output.iter_mut()) {
             *stereo = *frame;
         }
@@ -653,6 +684,7 @@ pub unsafe extern "C" fn dgx_apo_reset(context: *mut DgxContext) -> i32 {
     if let Some(scene) = &mut ctx.scene {
         scene.reset();
     }
+    ctx.room.reset();
     if let Some(eq) = &mut ctx.eq {
         eq.reset();
     }
@@ -909,6 +941,34 @@ mod tests {
             assert!((output[0] + 2.0 * output[1]).abs() < 1e-6);
             assert_eq!(dgx_apo_reset(context), 0);
             dgx_apo_destroy(context);
+        }
+    }
+
+    #[test]
+    fn native_stereo_spatial_slider_changes_actual_samples_and_direct_is_dry() {
+        let mut profile = vec![0_u8; PROFILE_BYTES];
+        for (kernel, value) in [(0, 0.5_f64), (1, 0.2), (2, 0.2), (3, 0.5)] {
+            profile[kernel*4096..kernel*4096+8].copy_from_slice(&value.to_le_bytes());
+        }
+        let gains = [0.0; 10];
+        let base = packed([0; 10], 0, false);
+        let mut input = [0.0; 960];
+        for frame in input.chunks_exact_mut(2) { frame[0] = 0.1; }
+        let mut out = [0.0; 960];
+        unsafe {
+            let ctx = dgx_apo_create(48000, 2, 3, 480, profile.as_ptr(), profile.len(), gains.as_ptr(), 0.0);
+            assert!(!ctx.is_null());
+            assert_eq!(dgx_apo_enable_live(ctx, base | (101 << 56)), 0);
+            assert!(dgx_apo_process(ctx, input.as_ptr(), out.as_mut_ptr(), 480) >= 0);
+            assert!(out[959].abs() > 0.001);
+            assert_eq!(dgx_apo_update_live(ctx, base | (1 << 56)), 0);
+            assert!(dgx_apo_process(ctx, input.as_ptr(), out.as_mut_ptr(), 480) >= 0);
+            assert!((out[958]-0.1).abs() < 1e-6 && out[959].abs() < 1e-6);
+            assert_eq!(dgx_apo_update_scene(ctx, 3 << 58), 0);
+            assert_eq!(dgx_apo_update_live(ctx, base | (1 << 55)), 0);
+            assert!(dgx_apo_process(ctx, input.as_ptr(), out.as_mut_ptr(), 480) >= 0);
+            assert!((out[958]-0.1).abs() < 1e-6 && out[959].abs() < 1e-6);
+            dgx_apo_destroy(ctx);
         }
     }
 
