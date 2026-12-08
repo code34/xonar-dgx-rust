@@ -80,7 +80,13 @@ impl Room {
         for &(delay, same, cross) in taps {
             // Preserve early directional cues more strongly than the late
             // diffuse field. No transient synthesis, AGC or extra latency.
-            let precision_scale = if delay <= 1440 { 0.8 } else if delay <= 4800 { 0.45 } else { 0.2 };
+            // Continuous delay-dependent decay instead of three abrupt bands.
+            // Keep the first 15 ms intact, smoothly reduce subsequent energy,
+            // and approach -32 dB by 100 ms. No attenuation of the dry signal
+            // beyond the existing common energy normalization.
+            let t = ((delay as f32 - 720.0) / 4080.0).clamp(0.0, 1.0);
+            let smooth = t*t*(3.0-2.0*t);
+            let precision_scale = 1.0 - 0.975*smooth;
             let reflection_gain = reflection_gain * (1.0 + self.clarity * (precision_scale - 1.0));
             let l = self.history[self.cursor.wrapping_sub(delay) & (SIZE - 1)];
             // Slightly different right-ear arrival times avoid a perfectly
@@ -177,7 +183,8 @@ mod tests {
         assert_eq!(sharp[0][1], 0.0);
         let energy = |x: &[[f32;2]]| x.iter().map(|f| f[0]*f[0]+f[1]*f[1]).sum::<f32>();
         let late_ratio = |x: &[[f32;2]]| energy(&x[4800..]) / (x[0][0]*x[0][0]);
-        assert!(late_ratio(&sharp) < late_ratio(&normal)*0.05);
+        assert!(late_ratio(&sharp) < late_ratio(&normal)*0.001);
+        assert!(sharp[619][0]/sharp[0][0] > normal[619][0]/normal[0][0]*0.999);
         assert!(energy(&sharp[1..1440]) > 0.0);
         let mut room = Room::new().unwrap();
         room.set_precision(true);
