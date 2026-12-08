@@ -1231,7 +1231,7 @@ NTSTATUS DgxAdapterPowerChangeState(
 
     const ULONG initializeResult =
         dgx_oxygen_initialize(DgxBuildRegisterIo(Context), Context->HeadphoneMode,
-                              Context->DacBalance, Context->MicGain);
+                              Context->DacBalance, Context->MicGain, Context->MicSource);
     if (initializeResult != 1) {
         KeReleaseMutex(&Context->StreamStateMutex, FALSE);
         return initializeResult == 2
