@@ -250,6 +250,19 @@ pub extern "system" fn dgx_oxygen_select_output(
     1
 }
 
+/// Reapply the configured headphone attenuation with analog output disabled.
+/// Caller holds the stream-state mutex and keeps the output disabled on failure.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "system" fn dgx_oxygen_reapply_headphone(
+    callbacks: DgxRegisterIoCallbacks,
+    mode: u32,
+    balance: u32,
+) -> u32 {
+    let mut controller = OxygenController::new(CallbackRegisterIo { callbacks });
+    u32::from(controller.reapply_headphone_dac(mode, balance))
+}
+
 /// Apply the CS4245 ADC speed-family and MCLK settings for a supported rate.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
