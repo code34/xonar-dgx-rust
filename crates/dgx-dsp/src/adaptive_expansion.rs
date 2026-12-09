@@ -40,11 +40,14 @@ pub struct AdaptiveExpansion {
     reentry:f32,
     center_hp:HighPass,
     surround_hp:HighPass,
+    legacy_full_band:bool,
 }
 impl AdaptiveExpansion {
-    pub fn new()->Self { Self{enabled:false,mix:0.0,remaining:0,mid_energy:0.0,side_energy:0.0,discrete_hold:0,reentry:1.0,center_hp:HighPass::new(95.),surround_hp:HighPass::new(155.)} }
+    pub fn new()->Self { Self{enabled:false,mix:0.0,remaining:0,mid_energy:0.0,side_energy:0.0,discrete_hold:0,reentry:1.0,center_hp:HighPass::new(95.),surround_hp:HighPass::new(155.),legacy_full_band:false} }
+    /// Select the original full-band 0.1.25 expansion before processing.
+    pub fn set_legacy_full_band(&mut self, legacy:bool) {self.legacy_full_band=legacy;}
     pub fn set_enabled(&mut self,enabled:bool) {
-        if enabled && self.bypass() {
+        if !self.legacy_full_band && enabled && self.bypass() {
             self.center_hp.clear(); self.surround_hp.clear();
             self.mid_energy=0.0; self.side_energy=0.0;
             self.discrete_hold=0; self.reentry=1.0;
@@ -75,8 +78,9 @@ impl AdaptiveExpansion {
             else {self.reentry=(self.reentry+1.0/4800.0).min(1.0);}
             let l=if src[0].is_finite(){src[0].clamp(-8.0,8.0)}else{0.0};
             let r=if src[1].is_finite(){src[1].clamp(-8.0,8.0)}else{0.0};
-            let mid=self.center_hp.tick((l+r)*0.5);
-            let side=self.surround_hp.tick((l-r)*0.5);
+            let mid=(l+r)*0.5;
+            let side=(l-r)*0.5;
+            let (mid,side)=if self.legacy_full_band {(mid,side)} else {(self.center_hp.tick(mid),self.surround_hp.tick(side))};
             // Relative side energy measures stereo width over ~20ms.
             self.mid_energy+=(mid*mid-self.mid_energy)/960.0;
             self.side_energy+=(side*side-self.side_energy)/960.0;
@@ -135,6 +139,22 @@ mod tests {
             assert!(high>0.15 && low/high<0.15, "{low} / {high}");
             assert_eq!(high,ratio(1000.,side,true));
         }
+    }
+
+    #[test]
+    fn legacy_expansion_preserves_full_band_rear_and_discrete_guard() {
+        let mut a=AdaptiveExpansion::new(); a.set_legacy_full_band(true); a.set_enabled(true); a.reset();
+        let mut out=[0.0;8];
+        let stereo=[0.2,-0.2,0.,0.,0.,0.,0.,0.];
+        assert!(a.process(&stereo,&mut out));
+        assert_eq!(&out[..2], &stereo[..2]);
+        assert!((out[4]-0.08).abs()<1e-6);
+        assert_eq!(out[3],0.);
+        let discrete=[0.2,-0.2,0.,0.,0.05,0.,0.,0.];
+        assert!(a.process(&discrete,&mut out)); assert_eq!(out,discrete);
+        for _ in 0..48000 {assert!(a.process(&stereo,&mut out)); assert_eq!(out,stereo);}
+        for _ in 0..4800 {assert!(a.process(&stereo,&mut out));}
+        assert!((out[4]-0.08).abs()<1e-6);
     }
 
     #[test]
