@@ -546,6 +546,19 @@ public:
             if (outcome == RoomSetup::enabled) diagnostic(L"Directional room prepared", S_OK, directionalRoom);
             if (outcome == RoomSetup::invalid) diagnostic(L"Directional room ignored", E_INVALIDARG, directionalRoom);
         }
+        // Recover 0.1.25 behavior by default. Some Windows graphs deliver
+        // stereo padded to 7.1, so channel count alone is not sufficient.
+        // Strict native-only and bass-filtered mode remains an opt-in.
+        DWORD expansionPolicy = 1, expansionSize = sizeof(expansionPolicy);
+        const auto readExpansion = RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\code34\\XonarDgxRust",
+            L"ExpansionPolicyV1", RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6464KEY,
+            nullptr, &expansionPolicy, &expansionSize);
+        if (readExpansion != ERROR_SUCCESS || expansionSize != sizeof(expansionPolicy) || expansionPolicy > 1)
+            expansionPolicy = 1;
+        if (dgx_apo_set_expansion_policy_v1(context_, expansionPolicy) != 0) {
+            clear(); return diagnostic(L"Lock expansion policy", E_FAIL);
+        }
+        diagnostic(L"Expansion policy", S_OK, expansionPolicy);
         const bool watching = settings_.start(initial);
         uint64_t control = initial, scene = 0;
         (void)settings_.snapshot(control, scene);
