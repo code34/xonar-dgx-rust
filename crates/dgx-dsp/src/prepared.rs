@@ -7,11 +7,14 @@ use crate::{
 };
 
 pub const PROFILE_BYTES: usize = 8 * 2 * 512 * 8;
+pub const PROFILE_BYTES_96: usize = 8 * 2 * 1024 * 8;
+pub const fn profile_bytes(rate:u32)->usize {match rate {48000=>PROFILE_BYTES,96000=>PROFILE_BYTES_96,_=>0}}
 
 enum Engine {
     Short(Box<HeadphonePipeline<128>>),
     Medium(Box<HeadphonePipeline<256>>),
     Long(Box<HeadphonePipeline<512>>),
+    Extended(Box<HeadphonePipeline<1024>>),
 }
 
 pub struct PreparedHeadphone {
@@ -21,7 +24,7 @@ pub struct PreparedHeadphone {
 }
 
 impl PreparedHeadphone {
-    /// Accept only the measured 48 kHz profile format.
+    /// Accept rate-matched 48 or 96 kHz profile formats.
     /// Zero-padding may be removed, but no nonzero coefficient is truncated.
     pub fn new(
         rate: u32,
@@ -30,9 +33,11 @@ impl PreparedHeadphone {
         bands: [Band; 10],
         output_headroom_db: f32,
     ) -> Option<Self> {
-        if rate != 48000 || profile.len() != PROFILE_BYTES {
+        let bytes=profile_bytes(rate);
+        if bytes==0 || profile.len()!=bytes {
             return None;
         }
+        let stride=bytes/128;
         let mut last_nonzero = 0;
         for (i, bytes) in profile.as_chunks::<8>().0.iter().enumerate() {
             let tap = f64::from_le_bytes(*bytes);
@@ -40,26 +45,30 @@ impl PreparedHeadphone {
                 return None;
             }
             if tap != 0.0 {
-                last_nonzero = last_nonzero.max(i % 512 + 1);
+                last_nonzero = last_nonzero.max(i % stride + 1);
             }
         }
         if last_nonzero == 0 {
             return None;
         }
-        let eq = StereoEq::new(48000.0, bands)?;
+        let eq = StereoEq::new(rate as f32, bands)?;
         let output = OutputStage::new(output_headroom_db)?;
         let (engine, normalization) = match last_nonzero {
             1..=128 => {
-                let (dsp, gain) = prepare::<128>(profile, layout, eq, output)?;
+                let (dsp, gain) = prepare::<128>(profile, stride, layout, eq, output)?;
                 (Engine::Short(Box::new(dsp)), gain)
             }
             129..=256 => {
-                let (dsp, gain) = prepare::<256>(profile, layout, eq, output)?;
+                let (dsp, gain) = prepare::<256>(profile, stride, layout, eq, output)?;
                 (Engine::Medium(Box::new(dsp)), gain)
             }
-            _ => {
-                let (dsp, gain) = prepare::<512>(profile, layout, eq, output)?;
+            257..=512 => {
+                let (dsp, gain) = prepare::<512>(profile, stride, layout, eq, output)?;
                 (Engine::Long(Box::new(dsp)), gain)
+            }
+            _ => {
+                let (dsp,gain)=prepare::<1024>(profile,stride,layout,eq,output)?;
+                (Engine::Extended(Box::new(dsp)),gain)
             }
         };
         // Frontal L/R independent pink-weighted excitation, compared with
@@ -68,12 +77,12 @@ impl PreparedHeadphone {
         let mut energy = 0.0_f64;
         for bin in 0..96 {
             let hz = 100.0 * 100.0_f64.powf(f64::from(bin) / 95.0);
-            let omega = 2.0 * core::f64::consts::PI * hz / 48000.0;
+            let omega = 2.0 * core::f64::consts::PI * hz / rate as f64;
             for kernel in 0..4 {
                 let mut re = 0.0;
                 let mut im = 0.0;
                 for tap in 0..last_nonzero {
-                    let h = f64::from_le_bytes(coefficients[kernel * 512 + tap]);
+                    let h = f64::from_le_bytes(coefficients[kernel * stride + tap]);
                     let (s, c) = (omega * tap as f64).sin_cos();
                     re += h * c;
                     im += h * s;
@@ -82,7 +91,7 @@ impl PreparedHeadphone {
             }
         }
         let rms = (energy / 192.0).sqrt() * normalization;
-        let front_bound = frontal_pair_bound(coefficients, last_nonzero) * normalization;
+        let front_bound = frontal_pair_bound(coefficients, stride, last_nonzero) * normalization;
         let front_reference_gain = if rms > 1e-8 && front_bound > 1e-8 {
             // Match the average frontal energy to the dry reference.
             // Retain a generous +6 dB peak allowance above the previous
@@ -109,6 +118,7 @@ impl PreparedHeadphone {
             Engine::Short(dsp) => dsp.reset(),
             Engine::Medium(dsp) => dsp.reset(),
             Engine::Long(dsp) => dsp.reset(),
+            Engine::Extended(dsp)=>dsp.reset(),
         }
     }
 
@@ -117,6 +127,7 @@ impl PreparedHeadphone {
             Engine::Short(_) => 128,
             Engine::Medium(_) => 256,
             Engine::Long(_) => 512,
+            Engine::Extended(_)=>1024,
         }
     }
 
@@ -129,6 +140,7 @@ impl PreparedHeadphone {
             Engine::Short(dsp) => dsp.process_interleaved_unclipped(self.layout, input, output),
             Engine::Medium(dsp) => dsp.process_interleaved_unclipped(self.layout, input, output),
             Engine::Long(dsp) => dsp.process_interleaved_unclipped(self.layout, input, output),
+            Engine::Extended(dsp)=>dsp.process_interleaved_unclipped(self.layout,input,output),
         }
     }
 
@@ -137,6 +149,7 @@ impl PreparedHeadphone {
             Engine::Short(dsp) => dsp.process_interleaved(self.layout, input, output),
             Engine::Medium(dsp) => dsp.process_interleaved(self.layout, input, output),
             Engine::Long(dsp) => dsp.process_interleaved(self.layout, input, output),
+            Engine::Extended(dsp)=>dsp.process_interleaved(self.layout,input,output),
         }
     }
 }
@@ -146,10 +159,10 @@ impl PreparedHeadphone {
 // |d|H|/dω| <= sum |h[n]| |n-center|. A nearest-grid-point correction
 // bounds inter-bin maxima. This is a sinusoidal bound, NOT an
 // arbitrary-waveform or true-peak guarantee. Only at graph preparation.
-fn frontal_pair_bound(source: &[[u8; 8]], taps: usize) -> f64 {
+fn frontal_pair_bound(source: &[[u8; 8]], stride:usize, taps: usize) -> f64 {
     const GRID: usize = 1024;
     let slopes: [f64; 4] = core::array::from_fn(|kernel| {
-        let h = &source[kernel * 512..kernel * 512 + taps];
+        let h = &source[kernel * stride..kernel * stride + taps];
         let center = h
             .iter()
             .enumerate()
@@ -173,7 +186,7 @@ fn frontal_pair_bound(source: &[[u8; 8]], taps: usize) -> f64 {
             let mut re = 0.0;
             let mut im = 0.0;
             let (mut s, mut c) = (0.0, 1.0);
-            for bytes in &source[kernel * 512..kernel * 512 + taps] {
+            for bytes in &source[kernel * stride..kernel * stride + taps] {
                 let h = f64::from_le_bytes(*bytes);
                 re += h * c;
                 im += h * s;
@@ -192,13 +205,14 @@ fn frontal_pair_bound(source: &[[u8; 8]], taps: usize) -> f64 {
 
 fn prepare<const TAPS: usize>(
     source: &[u8],
+    stride: usize,
     layout: SurroundLayout,
     eq: StereoEq,
     output: OutputStage,
 ) -> Option<(HeadphonePipeline<TAPS>, f64)> {
     let coefficients = source.as_chunks::<8>().0;
     let kernels = (0..16).flat_map(|ear| {
-        (0..TAPS).map(move |tap| f64::from_le_bytes(coefficients[ear * 512 + tap]))
+        (0..TAPS).map(move |tap| f64::from_le_bytes(coefficients[ear * stride + tap]))
     });
     let mut binaural = Binaural::<TAPS>::from_coefficients(kernels, layout.channels())?;
     let normalization = binaural.reserve_headroom(0.95)?;
