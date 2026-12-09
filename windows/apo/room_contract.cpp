@@ -21,12 +21,12 @@ int main() {
     for (unsigned i=0;i<10;++i) settings |= uint64_t{12} << (5*i);
     std::array<float,frames*2> src{}, quiet{};
     src[0] = 0.25f;
-    std::array<decltype(src),3> rendered{};
+    std::array<decltype(src),4> rendered{};
     decltype(src) noRoom{};
-    for (uint32_t choice : {0u,1u,2u}) {
+    for (uint32_t choice : {0u,1u,2u,3u}) {
         auto* ctx = dgx_apo_create(48000, 2, 3, frames, profile.data(), profile.size(), flat, 0.0f);
         VERIFY(ctx);
-        VERIFY(setup_room(ctx, 3) == RoomSetup::invalid);
+        VERIFY(setup_room(ctx, 4) == RoomSetup::invalid);
         VERIFY(setup_room(ctx, choice) == (choice == 0 ? RoomSetup::unchanged : RoomSetup::enabled));
         VERIFY(dgx_apo_enable_live(ctx, settings) == 0);
         VERIFY(dgx_apo_process(ctx, src.data(), rendered[choice].data(), frames) >= 0);
@@ -44,7 +44,7 @@ int main() {
         VERIFY(std::equal(out.begin()+1200, out.end(), flatWave.begin()+1200));
         dgx_apo_destroy(ctx);
     }
-    VERIFY(rendered[0] != rendered[1] && rendered[1] != rendered[2]);
+    VERIFY(rendered[0] != rendered[1] && rendered[1] != rendered[2] && rendered[0] != rendered[3]);
     for (const auto& y : rendered) for (float v : y) VERIFY(std::isfinite(v) && std::abs(v) <= 1.0f);
-    std::puts("Room preference -> native C++ helper -> Rust DSP (3 choices, dry bypass): OK");
+    std::puts("Room preference -> native C++ helper -> Rust DSP (4 choices, dry bypass): OK");
 }
