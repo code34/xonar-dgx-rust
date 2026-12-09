@@ -33,6 +33,7 @@ const LARGE: [(usize, f32, f32); 19] = [
 
 pub struct Room {
     history: Vec<[f32; 2]>,
+    rate_scale:usize,
     cursor: usize,
     mode: usize,
     weights: [f32; 4],
@@ -47,11 +48,14 @@ pub struct Room {
 }
 
 impl Room {
-    pub fn new() -> Option<Self> {
+    pub fn new() -> Option<Self> {Self::at_rate(48000)}
+    pub fn at_rate(rate:u32)->Option<Self> {
+        if !matches!(rate,48000|96000){return None;}
+        let rate_scale=rate as usize/48000;
         let mut history = Vec::new();
-        history.try_reserve_exact(SIZE).ok()?;
-        history.resize(SIZE, [0.0; 2]);
-        Some(Self { history, cursor: 0, mode: 0,
+        history.try_reserve_exact(SIZE*rate_scale).ok()?;
+        history.resize(SIZE*rate_scale, [0.0; 2]);
+        Some(Self { history, rate_scale, cursor: 0, mode: 0,
             weights: [1.0, 0.0, 0.0, 0.0], remaining: 0,
             clarity: 0.0, clarity_target: 0.0, clarity_remaining: 0,
             legacy_large: false,
@@ -64,7 +68,7 @@ impl Room {
     pub fn select(&mut self, mode: usize) {
         if mode < 4 && mode != self.mode {
             self.mode = mode;
-            self.remaining = RAMP;
+            self.remaining = RAMP*self.rate_scale as u32;
         }
     }
 
@@ -74,7 +78,7 @@ impl Room {
         let target = if enabled { 1.0 } else { 0.0 };
         if target != self.clarity_target {
             self.clarity_target = target;
-            self.clarity_remaining = RAMP;
+            self.clarity_remaining = RAMP*self.rate_scale as u32;
         }
     }
 
@@ -87,7 +91,7 @@ impl Room {
         let target=if amount.is_finite(){amount.clamp(0.0,1.0)}else{0.0};
         if target != self.replace_target {
             self.replace_target = target;
-            self.replace_remaining = RAMP;
+            self.replace_remaining = RAMP*self.rate_scale as u32;
         }
     }
 
@@ -127,10 +131,10 @@ impl Room {
                 let t = ((delay as f32 - 768.0) / 672.0).clamp(0.0, 1.0);
                 reflection_gain *= 1.0 - self.replace_early * (1.0 - t*t*(3.0-2.0*t));
             }
-            let l = self.history[self.cursor.wrapping_sub(delay) & (SIZE - 1)];
+            let l = self.history[self.cursor.wrapping_sub(delay*self.rate_scale) & (self.history.len()-1)];
             // Slightly different right-ear arrival times avoid a perfectly
             // correlated artificial echo while retaining mirror symmetry in gain.
-            let r = self.history[self.cursor.wrapping_sub(delay + 23) & (SIZE - 1)];
+            let r = self.history[self.cursor.wrapping_sub((delay+23)*self.rate_scale) & (self.history.len()-1)];
             // The common (voice-centred) component gets less room than the
             // differential stereo component. This is a linear mid/side
             // operation, not a vocal detector; no pumping or extra latency.
@@ -183,7 +187,7 @@ impl Room {
                 }
                 *frame = out;
             }
-            self.cursor = (self.cursor + 1) & (SIZE - 1);
+            self.cursor = (self.cursor + 1) & (self.history.len()-1);
         }
     }
 }
@@ -229,6 +233,15 @@ mod tests {
         assert!(room.settled());
     }
 
+    #[test]
+    fn native_96_preserves_room_time_and_amplitude() {
+        let run=|rate,n| {
+            let mut r=Room::at_rate(rate).unwrap();r.select(3);r.set_precision(true);r.reset();
+            let mut x=vec![[0.0;2];n];x[0]=[0.5,-0.5];r.process(&mut x);x
+        };
+        let a=run(48000,SIZE);let b=run(96000,2*SIZE);
+        for (i,f) in a.iter().enumerate(){assert_eq!(*f,b[i*2]);assert_eq!(b[i*2+1],[0.0;2]);}
+    }
     #[test]
     fn disabled_is_transparent() {
         let mut room = Room::new().unwrap();
