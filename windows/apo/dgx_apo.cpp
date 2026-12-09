@@ -248,7 +248,7 @@ public:
     }
     uint32_t headphone_strength() noexcept {return static_cast<uint32_t>(InterlockedCompareExchange(&headphone_strength_,0,0));}
     bool metering() noexcept { return meters_.enabled(); }
-    void measure_timing(double us, UINT32 frames, bool error) noexcept { meters_.timing(us, frames, error); }
+    void measure_timing(double us, UINT32 frames, UINT32 rate, bool error) noexcept { meters_.timing(us, frames, rate, error); }
     void measure(const float* input, const float* output, UINT32 n, UINT32 ch, UINT32 limited, DgxContext* context) noexcept {
         float virtual_peaks[8]{};
         const UINT32 virtual_channels = dgx_apo_scene_peaks(context, virtual_peaks);
@@ -287,7 +287,7 @@ public:
 bool format(IAudioMediaType* type, UNCOMPRESSEDAUDIOFORMAT& f, bool input) noexcept {
     if (!type || FAILED(type->GetUncompressedAudioFormat(&f)) ||
         f.guidFormatType != kFloat || f.dwBytesPerSampleContainer != 4 ||
-        f.dwValidBitsPerSample != 32 || f.fFramesPerSecond != 48000.0f)
+        f.dwValidBitsPerSample != 32 || (f.fFramesPerSecond != 48000.0f && f.fFramesPerSecond != 96000.0f))
         return false;
     if (f.dwSamplesPerFrame == 2) return f.dwChannelMask == 3;
     return (input && f.dwSamplesPerFrame == 6 && (f.dwChannelMask == 0x3f || f.dwChannelMask == 0x60f)) ||
@@ -320,6 +320,7 @@ class DgxApo final : public IAudioProcessingObject,
     UINT32 channels_ = 0;
     UINT32 output_channels_ = 0;
     UINT32 capacity_ = 0;
+    UINT32 sample_rate_ = 48000;
     bool initialized_ = false;
     bool locked_ = false;
     bool discovery_only_ = false;
@@ -365,6 +366,10 @@ class DgxApo final : public IAudioProcessingObject,
             }
             return diagnostic(stage, APOERR_FORMAT_NOT_SUPPORTED, a.dwSamplesPerFrame, b.dwSamplesPerFrame);
         }
+        // APO is not a sample-rate converter. Both negotiated connections
+        // must agree on rate; do not silently halve the sample rate.
+        if (opposite && a.fFramesPerSecond != b.fFramesPerSecond)
+            return diagnostic(stage, APOERR_FORMAT_NOT_SUPPORTED, a.dwSamplesPerFrame, b.dwSamplesPerFrame);
         if (supported) {
             requested->AddRef();
             *supported = requested;
@@ -510,7 +515,7 @@ public:
         const bool inputOk = format(in[0]->pFormat, a, true);
         diagnostic(L"Lock input format", inputOk ? S_OK : APOERR_FORMAT_NOT_SUPPORTED, a.dwSamplesPerFrame, a.dwChannelMask);
         diagnostic(L"Lock output format enter", S_OK);
-        if (!inputOk || !format(out[0]->pFormat, b, false))
+        if (!inputOk || !format(out[0]->pFormat, b, false) || a.fFramesPerSecond != b.fFramesPerSecond)
             return diagnostic(L"Lock format", APOERR_FORMAT_NOT_SUPPORTED, a.dwSamplesPerFrame, b.dwSamplesPerFrame);
         diagnostic(L"Lock output format", S_OK, b.dwSamplesPerFrame, b.dwChannelMask);
         UINT32 cap = in[0]->u32MaxFrameCount;
@@ -528,21 +533,22 @@ public:
         if (!stereo) return diagnostic(L"Lock stereo allocation", E_OUTOFMEMORY);
         std::unique_ptr<float[]> zero(new (std::nothrow) float[cap * ch]{});
         if (!zero) return diagnostic(L"Lock silence allocation", E_OUTOFMEMORY);
-        const auto* profile = ch == 6 ? kProfile51 : kProfile71;
-        const size_t size = ch == 6 ? sizeof(kProfile51) : sizeof(kProfile71);
+        const UINT32 rate=static_cast<UINT32>(a.fFramesPerSecond);
+        const bool hi=rate==96000;
+        const auto* profile = hi ? (ch==6 ? kProfile51R96 : kProfile71R96) : (ch==6 ? kProfile51 : kProfile71);
+        const size_t size=hi?sizeof(kProfile71R96):sizeof(kProfile71);
         diagnostic(L"Lock DSP create enter", S_OK, ch, cap);
-        context_ = dgx_apo_create(48000, ch, a.dwChannelMask, cap, profile, size, flat, 0.0f);
+        context_ = dgx_apo_create(rate, ch, a.dwChannelMask, cap, profile, size, flat, 0.0f);
         diagnostic(L"Lock DSP create return", context_ ? S_OK : E_FAIL, ch, cap);
         if (!context_) return diagnostic(L"Lock DSP creation", E_FAIL, ch, outputCh);
-        const auto* alternate = ch == 6 ? kProfile51D2 : kProfile71D2;
-        const size_t alternateSize = ch == 6 ? sizeof(kProfile51D2) : sizeof(kProfile71D2);
+        const auto* alternate=hi?(ch==6?kProfile51D2R96:kProfile71D2R96):(ch==6?kProfile51D2:kProfile71D2);
+        const size_t alternateSize=size;
         if (dgx_apo_prepare_alternate(context_, alternate, alternateSize) != 0) {
             clear(); return diagnostic(L"Lock alternate HRTF preparation", E_FAIL);
         }
-        const auto* human3=ch==6 ? kProfile51H3 : kProfile71H3;
-        const auto* human4=ch==6 ? kProfile51H4 : kProfile71H4;
-        const size_t human3Size=ch==6 ? sizeof(kProfile51H3) : sizeof(kProfile71H3);
-        const size_t human4Size=ch==6 ? sizeof(kProfile51H4) : sizeof(kProfile71H4);
+        const auto* human3=hi?(ch==6?kProfile51H3R96:kProfile71H3R96):(ch==6?kProfile51H3:kProfile71H3);
+        const auto* human4=hi?(ch==6?kProfile51H4R96:kProfile71H4R96):(ch==6?kProfile51H4:kProfile71H4);
+        const size_t human3Size=size, human4Size=size;
         if (dgx_apo_prepare_profile(context_,2,human3,human3Size)!=0 ||
             dgx_apo_prepare_profile(context_,3,human4,human4Size)!=0) {
             clear(); return diagnostic(L"Lock human HRTF preparation", E_FAIL);
@@ -586,6 +592,7 @@ public:
         diagnostic(L"Live settings watch", watching ? S_OK : S_FALSE);
         silence_ = std::move(zero);
         stereo_ = std::move(stereo);
+        sample_rate_=rate;
         channels_ = ch;
         output_channels_ = outputCh;
         capacity_ = cap;
@@ -630,7 +637,7 @@ public:
         auto finish_timing = [&](bool error) noexcept {
             LARGE_INTEGER ended{};
             if (timed && QueryPerformanceCounter(&ended))
-                settings_.measure_timing(static_cast<double>(ended.QuadPart - started.QuadPart) * qpc_us_per_tick_, n, error);
+                settings_.measure_timing(static_cast<double>(ended.QuadPart - started.QuadPart) * qpc_us_per_tick_, n, sample_rate_, error);
         };
         if (!context_) {
             if (src.u32BufferFlags == BUFFER_SILENT) {
