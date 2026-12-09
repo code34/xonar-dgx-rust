@@ -25,7 +25,8 @@ int main() {
     }
     const auto energy = [](const auto& data, unsigned ear) {
         double sum = 0;
-        for (unsigned i = frames / 2; i < frames; ++i) {
+        const auto frameCount = data.size() / 2;
+        for (auto i = frameCount / 2; i < frameCount; ++i) {
             const double x = data[2*i+ear];
             sum += x*x;
         }
