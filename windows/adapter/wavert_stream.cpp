@@ -54,8 +54,9 @@ BOOLEAN SelectAnalogOutput(PDGX_ADAPTER_CONTEXT Context, BOOLEAN Headphone)
     }
     const USHORT muted = static_cast<USHORT>(gpio & ~kGpioOutputEnable);
 #ifdef DGX_VIRTUAL_HEADPHONE
-    // First physical test uses the front-panel headphone connector.
-    const BOOLEAN frontPanel = Headphone;
+    // Retain original front route by default. Explicit rear selection
+    // is applied only here, with stopped DMA and the existing mute sequence.
+    const BOOLEAN frontPanel = Headphone && Context->HeadphoneOutput == 0;
 #else
     const BOOLEAN frontPanel = FALSE;
 #endif

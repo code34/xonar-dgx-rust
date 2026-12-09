@@ -4,6 +4,14 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 $source = Get-Content -Raw -Encoding UTF8 (Join-Path $PSScriptRoot '../crates/dgx-installer/src/control.ps1')
+$locStart=$source.IndexOf('# DGX_LOCALIZATION_BEGIN')
+$locEnd=$source.IndexOf('# DGX_LOCALIZATION_END',$locStart)
+if ($locStart -lt 0 -or $locEnd -le $locStart) { throw 'Localization block missing' }
+. ([scriptblock]::Create($source.Substring($locStart,$locEnd-$locStart)))
+$script:uiEnglish=$true
+if ((T ([string][char]0xC9+'coute')) -ne 'Listening' -or (T 'Appliquer') -ne 'Apply') {throw 'English captions not translated'}
+$script:uiEnglish=$false
+if ((T 'Appliquer') -ne 'Appliquer') {throw 'French captions not preserved'}
 $eqName = [string][char]0xC9 + 'galiseur'
 $start = $source.IndexOf(('$page = $pages[''' + $eqName + ''']'))
 $end = $source.IndexOf('$page = $pages[''Microphone'']')
@@ -35,7 +43,12 @@ function Add-Button($text,$x,$y,$w) {
     $button.Text = $text
     $button
 }
+$script:uiEnglish=$true
 . ([scriptblock]::Create($source.Substring($start,$end-$start)))
+if ($script:eqPresets.Items[0] -ne 'Flat' -or $script:eqPresets.Items[$script:eqNames.Count] -ne 'Custom') {throw 'EQ English combo localization failed'}
+foreach ($name in $script:eqNames) {
+    if (@($script:eqProfiles[$name] | Where-Object { [Math]::Abs($_) -gt 4 }).Count -ne 0) {throw "Overaggressive built-in preset: $name"}
+}
 if ($script:eqNames.Count -lt 10 -or $script:eqSliders.Count -ne 10) { throw 'EQ setup failed' }
 for ($i=0; $i -lt $script:eqNames.Count; $i++) {
     $script:eqPresets.SelectedIndex = $i

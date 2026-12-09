@@ -1,3 +1,8 @@
+# Start here
+
+Use the [current 0.1.27 installation and removal guide](INSTALLATION-WINDOWS.md).
+The sections below are historical engineering notes, not the current install sequence.
+
 # 0.1.18 audio quality and metering (development)
 
 Keep the known-working kernel unchanged. The new Scène slider blends measured SADIE II HRTF and conventional downmix from 0 to 100%; Direct ignores the slider. HRTF common reference recovery and EQ headroom are documented in [GAIN-AUDIT-0.1.15.md](GAIN-AUDIT-0.1.15.md) and [EQ-PROFILES.md](EQ-PROFILES.md). Begin at 0 dB gain, neutral EQ and low Windows volume.

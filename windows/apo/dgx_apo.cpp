@@ -11,6 +11,8 @@
 #include <cstring>
 #include <cwchar>
 #include "dgx_apo_ffi.h"
+#include "headphone_config.h"
+#include "room_config.h"
 #include "dgx_profiles.h"
 #include "meter_telemetry.h"
 
@@ -82,7 +84,6 @@ uint64_t pack_settings(bool direct, DWORD db, const float (&gains)[10], DWORD st
 }
 
 bool valid_scene(uint64_t word) noexcept {
-    if (word >> 63) return false;
     for (unsigned ch = 0; ch < 8; ++ch) {
         const auto angle = (word >> (7 * ch)) & 31;
         if (angle >= 24 || (ch == 3 && angle)) return false;
@@ -241,7 +242,7 @@ public:
     void measure(const float* input, const float* output, UINT32 n, UINT32 ch, UINT32 limited, DgxContext* context) noexcept {
         float virtual_peaks[8]{};
         const UINT32 virtual_channels = dgx_apo_scene_peaks(context, virtual_peaks);
-        float quality[2]{};
+        float quality[3]{};
         dgx_apo_quality_metrics(context, quality);
         meters_.sample(input, output, n, ch, limited, virtual_peaks, virtual_channels, quality);
     }
@@ -528,12 +529,38 @@ public:
         if (dgx_apo_prepare_alternate(context_, alternate, alternateSize) != 0) {
             clear(); return diagnostic(L"Lock alternate HRTF preparation", E_FAIL);
         }
+        const auto* human3=ch==6 ? kProfile51H3 : kProfile71H3;
+        const auto* human4=ch==6 ? kProfile51H4 : kProfile71H4;
+        const size_t human3Size=ch==6 ? sizeof(kProfile51H3) : sizeof(kProfile71H3);
+        const size_t human4Size=ch==6 ? sizeof(kProfile51H4) : sizeof(kProfile71H4);
+        if (dgx_apo_prepare_profile(context_,2,human3,human3Size)!=0 ||
+            dgx_apo_prepare_profile(context_,3,human4,human4Size)!=0) {
+            clear(); return diagnostic(L"Lock human HRTF preparation", E_FAIL);
+        }
+        DWORD directionalRoom = 0, directionalSize = sizeof(directionalRoom);
+        const auto readRoom = RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\code34\\XonarDgxRust",
+            L"DirectionalRoomV1", RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6464KEY,
+            nullptr, &directionalRoom, &directionalSize);
+        if (readRoom == ERROR_SUCCESS && directionalSize == sizeof(directionalRoom)) {
+            const auto outcome = setup_room(context_, static_cast<uint32_t>(directionalRoom));
+            if (outcome == RoomSetup::enabled) diagnostic(L"Directional room prepared", S_OK, directionalRoom);
+            if (outcome == RoomSetup::invalid) diagnostic(L"Directional room ignored", E_INVALIDARG, directionalRoom);
+        }
         const bool watching = settings_.start(initial);
         uint64_t control = initial, scene = 0;
         (void)settings_.snapshot(control, scene);
         if (dgx_apo_enable_live(context_, control) != 0 || dgx_apo_update_scene(context_, scene) != 0) {
             clear();
             return diagnostic(L"Lock live control preparation", E_FAIL);
+        }
+        DWORD correction = 0, correctionSize = sizeof(correction);
+        const auto readCorrection = RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\code34\\XonarDgxRust",
+            L"HeadphoneCorrectionV1", RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6464KEY,
+            nullptr, &correction, &correctionSize);
+        if (readCorrection == ERROR_SUCCESS && correctionSize == sizeof(correction)) {
+            const auto outcome = setup_headphone(context_, static_cast<uint32_t>(correction));
+            if (outcome == HeadphoneSetup::enabled) diagnostic(L"Headphone correction prepared", S_OK, correction);
+            if (outcome == HeadphoneSetup::invalid) diagnostic(L"Headphone correction rejected", E_INVALIDARG, correction);
         }
         diagnostic(L"Live settings watch", watching ? S_OK : S_FALSE);
         silence_ = std::move(zero);

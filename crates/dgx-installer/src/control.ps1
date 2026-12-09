@@ -90,6 +90,22 @@ public static class DgxCodecControl {
             if (BitConverter.ToInt32(actual,0) != source) throw new InvalidOperationException("Microphone source readback differs.");
         }
     }
+    public static int ReadHeadphoneOutput(string id) {
+        using (SafeFileHandle h=Open(id)) {
+            byte[] actual=new byte[4]; Property(h,1,actual,3);
+            int route=BitConverter.ToInt32(actual,0);
+            if(route<0 || route>1) throw new InvalidOperationException("Unknown headphone output preference.");
+            return route;
+        }
+    }
+    public static void SelectHeadphoneOutput(string id,int route) {
+        if(route<0 || route>1) throw new ArgumentOutOfRangeException();
+        using(SafeFileHandle h=Open(id)) {
+            Property(h,2,BitConverter.GetBytes(route),3);
+            byte[] actual=new byte[4]; Property(h,1,actual,3);
+            if(BitConverter.ToInt32(actual,0)!=route) throw new InvalidOperationException("Headphone output preference not confirmed.");
+        }
+    }
     public static byte[] Apply(string id, int mode, int balance, int mic) {
         if (mode < 0 || mode > 3 || balance < 0 || balance > 48 || mic < 0 || mic > 48)
             throw new ArgumentOutOfRangeException();
@@ -200,13 +216,13 @@ public sealed class DgxMeterSession : IDisposable {
                 lockSecurity.AddAccessRule(new MutexAccessRule(identity, MutexRights.Synchronize | MutexRights.Modify, AccessControlType.Allow));
             }
             bool created;
-            mutex = new Mutex(false, "Global\\DgxMeterLockV3-" + suffix, out created, lockSecurity);
+            mutex = new Mutex(false, "Global\\DgxMeterLockV4-" + suffix, out created, lockSecurity);
             if (!created) throw new InvalidOperationException("Meter mutex already exists.");
-            map = MemoryMappedFile.CreateNew("Global\\DgxMetersV3-" + suffix, 96,
+            map = MemoryMappedFile.CreateNew("Global\\DgxMetersV4-" + suffix, 104,
                 MemoryMappedFileAccess.ReadWrite, MemoryMappedFileOptions.None,
                 security, HandleInheritability.None);
-            view = map.CreateViewAccessor(0, 96, MemoryMappedFileAccess.ReadWrite);
-            view.Write(92, Environment.TickCount);
+            view = map.CreateViewAccessor(0, 104, MemoryMappedFileAccess.ReadWrite);
+            view.Write(100, Environment.TickCount);
         } catch { Dispose(); throw; }
     }
     public int[] ReadAndReset() {
@@ -215,10 +231,10 @@ public sealed class DgxMeterSession : IDisposable {
             try { held = mutex.WaitOne(0); }
             catch (AbandonedMutexException) { held = true; }
             if (!held) return null;
-            var data = new int[23];
+            var data = new int[25];
             view.ReadArray(0, data, 0, data.Length);
-            for (int i=0;i<23;i++) view.Write(i*4,0);
-            view.Write(92,Environment.TickCount);
+            for (int i=0;i<25;i++) view.Write(i*4,0);
+            view.Write(100,Environment.TickCount);
             return data;
         } finally { if (held) mutex.ReleaseMutex(); }
     }
@@ -271,7 +287,9 @@ public sealed class DgxChild : IDisposable {
 }
 public sealed class DgxMeterDisplay : Control {
     readonly int style;
-    int[] data = new int[23];
+    public bool English {get;set;}
+    string Tr(string fr,string en) {return English?en:fr;}
+    int[] data = new int[25];
     double mic = -1, win = -1;
     double[] hold = new double[2];
     bool limiter, near;
@@ -290,7 +308,7 @@ public sealed class DgxMeterDisplay : Control {
     public void UpdateLevels(int[] values,double capture,double render) {
         int now=Environment.TickCount;
         mic=capture; win=render;
-        if (values!=null && values.Length==23) {
+        if (values!=null && values.Length==25) {
             data=values;
             if (values[15]>0) { lastLive=now; channels=values[14]; }
             if (values[12]>0) lastLimit=now;
@@ -325,15 +343,15 @@ public sealed class DgxMeterDisplay : Control {
         int now=Environment.TickCount;
         bool active=lastLive!=0 && unchecked(now-lastLive)<1500;
         if(style==1) {
-            TextAt(g,"MIC HEALTH  /  crête Windows",3,2,ink);
+            TextAt(g,Tr("MIC HEALTH  /  crête Windows","MIC HEALTH / Windows peak"),3,2,ink);
             Bar(g,3,28,Width-160,Math.Max(0,mic),-1,0);
             TextAt(g,Level(mic),Width-145,26,ink);
             bool hot=lastMicNear!=0 && unchecked(now-lastMicNear)<1500;
-            TextAt(g,hot?"PLEINE ÉCHELLE : réduire le PGA":mic<0?"Capture indisponible":mic<0.001?"Silence / flux inactif":mic<0.032?"Niveau faible":"Niveau détecté",3,49,hot?red:teal);
+            TextAt(g,hot?Tr("PLEINE ÉCHELLE : réduire le PGA","FULL SCALE: reduce PGA"):mic<0?Tr("Capture indisponible","Capture unavailable"):mic<0.001?Tr("Silence / flux inactif","Silence / inactive stream"):mic<0.032?Tr("Niveau faible","Low level"):Tr("Niveau détecté","Signal detected"),3,49,hot?red:teal);
             return;
         }
         if(style==0) {
-            TextAt(g,"SORTIE APO   •   crête / RMS   •   dBTP estimé : "+(active?Db(Val(data[17])).ToString("0.0"):"N/D"),3,2,ink);
+            TextAt(g,Tr("APO • dBTP estimé : ","APO • estimated dBTP: ")+(active?Db(Val(data[17])).ToString("0.0"):"N/D")+Tr("   Entrée : ","   Input: ")+(active?Level(Val(data[23])):"N/D")+Tr("   Marge EQ : -","   EQ reserve: -")+(active?data[24].ToString():"?")+" dB",3,2,ink);
             for(int i=0;i<2;i++) {
                 double peak=active?Val(data[8+i]):-1, rms=active?Math.Sqrt(Val(data[10+i])):-1;
                 float y=27+32*i;
@@ -341,12 +359,12 @@ public sealed class DgxMeterDisplay : Control {
                 Bar(g,24,y+2,Width-245,Math.Max(0,peak),rms,active?hold[i]:0);
                 TextAt(g,Level(peak)+" / "+Level(rms),Width-212,y,ink);
             }
-            TextAt(g,!active?"APO sans mesure récente • Windows : "+Level(win):
-                (limiter?"LIMITEUR "+Db(Math.Max(0.001,1-Val(data[18]))).ToString("0.0")+" dB   ":"Limiteur inactif   ")+(near?"PLEINE ÉCHELLE SORTIE":"Marge mesurée"),3,91,limiter||near?amber:teal);
+            TextAt(g,!active?Tr("APO sans mesure récente • Windows : ","No recent APO measure • Windows: ")+Level(win):
+                (limiter?Tr("LIMITEUR ","LIMITER ")+Db(Math.Max(0.001,1-Val(data[18]))).ToString("0.0")+" dB   ":Tr("Limiteur inactif   ","Limiter inactive   "))+(near?Tr("PLEINE ÉCHELLE SORTIE","OUTPUT FULL SCALE"):Tr("Marge mesurée","Measured headroom")),3,91,limiter||near?amber:teal);
             return;
         }
         // Measured virtual speaker activity after expansion, before HRTF.
-        TextAt(g,active?"SCÈNE DSP • "+channels+" canaux (max. par flux)":"SCÈNE DSP • aucune mesure récente",3,0,ink);
+        TextAt(g,active?Tr("SCÈNE DSP • ","DSP SCENE • ")+channels+Tr(" canaux (max. par flux)"," channels (max per stream)"):Tr("SCÈNE DSP • aucune mesure récente","DSP SCENE • no recent measure"),3,0,ink);
         float cx=Width*0.34f,cy=Height*0.52f,r=Math.Min(Height*0.27f,Width*0.22f);
         using(var p=new Pen(dim,1)) { g.DrawEllipse(p,cx-r,cy-r,r*2,r*2); g.DrawEllipse(p,cx-r/2,cy-r/2,r,r); }
         string[] labels={"FL","FR","C","LFE","BL","BR","SL","SR"};
@@ -367,8 +385,8 @@ public sealed class DgxMeterDisplay : Control {
         using(var p=new Pen(dim,1)) { g.DrawEllipse(p,ox-rr,oy-rr,rr*2,rr*2); g.DrawLine(p,ox-rr,oy,ox+rr,oy); }
         using(var b=new SolidBrush(Color.FromArgb(150,teal))) g.FillEllipse(b,ox+offset-diameter/2,oy-diameter/2,diameter,diameter);
         TextAt(g,"BALANCE L / R",ox-58,oy+rr+10,ink);
-        TextAt(g,"Pas une mesure de localisation",ox-92,oy+rr+30,Color.Gray);
-        if(lastInputNear!=0 && unchecked(now-lastInputNear)<1500) TextAt(g,"ENTRÉE PROCHE DE 0 dBFS",3,Height-22,amber);
+        TextAt(g,Tr("Pas une mesure de localisation","Not a localization measurement"),ox-92,oy+rr+30,Color.Gray);
+        if(lastInputNear!=0 && unchecked(now-lastInputNear)<1500) TextAt(g,Tr("ENTRÉE PROCHE DE 0 dBFS","INPUT NEAR 0 dBFS"),3,Height-22,amber);
     }
 }
 // DGX_METER_TYPES_END
@@ -380,12 +398,14 @@ $currentMode = 0
 $currentDirect = 0
 $currentMic = 24
 $currentMicSource = 0
+$currentHeadphoneOutput = 0
 $currentBalance = 24
 $currentBands = [int[]]::new(10)
 $currentSpatial = 100
+$currentHeadphoneCorrection = 0
+$currentDirectionalRoom = 0
 $currentScene = [uint64]0
 function Test-SceneWord([uint64]$word) {
-    if (($word -shr 63) -ne 0) { return $false }
     for ($i=0; $i -lt 8; $i++) {
         $angle = ($word -shr (7*$i)) -band 31
         if ($angle -ge 24 -or ($i -eq 3 -and $angle -ne 0)) { return $false }
@@ -406,7 +426,14 @@ if ($null -ne $key) {
         $currentDirect = Read-Setting $key 'DirectStereo' 0 1
         $currentMic = Read-Setting $key 'MicGainCode' 24 48
         $currentMicSource = Read-Setting $key 'MicSource' 0 1
+        $currentHeadphoneOutput = Read-Setting $key 'HeadphoneOutput' 0 1
         $currentBalance = Read-Setting $key 'DacBalanceCode' 24 48
+        $currentDirectionalRoom = Read-Setting $key 'DirectionalRoomV1' 0 2
+        $correctionWord = Read-Setting $key 'HeadphoneCorrectionV1' 0 65535
+        if (($correctionWord -band 255) -le 1 -and ($correctionWord -shr 8) -le 100) {
+            $currentHeadphoneCorrection = $correctionWord
+        }
+
         $blob = $key.GetValue('EqBands',$null)
         if ($blob -is [byte[]] -and $blob.Length -eq 40) {
             $decoded = [int[]]::new(10)
@@ -428,6 +455,168 @@ if ($null -ne $key) {
     } finally { $key.Dispose() }
 }
 
+# DGX_LOCALIZATION_BEGIN
+$script:en = @{
+    'Écoute' = 'Listening'
+    'Casque' = 'Headphone'
+    'Égaliseur' = 'Equalizer'
+    'Microphone' = 'Microphone'
+    'Scène' = 'Scene'
+    'Enceintes' = 'Speakers'
+    'Système' = 'System'
+    'Réglages essentiels de la sortie casque.' = 'Essential headphone output settings.'
+    'Mode de traitement' = 'Processing mode'
+    'Surround / DSP (automatique)' = 'Surround / DSP (automatic)'
+    'Direct Hi-Fi (sans spatialisation)' = 'Direct Hi-Fi (no spatial processing)'
+    'Direct : stéréo sans DSP ; les flux 5.1/7.1 sont mixés en stéréo sans filtre binaural.' = 'Direct: stereo without DSP; 5.1/7.1 streams are downmixed without binaural filtering.'
+    'Niveau casque · DAC CS4245' = 'Headphone level · CS4245 DAC'
+    'Réglage actuel (-4 dB)' = 'Current setting (-4 dB)'
+    'Exciter : DAC 0 dB (ampli non vérifié)' = 'Exciter: DAC 0 dB (amplifier unverified)'
+    'Gain DSP facultatif (0 dB recommandé)' = 'Optional DSP gain (0 dB recommended)'
+    'Balance DAC (atténuation uniquement)' = 'DAC balance (attenuation only)'
+    'Centre' = 'Center'
+    'Droite : {0} dB' = 'Right: {0} dB'
+    'Gauche : -{0} dB' = 'Left: -{0} dB'
+    'Limiteur dynamique (désactiver pour comparaison à faible gain)' = 'Dynamic limiter (disable for low-gain comparison)'
+    '10 bandes · presets modérés · marge EQ automatique.' = '10 bands · restrained presets · automatic EQ headroom.'
+    'Neutre' = 'Flat'
+    'Précision' = 'Precision'
+    'Naturel' = 'Natural'
+    'Classique' = 'Classical'
+    'Voix' = 'Vocals'
+    'Jeux' = 'Gaming'
+    'Basses profondes' = 'Deep bass'
+    'Acoustique' = 'Acoustic'
+    'Douceur' = 'Smooth'
+    'Écoute en V' = 'V-shaped'
+    'Personnalisé' = 'Custom'
+    'Profil musical' = 'Music preset'
+    'Réinitialiser' = 'Reset'
+    '±12 dB · marge EQ automatique ; ignoré en mode Direct.' = '±12 dB · automatic EQ headroom; bypassed in Direct mode.'
+    'Profil EQ invalide.' = 'Invalid EQ preset.'
+    'Profil EQ non chargé.' = 'EQ preset not loaded.'
+    'Entrée physique' = 'Physical input'
+    'Micro arrière' = 'Rear microphone'
+    'Micro façade' = 'Front microphone'
+    'Entrée micro non confirmée : ' = 'Microphone input not confirmed: '
+    'Gain matériel de capture · PGA CS4245' = 'Hardware recording gain · CS4245 PGA'
+    '±12 dB par pas de 0,5 dB. Cliquez sur Appliquer avant le test.' = '±12 dB in 0.5 dB steps. Click Apply before testing.'
+    'Volume du retour (logiciel, pas le gain de capture)' = 'Monitor level (software, not capture gain)'
+    'Retour limité à -12 dB au maximum, sans normalisation.' = 'Monitoring limited to -12 dB maximum, no normalization.'
+    'Test + réécoute 5 s' = 'Test + replay 5 s'
+    'Écoute directe 30 s' = 'Live monitor 30 s'
+    'Arrêter' = 'Stop'
+    'Entrées' = 'Inputs'
+    'Test en mémoire vive. Casque uniquement ; baissez le volume Windows.' = 'RAM-only test. Headphones only; lower Windows volume.'
+    'Mesurer capture 5 s' = 'Measure capture 5 s'
+    'Retour logiciel WASAPI, sans annulation d''écho ni sidetone matériel.' = 'WASAPI software monitoring, no echo cancellation or hardware sidetone.'
+    'Signature du diagnostic non vérifiée.' = 'Diagnostic signature not verified.'
+    'Appliquez le changement d''entrée avant le test.' = 'Apply the input change before testing.'
+    'Utilisez uniquement un casque, volume Windows bas. Le test ouvre le micro. Aucun fichier audio ne sera écrit.' = 'Use headphones only, with low Windows volume. This test opens the microphone. No audio files will be written.'
+    'Retour micro' = 'Microphone monitoring'
+    'Mesure du signal de capture pendant cinq secondes, sans retour.' = 'Measuring the capture signal for five seconds, without monitoring.'
+    'Retour logiciel actif (30 s maximum). Parlez normalement.' = 'Software monitoring active (30 s maximum). Speak normally.'
+    'Parlez pendant cinq secondes ; réécoute automatique ensuite.' = 'Speak for five seconds; automatic replay follows.'
+    'Retour arrêté.' = 'Monitoring stopped.'
+    'Scène sonore' = 'Soundstage'
+    'Spatialisation HRTF stéréo, 5.1 et 7.1.' = 'HRTF spatial audio for stereo, 5.1 and 7.1.'
+    'Spatialisation' = 'Spatialization'
+    '100 % : HRTF. 0 % : mixage sans HRTF. La pièce reste indépendante. Direct ignore les deux.' = '100%: HRTF. 0%: mix without HRTF. Room remains independent. Direct bypasses both.'
+    'Acoustique de pièce (modèle indépendant)' = 'Room acoustics (independent model)'
+    'Sans pièce' = 'Room off'
+    'Petite pièce amortie' = 'Small damped room'
+    'Pièce moyenne' = 'Medium room'
+    'Grande pièce' = 'Large room'
+    'Précision : réduire les réflexions tardives' = 'Precision: reduce late reflections'
+    'Profil anatomique HRTF (comparaison à chaud)' = 'Anatomical HRTF profile (live comparison)'
+    'Élargir la stéréo en 7.1 · graves préservés à l''avant' = 'Expand stereo to 7.1 · keep bass up front'
+    'Enceintes virtuelles' = 'Virtual speakers'
+    'Déplacement des canaux avant HRTF · indépendant de Dolby.' = 'Channel positioning before HRTF · independent of Dolby.'
+    'Activer le Virtual Speaker Shifter' = 'Enable Virtual Speaker Shifter'
+    'Canal à déplacer' = 'Channel to position'
+    'Avant gauche (FL)' = 'Front left (FL)'
+    'Avant droite (FR)' = 'Front right (FR)'
+    'Centre (FC)' = 'Center (FC)'
+    'Caisson (LFE)' = 'Subwoofer (LFE)'
+    'Arrière gauche (BL)' = 'Back left (BL)'
+    'Arrière droite (BR)' = 'Back right (BR)'
+    'Latéral gauche (SL)' = 'Side left (SL)'
+    'Latéral droite (SR)' = 'Side right (SR)'
+    'Décalage angulaire (par pas de 15°)' = 'Angular offset (15° steps)'
+    'Distance relative · atténuation par canal' = 'Relative distance · per-channel attenuation'
+    'Rotation +15°' = 'Rotate +15°'
+    'Rotation -15°' = 'Rotate -15°'
+    'Configuration des enceintes invalide.' = 'Invalid speaker configuration.'
+    'Appliquer : transition à chaud. Positif = rotation vers la gauche. En mode Direct, le Shifter est sans effet. L''expansion adaptative se règle dans Scène, indépendamment du Shifter.' = 'Apply: live transition. Positive = rotate left. Direct mode bypasses the Shifter. Adaptive expansion is controlled separately in Scene.'
+    'Options avancées et état de validation.' = 'Advanced options and validation status.'
+    'Formats / configuration Windows' = 'Formats / Windows configuration'
+    'Le pilote négocie les formats pris en charge. 7.1 virtuel : 48 kHz. Le 24 bits et les autres fréquences dépendent du mode et du format accepté par Windows.' = 'The driver negotiates supported formats. Virtual 7.1: 48 kHz. 24-bit and other rates depend on the mode and format accepted by Windows.'
+    'Périphériques audio' = 'Audio devices'
+    'Temps réel' = 'Real-time processing'
+    'APO : aucune mesure de durée disponible.' = 'APO: no timing measurement available.'
+    'Réinitialiser mesures' = 'Reset measurements'
+    'APO : en attente de nouvelles mesures.' = 'APO: waiting for new measurements.'
+    'Lire le codec' = 'Read codec'
+    'Copié dans le presse-papiers.' = 'Copied to clipboard.'
+    'Diagnostic codec (lecture seule)' = 'Codec diagnostics (read-only)'
+    'Diagnostic matériel' = 'Hardware diagnostics'
+    'Lecture des niveaux du codec, sans changement de réglage.' = 'Read codec levels without changing settings.'
+    'Lire le chemin de lecture' = 'Read playback path'
+    'Lecture matérielle (aucune modification)' = 'Hardware readback (no changes)'
+    'Relevé de configuration pendant la lecture. Ne mesure ni la tension analogique ni le gain de l''amplificateur.' = 'Read configuration during playback. Does not measure analog voltage or amplifier gain.'
+    'Sortie casque (changement au prochain démarrage du flux)' = 'Headphone output (applies when audio stream is reopened)'
+    'Casque façade (connecteur avant)' = 'Front-panel headphones'
+    'Casque arrière (amplificateur arrière)' = 'Rear headphones (rear amplifier)'
+    'Appliquer en volume Windows bas. Matériel et DSP à chaud (lab).' = 'Apply with low Windows volume. Live hardware/DSP settings (lab).'
+    'Codec : non vérifié.' = 'Codec: not verified.'
+    'DSP : non vérifié.' = 'DSP: not verified.'
+    'Casque : volume Windows bas avant de modifier le gain. Sans limiteur, risque d''écrêtage.' = 'Headphones: lower Windows volume before changing gain. Disabling the limiter risks clipping.'
+    'DSP : confirmé par un flux traité, transition terminée.' = 'DSP: confirmed by processed stream; transition completed.'
+    'DSP : publié, non confirmé (jouer un son puis réappliquer).' = 'DSP: published, unconfirmed (play audio and apply again).'
+    'Appliquer' = 'Apply'
+    'Fermer' = 'Close'
+    'DSP : profil EQ non appliqué : ' = 'DSP: EQ preset not applied: '
+    'DSP : publication en cours.' = 'DSP: publishing settings.'
+    'Codec : commande en cours.' = 'Codec: applying settings.'
+    'Événement de confirmation déjà présent.' = 'Acknowledgment event already exists.'
+    'Appliquer le DSP' = 'Apply DSP'
+    'DSP : publié, confirmation indisponible.' = 'DSP: published, acknowledgment unavailable.'
+    'DSP : publié, en attente d''un flux traité.' = 'DSP: published, waiting for processed stream.'
+    'DSP : échec de publication : ' = 'DSP: publication failed: '
+    ' Sauvegarde legacy incomplète.' = ' Legacy settings backup incomplete.'
+    'Codec confirmé : DAC A/B {0:X2}/{1:X2}, PGA A/B {2:X2}/{3:X2}.' = 'Codec confirmed: DAC A/B {0:X2}/{1:X2}, PGA A/B {2:X2}/{3:X2}.'
+    ' Sauvegarde incomplète.' = ' Settings backup incomplete.'
+    'Codec : non confirmé : ' = 'Codec: not confirmed: '
+    'Entrée micro confirmée : ' = 'Microphone input confirmed: '
+    'Entrée micro non confirmée. Fermez les applications de capture et réessayez : ' = 'Microphone input not confirmed. Close capture applications and retry: '
+    ' Sortie casque demandée : redémarrer Windows à volume faible.' = ' Headphone output requested: reboot Windows at low volume.'
+    ' Sortie casque non confirmée : ' = ' Headphone output not confirmed: '
+    'Télémétrie APO indisponible : ' = 'APO telemetry unavailable: '
+    'Mesure Windows indisponible : ' = 'Windows metering unavailable: '
+    'APO : maximum {0} µs ; {1:0.0} % de la durée du bloc.' = 'APO: maximum {0} µs; {1:0.0}% of block duration.'
+    'Dépassement observé : {0} ; erreur DSP : {1}.' = 'Budget exceeded: {0}; DSP error: {1}.'
+    'oui' = 'yes'
+    'non' = 'no'
+    'Mesures : ' = 'Metering: '
+    'Réécoute en cours...' = 'Replaying...'
+    'Réécoute terminée.' = 'Replay completed.'
+    'Signal absent ou très faible : ' = 'No signal or very low signal: '
+    'Test non concluant (' = 'Test inconclusive ('
+    'Test terminé.' = 'Test completed.'
+    'Codec actuel : DAC A/B {0:X2}/{1:X2}, PGA A/B {2:X2}/{3:X2}.' = 'Current codec: DAC A/B {0:X2}/{1:X2}, PGA A/B {2:X2}/{3:X2}.'
+    'Lecture codec indisponible : ' = 'Codec readback unavailable: '
+    'H3 - SADIE II Human' = 'H3 - SADIE II Human'
+    'H4 - SADIE II Human' = 'H4 - SADIE II Human'
+}
+function T([string]$text) {
+    if ($script:uiEnglish -and $script:en.ContainsKey($text)) { return [string]$script:en[$text] }
+    return $text
+}
+# DGX_LOCALIZATION_END
+$uiRegistry = 'HKEY_CURRENT_USER\Software\code34\XonarDgxRust'
+$defaultLanguage = if ([Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq 'fr') { 0 } else { 1 }
+$script:uiEnglish = ([Microsoft.Win32.Registry]::GetValue($uiRegistry,'UiLanguage',$defaultLanguage) -eq 1)
+
 # Restrained, high-contrast palette. Native controls remain keyboard accessible.
 $bg = [Drawing.ColorTranslator]::FromHtml('#16191C')
 $nav = [Drawing.ColorTranslator]::FromHtml('#202428')
@@ -447,7 +636,7 @@ $form.ForeColor = $fg
 $form.Font = New-Object Drawing.Font('Segoe UI',10)
 function Add-Label($caption,$x,$y,$w,$h,$size=10,$color=$fg) {
     $l = New-Object Windows.Forms.Label
-    $l.Text = $caption
+    $l.Text = T $caption
     $l.ForeColor = $color
     $l.Font = New-Object Drawing.Font('Segoe UI',$size)
     $l.Location = New-Object Drawing.Point($x,$y)
@@ -457,7 +646,7 @@ function Add-Label($caption,$x,$y,$w,$h,$size=10,$color=$fg) {
 }
 function Add-Button($caption,$x,$y,$w,$h=36) {
     $b = New-Object Windows.Forms.Button
-    $b.Text = $caption
+    $b.Text = T $caption
     $b.Location = New-Object Drawing.Point($x,$y)
     $b.Size = New-Object Drawing.Size($w,$h)
     $b.FlatStyle = 'Flat'
@@ -502,7 +691,7 @@ $page = $sidebar
 [void](Add-Label 'AUDIO CONTROL' 22 84 135 22 9 $muted)
 $pages = @{}
 $buttons = @{}
-$names = @('Écoute','Égaliseur','Microphone','Scène','Enceintes','Système')
+$names = @('Écoute','Égaliseur','Microphone','Scène','Enceintes','Système','Casque')
 for ($i=0; $i -lt $names.Count; $i++) {
     $name = $names[$i]
     $b = Add-Button $name 12 (140+48*$i) 150 40
@@ -526,6 +715,18 @@ for ($i=0; $i -lt $names.Count; $i++) {
         }
     })
 }
+$page = $sidebar
+[void](Add-Label 'Langue / Language' 20 492 145 24 10 $muted)
+$language = Add-Combo 18 521 140
+[void]$language.Items.AddRange([object[]]@('Français','English'))
+$language.SelectedIndex = if ($script:uiEnglish) { 1 } else { 0 }
+$languageHint=Add-Label '' 18 556 140 80 9 $muted
+$language.Add_SelectedIndexChanged({
+    try {
+        [Microsoft.Win32.Registry]::SetValue($uiRegistry,'UiLanguage',[int]$language.SelectedIndex,[Microsoft.Win32.RegistryValueKind]::DWord)
+        $languageHint.Text='Rouvrir le panneau / Reopen panel'
+    } catch { $languageHint.Text=$_.Exception.Message }
+})
 [void](Add-Label ($env:DGX_CONTROL_VERSION + ' · LAB') 22 678 135 30 9 $muted)
 
 $page = $pages['Écoute']
@@ -533,12 +734,12 @@ $page = $pages['Écoute']
 [void](Add-Label 'Réglages essentiels de la sortie casque.' 32 67 650 25 10 $muted)
 [void](Add-Label 'Mode de traitement' 32 110 650 25 12)
 $processing = Add-Combo 32 140 654
-[void]$processing.Items.AddRange([object[]]@('Surround / DSP (automatique)','Direct Hi-Fi (sans spatialisation)'))
+[void]$processing.Items.AddRange([object[]]@(@('Surround / DSP (automatique)','Direct Hi-Fi (sans spatialisation)') | ForEach-Object { T $_ }))
 $processing.SelectedIndex = $currentDirect
 [void](Add-Label 'Direct : stéréo sans DSP ; les flux 5.1/7.1 sont mixés en stéréo sans filtre binaural.' 32 174 655 42 10 $muted)
 [void](Add-Label 'Niveau casque · DAC CS4245' 32 230 650 25 12)
 $modeBox = Add-Combo 32 260 654
-[void]$modeBox.Items.AddRange([object[]]@('Réglage actuel (-4 dB)','VOIP (<32 ohms)','Pro-gaming (32-64 ohms)','Exciter : DAC 0 dB (ampli non vérifié)'))
+[void]$modeBox.Items.AddRange([object[]]@(@('Réglage actuel (-4 dB)','VOIP (<32 ohms)','Pro-gaming (32-64 ohms)','Exciter : DAC 0 dB (ampli non vérifié)') | ForEach-Object { T $_ }))
 $modeBox.SelectedIndex = $currentMode
 [void](Add-Label 'Gain DSP facultatif (0 dB recommandé)' 32 322 460 25 12)
 $display = Add-Label ("+" + $current + " dB") 590 318 96 30 16 $accent
@@ -549,21 +750,22 @@ $balanceDisplay = Add-Label '' 525 418 165 25 10 $accent
 $balance = Add-Track 28 450 658 45 0 48 $currentBalance 12
 function Balance-Text {
     $v = ($balance.Value-24)/2
-    if ($v -eq 0) { $balanceDisplay.Text = 'Centre' }
-    elseif ($v -lt 0) { $balanceDisplay.Text = "Droite : $v dB" }
-    else { $balanceDisplay.Text = "Gauche : -$v dB" }
+    if ($v -eq 0) { $balanceDisplay.Text = (T 'Centre') }
+    elseif ($v -lt 0) { $balanceDisplay.Text = ((T 'Droite : {0} dB') -f $v) }
+    else { $balanceDisplay.Text = ((T 'Gauche : -{0} dB') -f $v) }
 }
 Balance-Text
 $balance.Add_ValueChanged({ Balance-Text })
 function Add-Meter([int]$kind,$x,$y,$w,$h) {
     $meter = New-Object DgxMeterDisplay($kind)
+    $meter.English = $script:uiEnglish
     $meter.Location = New-Object Drawing.Point($x,$y)
     $meter.Size = New-Object Drawing.Size($w,$h)
     $page.Controls.Add($meter)
     $meter
 }
 $limiterCheck = New-Object Windows.Forms.CheckBox
-$limiterCheck.Text = 'Limiteur dynamique (désactiver pour comparaison à faible gain)'
+$limiterCheck.Text = (T 'Limiteur dynamique (désactiver pour comparaison à faible gain)')
 $limiterCheck.Location = New-Object Drawing.Point(32,495)
 $limiterCheck.Size = New-Object Drawing.Size(655,26)
 $limiterCheck.Checked = (($currentScene -shr 60) -band 1) -eq 0
@@ -578,30 +780,32 @@ Update-DirectUi
 
 $page = $pages['Égaliseur']
 [void](Add-Label 'Égaliseur' 30 23 650 38 25)
-[void](Add-Label '10 bandes · marge EQ automatique · profils musicaux non calibrés.' 32 67 650 25 10 $muted)
+[void](Add-Label '10 bandes · presets modérés · marge EQ automatique.' 32 67 650 25 10 $muted)
 # Independent octave-band listening profiles; see docs/EQ-PROFILES.md.
 $script:eqProfiles = [ordered]@{
     'Neutre' = @(0,0,0,0,0,0,0,0,0,0)
-    'Rock' = @(5,4,0,-4,-3,1,4,6,5,3)
-    'Jazz' = @(4,4,1,-3,-2,1,3,4,2,1)
-    'Techno' = @(7,6,2,-3,-4,-1,2,4,5,3)
-    'Rap / Hip-hop' = @(7,6,3,-2,-3,0,3,3,1,0)
-    'Drum and Bass' = @(8,6,1,-3,-4,-2,2,5,4,2)
-    'Pop' = @(-2,1,3,4,3,0,-1,-2,-1,-2)
-    'Classique' = @(0,0,0,0,0,-1,-3,-4,-4,-5)
-    'Voix' = @(-6,-5,-3,-1,2,4,5,4,1,-2)
-    'Jeux' = @(-4,-3,-2,-2,0,2,5,6,3,0)
-    'Basses profondes' = @(8,7,3,0,-2,-2,-1,0,0,0)
-    'Acoustique' = @(1,2,2,-2,-1,1,3,4,2,0)
-    'Douceur' = @(2,2,1,0,0,-1,-3,-5,-5,-4)
-    'Écoute en V' = @(6,5,1,-4,-5,-2,2,5,6,4)
+    'Précision' = @(0,0,-1,-2,-1,0,1,2,1,0)
+    'Naturel' = @(1,1,0,-1,0,0,0,1,0,0)
+    'Rock' = @(2,2,0,-1,-1,0,1,2,1,0)
+    'Jazz' = @(1,2,1,0,-1,0,1,1,0,0)
+    'Techno' = @(3,2,1,-1,-2,-1,0,1,1,0)
+    'Rap / Hip-hop' = @(3,2,1,-1,-1,0,1,1,0,0)
+    'Drum and Bass' = @(4,3,0,-2,-1,0,1,2,1,0)
+    'Pop' = @(0,1,0,0,-1,0,1,2,1,0)
+    'Classique' = @(0,0,0,0,0,0,0,1,0,0)
+    'Voix' = @(-3,-2,-1,-1,0,1,2,2,0,-1)
+    'Jeux' = @(-2,-1,-1,-1,0,1,2,2,1,0)
+    'Basses profondes' = @(4,3,1,0,-1,0,0,0,0,0)
+    'Acoustique' = @(0,1,0,-1,-1,0,1,2,1,0)
+    'Douceur' = @(1,1,0,0,0,0,-1,-2,-2,-1)
+    'Écoute en V' = @(3,2,0,-1,-2,-1,0,1,2,1)
 }
 
 [void](Add-Label 'Profil musical' 32 114 200 27 12)
 $script:eqPresets = Add-Combo 240 110 446
 $script:eqNames = @($script:eqProfiles.Keys)
-foreach ($name in $script:eqNames) { [void]$script:eqPresets.Items.Add([string]$name) }
-[void]$script:eqPresets.Items.Add('Personnalisé')
+foreach ($name in $script:eqNames) { [void]$script:eqPresets.Items.Add((T ([string]$name))) }
+[void]$script:eqPresets.Items.Add((T 'Personnalisé'))
 $freq = @('31.5','63','125','250','500','1k','2k','4k','8k','16k')
 $script:eqSliders = @()
 $script:eqLabels = @()
@@ -626,7 +830,7 @@ function Set-EqPreset([int]$index) {
     if ($index -lt 0 -or $index -ge $script:eqNames.Count) { return }
     $name = [string]$script:eqNames[$index]
     [int[]]$target = $script:eqProfiles[$name]
-    if ($target.Length -ne 10) { throw 'Profil EQ invalide.' }
+    if ($target.Length -ne 10) { throw (T 'Profil EQ invalide.') }
     $script:eqLoadingPreset = $true
     try {
         $script:eqPresets.SelectedIndex = $index
@@ -636,7 +840,7 @@ function Set-EqPreset([int]$index) {
             $script:eqSliders[$j].Invalidate()
         }
         $actual = @($script:eqSliders | ForEach-Object { $_.Value })
-        if (($actual -join ',') -ne ($target -join ',')) { throw 'Profil EQ non chargé.' }
+        if (($actual -join ',') -ne ($target -join ',')) { throw (T 'Profil EQ non chargé.') }
     } finally { $script:eqLoadingPreset = $false }
 }
 $script:eqPresets.SelectedIndex = $script:eqNames.Count
@@ -651,8 +855,84 @@ $script:eqPresets.Add_SelectedIndexChanged({
     if (-not $script:eqLoadingPreset) { Set-EqPreset ([int]$sender.SelectedIndex) }
 })
 $flat = Add-Button 'Réinitialiser' 32 446 144
-$flat.Add_Click({ Set-EqPreset 0 })
+$flat.Add_Click({
+    Set-EqPreset 0
+    $script:listeningSelect.SelectedIndex = 0
+})
 [void](Add-Label '±12 dB · marge EQ automatique ; ignoré en mode Direct.' 190 452 496 35 10 $muted)
+
+# Listening profiles stage a bounded EQ and reflection preference.
+# Never set DirectStereo, HRTF strength/type, Room, adaptation, or channel routing.
+$script:listeningProfiles = [ordered]@{
+    'Reference Studio' = @{ Bands = @(0,0,0,0,0,0,0,0,0,0); Precision = $true; Fr = 'Équilibre neutre. Réduit les réflexions tardives si une pièce est active.'; En = 'Neutral balance. Reduces late reflections when room effects are active.' }
+    'High-End Hi-Fi'   = @{ Bands = @(0,1,0,0,-1,0,0,1,0,0); Precision = $false; Fr = 'Un peu plus de grave et de clarté. Réflexions normales si une pièce est active.'; En = 'A little more bass and clarity. Standard reflections if a room is active.' }
+    'Analog Luxury'   = @{ Bands = @(1,1,0,0,0,0,0,-1,-1,0); Precision = $false; Fr = 'Grave doux et aigu légèrement atténué. Pas d''harmoniques ajoutées.'; En = 'Gentle bass and slightly softer treble. No added harmonics.' }
+}
+function Get-ListeningProfileIndex([int[]]$bands, [uint64]$scene) {
+    if ($bands.Length -ne 10) { return 0 }
+    $precision = (($scene -shr 61) -band 1) -ne 0
+    $n = 0
+    foreach ($name in $script:listeningProfiles.Keys) {
+        $n++
+        $spec = $script:listeningProfiles[$name]
+        if ($spec.Precision -eq $precision -and ($spec.Bands -join ',') -eq ($bands -join ',')) { return $n }
+    }
+    return 0
+}
+[void](Add-Label 'Restitution / Listening' 32 502 200 27 12)
+$script:listeningSelect = Add-Combo 240 498 446
+[void]$script:listeningSelect.Items.Add((T 'Personnalisé'))
+foreach ($profileName in $script:listeningProfiles.Keys) {
+    [void]$script:listeningSelect.Items.Add([string]$profileName)
+}
+$script:listeningSelect.SelectedIndex = Get-ListeningProfileIndex $currentBands ([uint64]$currentScene)
+$script:listeningHint = Add-Label '' 32 537 655 55 10 $muted
+function Update-ListeningHint {
+    $index = [int]$script:listeningSelect.SelectedIndex
+    if ($index -gt 0) {
+        $profileName = @($script:listeningProfiles.Keys)[$index-1]
+        $spec = $script:listeningProfiles[$profileName]
+        $text = if ($script:uiEnglish) { $spec.En } else { $spec.Fr }
+    } else {
+        $text = if ($script:uiEnglish) { 'Custom listening settings. Spatial mode is independent.' } else { 'Réglages personnalisés. La spatialisation reste indépendante.' }
+    }
+    $script:listeningHint.Text = $text
+}
+Update-ListeningHint
+function Stage-ListeningProfile([int]$index) {
+    if ($index -lt 1 -or $index -gt $script:listeningProfiles.Count) { return }
+    $profileName = @($script:listeningProfiles.Keys)[$index-1]
+    $targetProfile = $script:listeningProfiles[$profileName]
+    [int[]]$target = $targetProfile.Bands
+    if ($target.Length -ne 10 -or @($target | Where-Object { [Math]::Abs($_) -gt 3 }).Count -ne 0) {
+        throw 'Invalid listening profile'
+    }
+    # The existing Apply handler reads all these controls into one 80-byte payload.
+    # No read/write to the registry and no codec operation in this handler.
+    $script:eqLoadingPreset = $true
+    try {
+        $script:eqPresets.SelectedIndex = $script:eqNames.Count
+        for ($j=0; $j -lt 10; $j++) { $script:eqSliders[$j].Value = $target[$j] }
+        if ($null -ne $precisionRoom) { $precisionRoom.Checked = $targetProfile.Precision }
+    } finally { $script:eqLoadingPreset = $false }
+}
+$script:listeningSelect.Add_SelectedIndexChanged({
+    param($sender,$eventArgs)
+    Stage-ListeningProfile ([int]$sender.SelectedIndex)
+    Update-ListeningHint
+})
+foreach ($bandControl in $script:eqSliders) {
+    $bandControl.Add_ValueChanged({
+        if (-not $script:eqLoadingPreset) { $script:listeningSelect.SelectedIndex = 0 }
+    })
+}
+$script:eqPresets.Add_SelectedIndexChanged({
+    if (-not $script:eqLoadingPreset) { $script:listeningSelect.SelectedIndex = 0 }
+})
+$applyDsp = Add-Button 'Appliquer le DSP' 32 596 182
+$applyDsp.Add_Click({ [void](Publish-DgxDsp); Update-Notice })
+$dspOnlyHint = if ($script:uiEnglish) { 'Publishes DSP controls only. Does not change the headphone amp, microphone or hardware routing.' } else { 'Publie uniquement les réglages DSP. Ne touche ni à l''ampli casque, ni au micro, ni au routage matériel.' }
+[void](Add-Label $dspOnlyHint 228 591 460 44 10 $muted)
 
 $page = $pages['Microphone']
 [void](Add-Label 'Microphone' 30 23 650 38 25)
@@ -661,9 +941,9 @@ $micSource = New-Object Windows.Forms.ComboBox
 $micSource.Location = New-Object Drawing.Point(250,64)
 $micSource.Size = New-Object Drawing.Size(437,28)
 $micSource.DropDownStyle = 'DropDownList'
-[void]$micSource.Items.AddRange(@('Micro arrière','Micro façade'))
+[void]$micSource.Items.AddRange(@(@('Micro arrière','Micro façade') | ForEach-Object { T $_ }))
 try { $currentMicSource = [DgxCodecControl]::ReadMicSource($devices[0].InstanceId) }
-catch { Write-Warning ('Entrée micro non confirmée : ' + $_.Exception.Message) }
+catch { Write-Warning ((T 'Entrée micro non confirmée : ') + $_.Exception.Message) }
 $micSource.SelectedIndex = $currentMicSource
 $page.Controls.Add($micSource)
 [void](Add-Label 'Gain matériel de capture · PGA CS4245' 32 110 500 25 12)
@@ -689,7 +969,7 @@ function Verified-Diagnostic {
     $exe = Join-Path ([IO.Path]::GetDirectoryName($env:DGX_INSTALLER_EXE)) 'diagnostics\DgxLive.exe'
     $own = Get-AuthenticodeSignature -LiteralPath $env:DGX_INSTALLER_EXE
     $sig = Get-AuthenticodeSignature -LiteralPath $exe
-    if ($own.Status -ne 'Valid' -or $sig.Status -ne 'Valid' -or $own.SignerCertificate.Thumbprint -ne $sig.SignerCertificate.Thumbprint) { throw 'Signature du diagnostic non vérifiée.' }
+    if ($own.Status -ne 'Valid' -or $sig.Status -ne 'Valid' -or $own.SignerCertificate.Thumbprint -ne $sig.SignerCertificate.Thumbprint) { throw (T 'Signature du diagnostic non vérifiée.') }
     $exe
 }
 function Stop-Mic {
@@ -699,21 +979,21 @@ function Stop-Mic {
 }
 function Start-Mic([bool]$live,[bool]$measureOnly=$false) {
     if ($null -ne $script:micChild) { return }
-    if ($micSource.SelectedIndex -ne $currentMicSource) { $micResult.Text = 'Appliquez le changement d''entrée avant le test.'; return }
-    $answer = [Windows.Forms.MessageBox]::Show($form,'Utilisez uniquement un casque, volume Windows bas. Le test ouvre le micro. Aucun fichier audio ne sera écrit.','Retour micro','OKCancel','Warning')
+    if ($micSource.SelectedIndex -ne $currentMicSource) { $micResult.Text = (T 'Appliquez le changement d''entrée avant le test.'); return }
+    $answer = [Windows.Forms.MessageBox]::Show($form,(T 'Utilisez uniquement un casque, volume Windows bas. Le test ouvre le micro. Aucun fichier audio ne sera écrit.'),(T 'Retour micro'),'OKCancel','Warning')
     if ($answer -ne 'OK') { return }
     try {
         $exe = Verified-Diagnostic
         $arg = if ($measureOnly) { "--test-mic" } elseif ($live) { "--monitor-mic $($returnLevel.Value) $PID" } else { "--replay-mic $($returnLevel.Value)" }
         $script:micChild = New-Object DgxChild($exe,$arg)
         $test.Enabled = $false; $monitor.Enabled = $false; $measureMic.Enabled = $false; $stopMic.Enabled = $true; $returnLevel.Enabled = $false
-        $micResult.Text = if ($measureOnly) { 'Mesure du signal de capture pendant cinq secondes, sans retour.' } elseif ($live) { 'Retour logiciel actif (30 s maximum). Parlez normalement.' } else { 'Parlez pendant cinq secondes ; réécoute automatique ensuite.' }
+        $micResult.Text = if ($measureOnly) { (T 'Mesure du signal de capture pendant cinq secondes, sans retour.') } elseif ($live) { (T 'Retour logiciel actif (30 s maximum). Parlez normalement.') } else { (T 'Parlez pendant cinq secondes ; réécoute automatique ensuite.') }
     } catch { Stop-Mic; $micResult.Text = $_.Exception.Message }
 }
 $test.Add_Click({ Start-Mic $false })
 $measureMic.Add_Click({ Start-Mic $false $true })
 $monitor.Add_Click({ Start-Mic $true })
-$stopMic.Add_Click({ Stop-Mic; $micResult.Text = 'Retour arrêté.' })
+$stopMic.Add_Click({ Stop-Mic; $micResult.Text = (T 'Retour arrêté.') })
 
 $page = $pages['Scène']
 [void](Add-Label 'Scène sonore' 30 23 650 38 25)
@@ -725,20 +1005,38 @@ $spatial.Add_ValueChanged({ $spatialDisplay.Text = $spatial.Value.ToString() + '
 [void](Add-Label '100 % : HRTF. 0 % : mixage sans HRTF. La pièce reste indépendante. Direct ignore les deux.' 32 204 655 46 10 $muted)
 [void](Add-Label 'Acoustique de pièce (modèle indépendant)' 32 259 650 26 12)
 $roomBox = Add-Combo 32 289 655
-[void]$roomBox.Items.AddRange([object[]]@('Sans pièce','Petite pièce amortie','Pièce moyenne','Grande pièce'))
+[void]$roomBox.Items.AddRange([object[]]@(@('Sans pièce','Petite pièce amortie','Pièce moyenne','Grande pièce') | ForEach-Object { T $_ }))
 $roomBox.SelectedIndex = [int](($currentScene -shr 58) -band 3)
 $precisionRoom = New-Object Windows.Forms.CheckBox
-$precisionRoom.Text = 'Précision : réduire les réflexions tardives'
+$precisionRoom.Text = (T 'Précision : réduire les réflexions tardives')
 $precisionRoom.Location = New-Object Drawing.Point(32,326)
 $precisionRoom.Size = New-Object Drawing.Size(655,26)
 $precisionRoom.Checked = (($currentScene -shr 61) -band 1) -ne 0
 $page.Controls.Add($precisionRoom)
-[void](Add-Label 'Profil anatomique HRTF (comparaison à chaud)' 32 355 650 25 10 $muted)
+$precisionRoom.Add_CheckedChanged({
+    if (-not $script:eqLoadingPreset) { $script:listeningSelect.SelectedIndex = 0 }
+})
+[void](Add-Label 'Profil anatomique HRTF (comparaison à chaud)' 32 355 445 25 10 $muted)
+$guidedText = if ($script:uiEnglish) { 'Blind listening test' } else { 'Test à l''aveugle' }
+$guided = Add-Button $guidedText 498 351 188 28
+$guided.Add_Click({
+    try {
+        $base = [IO.Path]::GetDirectoryName($env:DGX_INSTALLER_EXE)
+        if (-not $base) { throw 'Chemin du paquet introuvable / package directory missing' }
+        $test = Join-Path $base 'diagnostics\DgxHrtfTest.html'
+        if (-not (Test-Path -LiteralPath $test -PathType Leaf)) {
+            throw 'Test absent du dossier diagnostics / test file missing from diagnostics'
+        }
+        Start-Process -FilePath $test
+    } catch {
+        [void][Windows.Forms.MessageBox]::Show($form,$_.Exception.Message,$guidedText,'OK','Information')
+    }
+})
 $hrtfProfile = Add-Combo 32 382 655
-[void]$hrtfProfile.Items.AddRange([object[]]@('D1 - Neumann KU100','D2 - KEMAR'))
-$hrtfProfile.SelectedIndex = [int](($currentScene -shr 62) -band 1)
+[void]$hrtfProfile.Items.AddRange([object[]]@(@('D1 - Neumann KU100','D2 - KEMAR','H3 - SADIE II Human','H4 - SADIE II Human') | ForEach-Object { T $_ }))
+$hrtfProfile.SelectedIndex = [int](($currentScene -shr 62) -band 3)
 $sceneExpand = New-Object Windows.Forms.CheckBox
-$sceneExpand.Text = 'Expansion adaptative stéréo vers 7.1 (indépendante du Shifter)'
+$sceneExpand.Text = (T 'Élargir la stéréo en 7.1 · graves préservés à l''avant')
 $sceneExpand.Location = New-Object Drawing.Point(32,420)
 $sceneExpand.Size = New-Object Drawing.Size(655,26)
 $sceneExpand.Checked = (($currentScene -shr 57) -band 1) -ne 0
@@ -749,14 +1047,14 @@ $page = $pages['Enceintes']
 [void](Add-Label 'Enceintes virtuelles' 30 23 650 38 25)
 [void](Add-Label 'Déplacement des canaux avant HRTF · indépendant de Dolby.' 32 67 655 30 10 $muted)
 $sceneEnable = New-Object Windows.Forms.CheckBox
-$sceneEnable.Text = 'Activer le Virtual Speaker Shifter'
+$sceneEnable.Text = (T 'Activer le Virtual Speaker Shifter')
 $sceneEnable.Location = New-Object Drawing.Point(32,108)
 $sceneEnable.Size = New-Object Drawing.Size(650,30)
 $sceneEnable.Checked = (($currentScene -shr 56) -band 1) -ne 0
 $page.Controls.Add($sceneEnable)
 [void](Add-Label 'Canal à déplacer' 32 191 650 26 12)
 $sceneSpeaker = Add-Combo 32 222 655
-[void]$sceneSpeaker.Items.AddRange([object[]]@('Avant gauche (FL)','Avant droite (FR)','Centre (FC)','Caisson (LFE)','Arrière gauche (BL)','Arrière droite (BR)','Latéral gauche (SL)','Latéral droite (SR)'))
+[void]$sceneSpeaker.Items.AddRange([object[]]@(@('Avant gauche (FL)','Avant droite (FR)','Centre (FC)','Caisson (LFE)','Arrière gauche (BL)','Arrière droite (BR)','Latéral gauche (SL)','Latéral droite (SR)') | ForEach-Object { T $_ }))
 $script:sceneAngles = [int[]]::new(8)
 $script:sceneDistances = [int[]]::new(8)
 for ($i=0; $i -lt 8; $i++) {
@@ -825,12 +1123,81 @@ function Get-SceneWord {
     $word = $word -bor ([uint64]$roomBox.SelectedIndex -shl 58)
     if (-not $limiterCheck.Checked) { $word = $word -bor ([uint64]1 -shl 60) }
     if ($precisionRoom.Checked) { $word = $word -bor ([uint64]1 -shl 61) }
-    if ($hrtfProfile.SelectedIndex -eq 1) { $word = $word -bor ([uint64]1 -shl 62) }
-    if (-not (Test-SceneWord $word)) { throw 'Configuration des enceintes invalide.' }
+    $word = $word -bor ([uint64]$hrtfProfile.SelectedIndex -shl 62)
+    if (-not (Test-SceneWord $word)) { throw (T 'Configuration des enceintes invalide.') }
     return [uint64]$word
 }
 [void](Add-Label 'Appliquer : transition à chaud. Positif = rotation vers la gauche. En mode Direct, le Shifter est sans effet. L''expansion adaptative se règle dans Scène, indépendamment du Shifter.' 32 510 655 94 10 $muted)
 
+$page = $pages['Casque']
+[void](Add-Label 'Correction du casque / Headphone correction' 30 23 650 38 23)
+[void](Add-Label 'Modèle / Model' 32 91 200 30 12)
+$headphoneModel = Add-Combo 240 86 446
+[void]$headphoneModel.Items.AddRange([object[]]@((T 'Désactivé'),'HyperX Cloud Alpha (3.5 mm)'))
+$headphoneModel.SelectedIndex = ($currentHeadphoneCorrection -band 255)
+[void](Add-Label 'Intensité / Strength' 32 149 200 30 12)
+$correctionAmount = Add-Track 240 140 400 48 0 100 50 25
+if ($currentHeadphoneCorrection -ne 0) { $correctionAmount.Value = ($currentHeadphoneCorrection -shr 8) }
+$correctionLabel = Add-Label ($correctionAmount.Value.ToString() + ' %') 646 149 60 30 12
+$correctionAmount.Add_ValueChanged({ $correctionLabel.Text = $correctionAmount.Value.ToString() + ' %' })
+$correctionAbout = if ($script:uiEnglish) {
+    'Gentle tonal correction for the wired Cloud Alpha. Does not change spatial mode. Direct bypasses it.'
+} else {
+    'Correction tonale douce du Cloud Alpha filaire. Ne change pas la spatialisation. Sans effet en mode Direct.'
+}
+[void](Add-Label $correctionAbout 32 206 655 62 11 $muted)
+$saveCorrection = Add-Button 'Valider correction / Save' 32 278 215
+$correctionNotice = Add-Label '' 32 329 655 88 11 $accent
+$saveCorrection.Add_Click({
+    try {
+        $word = [int]($headphoneModel.SelectedIndex -bor ([int]$correctionAmount.Value -shl 8))
+        if ($headphoneModel.SelectedIndex -eq 0) { $word = 0 }
+        $saveKey = $root.CreateSubKey($keyName)
+        try { $saveKey.SetValue('HeadphoneCorrectionV1',$word,[Microsoft.Win32.RegistryValueKind]::DWord) }
+        finally { $saveKey.Dispose() }
+        $correctionNotice.Text = if ($script:uiEnglish) {
+            'Saved. Applies the next time Windows creates the audio effects chain.'
+        } else {
+            'Enregistré. Pris en compte à la prochaine création de la chaîne audio par Windows.'
+        }
+    } catch { $correctionNotice.Text = $_.Exception.Message }
+})
+# DGX_DIRECTIONAL_ROOM_BEGIN
+function Get-DirectionalRoomOptions {
+    if ($script:uiEnglish) { 'Original room'; 'Directional · subtle'; 'Directional · stronger' }
+    else { 'Pièce d''origine'; 'Directionnelle · discrète'; 'Directionnelle · renforcée' }
+}
+function Set-DirectionalRoomPreference($registryRoot,$path,[int]$value) {
+    if ($value -lt 0 -or $value -gt 2) { throw 'Invalid directional room selection' }
+    $saveKey = $registryRoot.CreateSubKey($path)
+    try { $saveKey.SetValue('DirectionalRoomV1',$value,[Microsoft.Win32.RegistryValueKind]::DWord) }
+    finally { $saveKey.Dispose() }
+}
+# DGX_DIRECTIONAL_ROOM_END
+$roomTitle = if ($script:uiEnglish) { 'Room depth (experimental)' } else { 'Profondeur de la pièce (expérimental)' }
+[void](Add-Label $roomTitle 32 411 655 27 12)
+$directionalChoice = Add-Combo 32 446 655
+[void]$directionalChoice.Items.AddRange([object[]]@(Get-DirectionalRoomOptions))
+$directionalChoice.SelectedIndex = $currentDirectionalRoom
+$directionalAbout = if ($script:uiEnglish) {
+    'Works when a room is selected in Scene. Does not enable 7.1. Direct bypasses it.'
+} else {
+    'Utilise la pièce choisie dans Scène. N''active pas le 7.1. Sans effet en mode Direct.'
+}
+[void](Add-Label $directionalAbout 32 483 655 42 10 $muted)
+$roomSaveText = if ($script:uiEnglish) { 'Save room depth' } else { 'Enregistrer la profondeur' }
+$roomSave = Add-Button $roomSaveText 32 530 240
+$roomNotice = Add-Label '' 32 569 655 52 10 $accent
+$roomSave.Add_Click({
+    try {
+        Set-DirectionalRoomPreference $root $keyName $directionalChoice.SelectedIndex
+        $roomNotice.Text = if ($script:uiEnglish) {
+            'Saved. Applies the next time Windows creates the audio effects chain.'
+        } else {
+            'Enregistré. Pris en compte à la prochaine création de la chaîne audio par Windows.'
+        }
+    } catch { $roomNotice.Text = $_.Exception.Message }
+})
 $page = $pages['Système']
 [void](Add-Label 'Système' 30 23 650 38 25)
 [void](Add-Label 'Options avancées et état de validation.' 32 67 650 25 10 $muted)
@@ -850,7 +1217,7 @@ $resetTiming.Add_Click({
     $script:timingRatio = 0
     $script:timingOver = $false
     $script:timingError = $false
-    $timingLabel.Text = 'APO : en attente de nouvelles mesures.'
+    $timingLabel.Text = (T 'APO : en attente de nouvelles mesures.')
 })
 $diag = Add-Button 'Lire le codec' 32 384 218 32
 $diag.Add_Click({
@@ -858,8 +1225,8 @@ $diag.Add_Click({
         $raw = [DgxCodecControl]::Read($devices[0].InstanceId)
         $report = ('DAC A/B {0:X2}/{1:X2} ; PGA A/B {2:X2}/{3:X2}' -f $raw[0],$raw[1],$raw[2],$raw[3])
         [Windows.Forms.Clipboard]::SetText($report)
-        [void][Windows.Forms.MessageBox]::Show($form,$report + [Environment]::NewLine + 'Copié dans le presse-papiers.','Diagnostic codec (lecture seule)','OK','Information')
-    } catch { [void][Windows.Forms.MessageBox]::Show($form,$_.Exception.Message,'Diagnostic matériel','OK','Error') }
+        [void][Windows.Forms.MessageBox]::Show($form,$report + [Environment]::NewLine + (T 'Copié dans le presse-papiers.'),(T 'Diagnostic codec (lecture seule)'),'OK','Information')
+    } catch { [void][Windows.Forms.MessageBox]::Show($form,$_.Exception.Message,(T 'Diagnostic matériel'),'OK','Error') }
 })
 [void](Add-Label 'Lecture des niveaux du codec, sans changement de réglage.' 32 423 654 44 10 $muted)
 $pathDiag = Add-Button 'Lire le chemin de lecture' 32 474 272 32
@@ -875,21 +1242,26 @@ $pathDiag.Add_Click({
             ('Requested mode={0} balance={1} mic={2} mic source={3}' -f $raw[28],$raw[29],$raw[30],$raw[31])
         ) -join [Environment]::NewLine
         [Windows.Forms.Clipboard]::SetText($report)
-        [void][Windows.Forms.MessageBox]::Show($form,$report + [Environment]::NewLine + 'Copié dans le presse-papiers.','Lecture matérielle (aucune modification)','OK','Information')
-    } catch { [void][Windows.Forms.MessageBox]::Show($form,$_.Exception.Message,'Diagnostic matériel','OK','Error') }
+        [void][Windows.Forms.MessageBox]::Show($form,$report + [Environment]::NewLine + (T 'Copié dans le presse-papiers.'),(T 'Lecture matérielle (aucune modification)'),'OK','Information')
+    } catch { [void][Windows.Forms.MessageBox]::Show($form,$_.Exception.Message,(T 'Diagnostic matériel'),'OK','Error') }
 })
-[void](Add-Label 'Relevé de configuration pendant la lecture. Ne mesure ni la tension analogique ni le gain de l''amplificateur.' 32 513 654 58 10 $muted)
+[void](Add-Label 'Relevé de configuration pendant la lecture. Ne mesure ni la tension analogique ni le gain de l''amplificateur.' 32 513 654 44 10 $muted)
+[void](Add-Label 'Sortie casque (changement au prochain démarrage du flux)' 32 564 655 24 11)
+$hpOutput = Add-Combo 32 591 655
+[void]$hpOutput.Items.AddRange([object[]]@(@('Casque façade (connecteur avant)','Casque arrière (amplificateur arrière)') | ForEach-Object { T $_ }))
+try { $currentHeadphoneOutput = [DgxCodecControl]::ReadHeadphoneOutput($devices[0].InstanceId) } catch { Write-Warning $_.Exception.Message }
+$hpOutput.SelectedIndex = $currentHeadphoneOutput
 
 $page = $form
 $notice = Add-Label 'Appliquer en volume Windows bas. Matériel et DSP à chaud (lab).' 204 636 680 54 9 $muted
-$script:codecStatus = 'Codec : non vérifié.'
-$script:dspStatus = 'DSP : non vérifié.'
+$script:codecStatus = (T 'Codec : non vérifié.')
+$script:dspStatus = (T 'DSP : non vérifié.')
 $script:dspAck = $null
 $script:dspDeadline = [datetime]::MinValue
 $ackTimer = New-Object Windows.Forms.Timer
 $ackTimer.Interval = 100
 function Update-Notice {
-    $notice.Text = $script:codecStatus + [Environment]::NewLine + $script:dspStatus + [Environment]::NewLine + 'Casque : volume Windows bas avant de modifier le gain. Sans limiteur, risque d''écrêtage.'
+    $notice.Text = $script:codecStatus + [Environment]::NewLine + $script:dspStatus + [Environment]::NewLine + (T 'Casque : volume Windows bas avant de modifier le gain. Sans limiteur, risque d''écrêtage.')
 }
 function Close-DspAck {
     $ackTimer.Stop()
@@ -898,10 +1270,10 @@ function Close-DspAck {
 $ackTimer.Add_Tick({
     if ($null -eq $script:dspAck) { Close-DspAck; return }
     if ($script:dspAck.WaitOne(0)) {
-        $script:dspStatus = 'DSP : confirmé par un flux traité, transition terminée.'
+        $script:dspStatus = (T 'DSP : confirmé par un flux traité, transition terminée.')
         Close-DspAck
     } elseif ([datetime]::UtcNow -ge $script:dspDeadline) {
-        $script:dspStatus = 'DSP : publié, non confirmé (jouer un son puis réappliquer).'
+        $script:dspStatus = (T 'DSP : publié, non confirmé (jouer un son puis réappliquer).')
         Close-DspAck
     }
     Update-Notice
@@ -911,19 +1283,15 @@ $apply.BackColor = $accent
 $apply.ForeColor = $bg
 $close = Add-Button 'Fermer' 758 690 106 34
 $close.Add_Click({ $form.Close() })
-$apply.Add_Click({
+function Publish-DgxDsp {
     try { Set-EqPreset ([int]$script:eqPresets.SelectedIndex) }
     catch {
-        $script:dspStatus = 'DSP : profil EQ non appliqué : ' + $_.Exception.Message
+        $script:dspStatus = (T 'DSP : profil EQ non appliqué : ') + $_.Exception.Message
         Update-Notice
-        return
+        return 'invalid'
     }
-    # No modal confirmation on Apply. Persistent inline warning and existing
-    # codec validation, gain boundaries, transition ramps and error status remain.
-    # Independent DSP and codec paths: publish DSP even if codec is unavailable.
     Close-DspAck
-    $script:dspStatus = 'DSP : publication en cours.'
-    $script:codecStatus = 'Codec : commande en cours.'
+    $script:dspStatus = (T 'DSP : publication en cours.')
     Update-Notice
     $notice.Refresh()
     $bandValues = [int[]]@($script:eqSliders | ForEach-Object { $_.Value })
@@ -940,7 +1308,7 @@ $apply.Add_Click({
         }
         $created = $false
         $script:dspAck = [Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,('Global\DgxDspAck-' + $hex),[ref]$created,$security)
-        if (-not $created) { throw 'Événement de confirmation déjà présent.' }
+        if (-not $created) { throw (T 'Événement de confirmation déjà présent.') }
         $ackAvailable = $true
     } catch { Close-DspAck }
     try {
@@ -956,9 +1324,9 @@ $apply.Add_Click({
             $script:current = $slider.Value
             $script:currentDirect = $processing.SelectedIndex
             $script:currentBands = $bandValues
-            $script:dspStatus = 'DSP : publié, confirmation indisponible.'
+            $script:dspStatus = (T 'DSP : publié, confirmation indisponible.')
             if ($ackAvailable) {
-                $script:dspStatus = 'DSP : publié, en attente d''un flux traité.'
+                $script:dspStatus = (T 'DSP : publié, en attente d''un flux traité.')
                 $script:dspDeadline = [datetime]::UtcNow.AddSeconds(10)
                 $ackTimer.Start()
             }
@@ -969,19 +1337,28 @@ $apply.Add_Click({
             $write.SetValue('EqBands',$bytes,[Microsoft.Win32.RegistryValueKind]::Binary)
         } finally { $write.Dispose() }
     } catch {
-        if ($script:dspStatus -eq 'DSP : publication en cours.') {
+        if ($script:dspStatus -eq (T 'DSP : publication en cours.')) {
             Close-DspAck
-            $script:dspStatus = 'DSP : échec de publication : ' + $_.Exception.Message
+            $script:dspStatus = (T 'DSP : échec de publication : ') + $_.Exception.Message
+            return $false
         } else {
-            $script:dspStatus += ' Sauvegarde legacy incomplète.'
+            $script:dspStatus += (T ' Sauvegarde legacy incomplète.')
         }
     }
+    return $true
+}
+$apply.Add_Click({
+    # Full apply keeps the documented hardware action. The button on the
+    # listening page only publishes the DSP settings and never enters here.
+    if ((Publish-DgxDsp) -eq 'invalid') { return }
+    $script:codecStatus = (T 'Codec : commande en cours.')
+    Update-Notice
     try {
         $codec = [DgxCodecControl]::Apply($devices[0].InstanceId,$modeBox.SelectedIndex,$balance.Value,$mic.Value)
         $script:currentMode = $modeBox.SelectedIndex
         $script:currentMic = $mic.Value
         $script:currentBalance = $balance.Value
-        $script:codecStatus = ('Codec confirmé : DAC A/B {0:X2}/{1:X2}, PGA A/B {2:X2}/{3:X2}.' -f $codec[0],$codec[1],$codec[2],$codec[3])
+        $script:codecStatus = ((T 'Codec confirmé : DAC A/B {0:X2}/{1:X2}, PGA A/B {2:X2}/{3:X2}.') -f $codec[0],$codec[1],$codec[2],$codec[3])
         try {
             $write = $root.CreateSubKey($keyName)
             try {
@@ -989,8 +1366,8 @@ $apply.Add_Click({
                 $write.SetValue('DacBalanceCode',[int]$currentBalance,[Microsoft.Win32.RegistryValueKind]::DWord)
                 $write.SetValue('MicGainCode',[int]$currentMic,[Microsoft.Win32.RegistryValueKind]::DWord)
             } finally { $write.Dispose() }
-        } catch { $script:codecStatus += ' Sauvegarde incomplète.' }
-    } catch { $script:codecStatus = 'Codec : non confirmé : ' + $_.Exception.Message }
+        } catch { $script:codecStatus += (T ' Sauvegarde incomplète.') }
+    } catch { $script:codecStatus = (T 'Codec : non confirmé : ') + $_.Exception.Message }
     try {
         $requestedSource = $micSource.SelectedIndex
         $actualSource = [DgxCodecControl]::ReadMicSource($devices[0].InstanceId)
@@ -1001,8 +1378,19 @@ $apply.Add_Click({
         $write = $root.CreateSubKey($keyName)
         try { $write.SetValue('MicSource',[int]$currentMicSource,[Microsoft.Win32.RegistryValueKind]::DWord) }
         finally { $write.Dispose() }
-        $micResult.Text = 'Entrée micro confirmée : ' + $micSource.SelectedItem
-    } catch { $micResult.Text = 'Entrée micro non confirmée. Fermez les applications de capture et réessayez : ' + $_.Exception.Message }
+        $micResult.Text = (T 'Entrée micro confirmée : ') + $micSource.SelectedItem
+    } catch { $micResult.Text = (T 'Entrée micro non confirmée. Fermez les applications de capture et réessayez : ') + $_.Exception.Message }
+    try {
+        $route = $hpOutput.SelectedIndex
+        if ($route -ne $currentHeadphoneOutput) {
+            [DgxCodecControl]::SelectHeadphoneOutput($devices[0].InstanceId,$route)
+            $script:currentHeadphoneOutput = $route
+            $write=$root.CreateSubKey($keyName)
+            try { $write.SetValue('HeadphoneOutput',[int]$route,[Microsoft.Win32.RegistryValueKind]::DWord) }
+            finally { $write.Dispose() }
+            $script:codecStatus += (T ' Sortie casque demandée : redémarrer Windows à volume faible.')
+        }
+    } catch { $script:codecStatus += (T ' Sortie casque non confirmée : ') + $_.Exception.Message }
     Update-Notice
 })
 
@@ -1019,13 +1407,13 @@ function Start-Meters {
         finally { $key.Dispose() }
     } catch {
         if ($null -ne $script:meterSession) { $script:meterSession.Dispose(); $script:meterSession = $null }
-        $script:meterStatus = 'Télémétrie APO indisponible : ' + $_.Exception.Message
+        $script:meterStatus = (T 'Télémétrie APO indisponible : ') + $_.Exception.Message
         Write-Warning $script:meterStatus
     }
     try {
         $exe = Verified-Diagnostic
         $script:meterChild = New-Object DgxChild($exe,"--meters $PID")
-    } catch { Write-Warning ('Mesure Windows indisponible : ' + $_.Exception.Message) }
+    } catch { Write-Warning ((T 'Mesure Windows indisponible : ') + $_.Exception.Message) }
     $meterTimer.Start()
 }
 function Stop-Meters {
@@ -1056,28 +1444,28 @@ $meterTimer.Add_Tick({
                 $capture = [double]::Parse($Matches[2],[Globalization.CultureInfo]::InvariantCulture)
             }
         }
-        if ($null -ne $data -and $data.Length -eq 23 -and $data[19] -gt 0) {
+        if ($null -ne $data -and $data.Length -eq 25 -and $data[19] -gt 0) {
             $script:timingMax = [Math]::Max($script:timingMax,$data[19])
             $script:timingRatio = [Math]::Max($script:timingRatio,$data[20])
             $script:timingOver = $script:timingOver -or ($data[21] -ne 0)
             $script:timingError = $script:timingError -or ($data[22] -ne 0)
-            $timingLabel.Text = ('APO : maximum {0} µs ; {1:0.0} % de la durée du bloc.' -f $script:timingMax,($script:timingRatio/10)) + [Environment]::NewLine + ('Dépassement observé : {0} ; erreur DSP : {1}.' -f $(if ($script:timingOver) {'oui'} else {'non'}),$(if ($script:timingError) {'oui'} else {'non'}))
+            $timingLabel.Text = ((T 'APO : maximum {0} µs ; {1:0.0} % de la durée du bloc.') -f $script:timingMax,($script:timingRatio/10)) + [Environment]::NewLine + ((T 'Dépassement observé : {0} ; erreur DSP : {1}.') -f $(if ($script:timingOver) {(T 'oui')} else {(T 'non')}),$(if ($script:timingError) {(T 'oui')} else {(T 'non')}))
         }
         $outputMeter.UpdateLevels($data,$capture,$render)
         $micMeter.UpdateLevels($data,$capture,$render)
         $sceneMeter.UpdateLevels($data,$capture,$render)
-    } catch { Write-Warning ('Mesures : ' + $_.Exception.Message) }
+    } catch { Write-Warning ((T 'Mesures : ') + $_.Exception.Message) }
     if ($null -ne $script:micChild) {
         $text = $script:micChild.Result
-        if ($text) { $micResult.Text = $text.Replace('MIC_REPLAY','Réécoute en cours...') }
+        if ($text) { $micResult.Text = $text.Replace('MIC_REPLAY',(T 'Réécoute en cours...')) }
         if ($script:micChild.Done) {
             $script:micChild.Finish()
             $text = $script:micChild.Result
-            if ($text) { $micResult.Text = $text.Replace('MIC_REPLAY','Réécoute terminée.') }
+            if ($text) { $micResult.Text = $text.Replace('MIC_REPLAY',(T 'Réécoute terminée.')) }
             $code = $script:micChild.ExitCode
-            if ($code -eq 4) { $micResult.Text = 'Signal absent ou très faible : ' + $text }
-            elseif ($code -ne 0) { $micResult.Text = 'Test non concluant (' + $code + ') : ' + $text }
-            elseif (-not $text) { $micResult.Text = 'Test terminé.' }
+            if ($code -eq 4) { $micResult.Text = (T 'Signal absent ou très faible : ') + $text }
+            elseif ($code -ne 0) { $micResult.Text = (T 'Test non concluant (') + $code + ') : ' + $text }
+            elseif (-not $text) { $micResult.Text = (T 'Test terminé.') }
             Stop-Mic
         }
     }
@@ -1088,8 +1476,8 @@ $buttons['Écoute'].ForeColor = $bg
 try {
     try {
         $actual = [DgxCodecControl]::Read($devices[0].InstanceId)
-        $script:codecStatus = ('Codec actuel : DAC A/B {0:X2}/{1:X2}, PGA A/B {2:X2}/{3:X2}.' -f $actual[0],$actual[1],$actual[2],$actual[3])
-    } catch { $script:codecStatus = 'Lecture codec indisponible : ' + $_.Exception.Message }
+        $script:codecStatus = ((T 'Codec actuel : DAC A/B {0:X2}/{1:X2}, PGA A/B {2:X2}/{3:X2}.') -f $actual[0],$actual[1],$actual[2],$actual[3])
+    } catch { $script:codecStatus = (T 'Lecture codec indisponible : ') + $_.Exception.Message }
     Update-Notice
     Start-Meters
     [void]$form.ShowDialog()

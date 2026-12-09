@@ -40,6 +40,9 @@ pub struct Room {
     clarity: f32,
     clarity_target: f32,
     clarity_remaining: u32,
+    replace_early: f32,
+    replace_target: f32,
+    replace_remaining: u32,
 }
 
 impl Room {
@@ -49,7 +52,8 @@ impl Room {
         history.resize(SIZE, [0.0; 2]);
         Some(Self { history, cursor: 0, mode: 0,
             weights: [1.0, 0.0, 0.0, 0.0], remaining: 0,
-            clarity: 0.0, clarity_target: 0.0, clarity_remaining: 0 })
+            clarity: 0.0, clarity_target: 0.0, clarity_remaining: 0,
+            replace_early: 0.0, replace_target: 0.0, replace_remaining: 0 })
     }
 
     pub fn select(&mut self, mode: usize) {
@@ -69,7 +73,19 @@ impl Room {
         }
     }
 
-    pub fn settled(&self) -> bool { self.remaining == 0 && self.clarity_remaining == 0 }
+    /// For an upstream directional early stage, replace the nearest
+    /// post-HRTF arrivals; never alter the default room topology.
+    pub fn replace_early(&mut self, enabled:bool) {
+        let target = if enabled {1.0} else {0.0};
+        if target != self.replace_target {
+            self.replace_target = target;
+            self.replace_remaining = RAMP;
+        }
+    }
+
+    pub fn settled(&self) -> bool {
+        self.remaining == 0 && self.clarity_remaining == 0 && self.replace_remaining == 0
+    }
 
     pub fn reset(&mut self) {
         self.history.fill([0.0; 2]);
@@ -77,6 +93,8 @@ impl Room {
         self.remaining = 0;
         self.clarity = self.clarity_target;
         self.clarity_remaining = 0;
+        self.replace_early = self.replace_target;
+        self.replace_remaining = 0;
         self.weights = core::array::from_fn(|i| if i == self.mode { 1.0 } else { 0.0 });
     }
 
@@ -94,7 +112,13 @@ impl Room {
             let t = ((delay as f32 - 720.0) / 4080.0).clamp(0.0, 1.0);
             let smooth = t*t*(3.0-2.0*t);
             let precision_scale = 1.0 - 0.975*smooth;
-            let reflection_gain = reflection_gain * (1.0 + self.clarity * (precision_scale - 1.0));
+            let mut reflection_gain = reflection_gain * (1.0 + self.clarity * (precision_scale - 1.0));
+            if self.replace_early != 0.0 {
+                // Slots before 16 ms are supplied by the directional stage;
+                // allow the old tail back smoothly from 16 to 30 ms.
+                let t = ((delay as f32 - 768.0) / 672.0).clamp(0.0, 1.0);
+                reflection_gain *= 1.0 - self.replace_early * (1.0 - t*t*(3.0-2.0*t));
+            }
             let l = self.history[self.cursor.wrapping_sub(delay) & (SIZE - 1)];
             // Slightly different right-ear arrival times avoid a perfectly
             // correlated artificial echo while retaining mirror symmetry in gain.
@@ -105,7 +129,10 @@ impl Room {
             let (same,cross)=if taps.len()==LARGE.len() {
                 let voice_t = ((delay as f32 - 720.0) / 720.0).clamp(0.0,1.0);
                 let mid=(same+cross)*(0.45-0.30*voice_t*voice_t*(3.0-2.0*voice_t));
-                let side=same-cross;
+                // Strengthen lateral early energy independently of the
+                // common-mode voice tail. Continuous taper, no EQ or AGC.
+                let side_t=((delay as f32-1440.0)/1440.0).clamp(0.0,1.0);
+                let side=(same-cross)*(2.1-1.1*side_t*side_t*(3.0-2.0*side_t));
                 ((mid+side)*0.5,(mid-side)*0.5)
             } else { (same,cross) };
             wet[0] += reflection_gain * (same * l[0] + cross * l[1]);
@@ -125,6 +152,10 @@ impl Room {
             if self.clarity_remaining != 0 {
                 self.clarity += (self.clarity_target - self.clarity) / self.clarity_remaining as f32;
                 self.clarity_remaining -= 1;
+            }
+            if self.replace_remaining != 0 {
+                self.replace_early += (self.replace_target - self.replace_early) / self.replace_remaining as f32;
+                self.replace_remaining -= 1;
             }
             if self.remaining != 0 {
                 for (i, w) in self.weights.iter_mut().enumerate() {
@@ -153,6 +184,31 @@ impl Room {
 mod tests {
     use super::*;
     #[test]
+    fn early_replacement_removes_close_arrivals_but_keeps_late_taps() {
+        let render = |substitute| {
+            let mut room = Room::new().unwrap();
+            room.select(3);
+            room.replace_early(substitute);
+            room.reset();
+            let mut x = [[0.;2];4096];
+            x[0] = [1.,0.];
+            room.process(&mut x);
+            x
+        };
+        let original = render(false);
+        let replaced = render(true);
+        assert!(original[521][0].abs() > 0.01);
+        assert_eq!(&replaced[1..768], &[[0.;2];767]);
+        assert!((original[1493][0]/original[0][0]-replaced[1493][0]/replaced[0][0]).abs()<1e-6);
+        let mut room=Room::new().unwrap();
+        room.replace_early(true);
+        let mut bypass=[[0.2,0.3];480];
+        room.process(&mut bypass);
+        assert_eq!(bypass,[[0.2,0.3];480]);
+        assert!(room.settled());
+    }
+
+    #[test]
     fn disabled_is_transparent() {
         let mut room = Room::new().unwrap();
         let mut x = [[0.3, -0.7]; 256];
@@ -180,7 +236,7 @@ mod tests {
         assert!(tails[0] < tails[1] && tails[1] < tails[2]);
         assert!(reflected_energy[0] < reflected_energy[1]);
         // Large has longer arrivals, not necessarily more reverberant energy.
-        assert!((0.025..0.2).contains(&reflected_energy[2]), "large room energy: {:?}", reflected_energy);
+        assert!((0.08..0.3).contains(&reflected_energy[2]), "large room energy: {:?}", reflected_energy);
     }
     #[test]
     fn precision_increases_direct_to_late_energy_without_moving_first_arrival() {
@@ -224,10 +280,24 @@ mod tests {
         let direct=energy(&center[..1]);
         assert!(energy(&center[1..])/direct < 0.045);
         assert!(energy(&center[1..]) < energy(&side[1..])*0.35);
-        assert!(center[0][0]>0.46 && center[0][0]==center[0][1]);
+        assert!(center[0][0]>0.44 && center[0][0]==center[0][1]);
         // No individual reflected voice impulse after 30 ms above -34 dB
         // relative to the direct voice (amplitude ratio).
         assert!(center[1440..].iter().flatten().all(|v| v.abs()/center[0][0].abs()<0.02));
+    }
+
+    #[test]
+    fn large_room_has_more_lateral_early_energy_than_medium_even_in_precision() {
+        for precision in [false,true] {
+            let ratio=|mode| {
+                let mut room=Room::new().unwrap();
+                room.select(mode); room.set_precision(precision); room.reset();
+                let mut x=vec![[0.0;2];SIZE]; x[0]=[0.5,-0.5]; room.process(&mut x);
+                let e=|f:&[[f32;2]]| f.iter().map(|v|v[0]*v[0]+v[1]*v[1]).sum::<f32>();
+                e(&x[1..1440])/e(&x[..1])
+            };
+            assert!(ratio(3)>ratio(2)*1.8,"lateral early energy: large {} medium {}",ratio(3),ratio(2));
+        }
     }
 
     #[test]

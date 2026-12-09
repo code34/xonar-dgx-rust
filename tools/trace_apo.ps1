@@ -3,6 +3,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory=$true)][ValidateRange(0,1024)][int]$EndpointIndex,
+    [switch]$StereoOn71,
     [string]$LiveExe = (Join-Path $PSScriptRoot 'DgxLive.exe'),
     [string]$Output = (Join-Path $PWD ('DGX-diagnostics-' + (Get-Date -Format 'yyyyMMdd-HHmmss')))
 )
@@ -21,7 +22,8 @@ try {
     & logman.exe start $session -ets -p $provider 0xFFFFFFFFFFFFFFFF 0x5 -o $etl
     if ($LASTEXITCODE -ne 0) { throw 'Could not start ETW (administrator required)' }
     $started = $true
-    & $LiveExe --test-71 $EndpointIndex 2>&1 | Tee-Object -FilePath (Join-Path $root 'wasapi.txt')
+    $layoutArg = if ($StereoOn71) { '--test-stereo-on-71' } else { '--test-71' }
+    & $LiveExe $layoutArg $EndpointIndex 2>&1 | Tee-Object -FilePath (Join-Path $root 'wasapi.txt')
     $liveExit = $LASTEXITCODE
 } finally {
     if ($started) {
@@ -47,7 +49,7 @@ try {
     }
     $lockSuccess = @($traceLines | Where-Object { $_ -match 'DGX APO LockForProcess hr=0x00000000' }).Count
     $processed = @($traceLines | Where-Object { $_ -match 'DGX APO ProcessedBlocks hr=0x00000000 a=[1-9][0-9]* b=0' }).Count
-    @("Test start: $start","DgxLive exit: $liveExit","Provider: $provider",
+    @("Test start: $start","DgxLive exit: $liveExit","Stereo source requested: $StereoOn71","Provider: $provider",
         "Successful lock events (all processes): $lockSuccess",
         "Processing summaries with nonzero blocks and zero errors (all processes): $processed",
         "Correlate event process and endpoint; these counts alone do not prove physical 7.1.",

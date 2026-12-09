@@ -9,6 +9,9 @@ The Rust recovery utility is built as `XonarDgxInstaller.exe` by Windows CI. It 
 
 A kernel driver can still cause a bugcheck even when signed. No installer can guarantee zero blue screens. The safeguards here are package backup, strict device/provider checks, a recorded staged-package identifier, an online restore command and an offline WinRE rollback script.
 
+For the current package and exact commands, start with the
+[Windows 0.1.27 installation and uninstall guide](INSTALLATION-WINDOWS.md).
+
 ## Utility commands
 
 Run from an elevated Command Prompt or right-click the executable and select **Run as administrator**:

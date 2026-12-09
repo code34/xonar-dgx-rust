@@ -207,6 +207,8 @@ int wmain(int argc, wchar_t** argv) {
         IAudioMediaType* supported = nullptr;
         // Exact-support probes need not request an output media-type pointer.
         CHECK(apo->IsInputFormatSupported(&output, &input, nullptr) == S_OK);
+        Media frontWide(8, 0xff); // FLC/FRC is not the supported side pair
+        CHECK(apo->IsInputFormatSupported(&output, &frontWide, nullptr) == APOERR_FORMAT_NOT_SUPPORTED);
         CHECK(apo->IsOutputFormatSupported(&input, &output, nullptr) == S_OK);
         CHECK(apo->IsInputFormatSupported(nullptr, &input, nullptr) == S_OK);
         CHECK(apo->IsOutputFormatSupported(nullptr, &output, nullptr) == S_OK);

@@ -3,6 +3,33 @@
 //! existing discrete channels. No FFT, lookahead, allocation or extra delay.
 const RAMP:u32=480;
 const DISCRETE_HOLD:u32=48000;
+// Two-pole Butterworth high-pass, designed once for the 48 kHz APO.
+// Its phase response affects only the synthesized channels, never L/R.
+struct HighPass {
+    b0: f32, a1: f32, a2: f32,
+    z1: f32, z2: f32,
+}
+impl HighPass {
+    fn new(hz: f32) -> Self {
+        let w = core::f32::consts::TAU * hz / 48000.0;
+        let (sin, cos) = w.sin_cos();
+        let a0 = 1.0 + sin * core::f32::consts::FRAC_1_SQRT_2;
+        Self { b0: (1.0 + cos) / (2.0 * a0), a1: -2.0*cos / a0,
+               a2: (2.0-a0) / a0, z1: 0.0, z2: 0.0 }
+    }
+    fn tick(&mut self, x: f32) -> f32 {
+        let y = self.b0*x + self.z1;
+        self.z1 = (-2.0*self.b0*x - self.a1*y) + self.z2;
+        self.z2 = self.b0*x - self.a2*y;
+        // Flush inaudible residuals so long silences cannot introduce
+        // subnormal processing overhead in the audio callback.
+        if self.z1.abs() < 1e-20 {self.z1=0.0;}
+        if self.z2.abs() < 1e-20 {self.z2=0.0;}
+        y
+    }
+    fn clear(&mut self) {self.z1=0.0; self.z2=0.0;}
+}
+
 pub struct AdaptiveExpansion {
     enabled:bool,
     mix:f32,
@@ -11,10 +38,17 @@ pub struct AdaptiveExpansion {
     side_energy:f32,
     discrete_hold:u32,
     reentry:f32,
+    center_hp:HighPass,
+    surround_hp:HighPass,
 }
 impl AdaptiveExpansion {
-    pub fn new()->Self { Self{enabled:false,mix:0.0,remaining:0,mid_energy:0.0,side_energy:0.0,discrete_hold:0,reentry:1.0} }
+    pub fn new()->Self { Self{enabled:false,mix:0.0,remaining:0,mid_energy:0.0,side_energy:0.0,discrete_hold:0,reentry:1.0,center_hp:HighPass::new(95.),surround_hp:HighPass::new(155.)} }
     pub fn set_enabled(&mut self,enabled:bool) {
+        if enabled && self.bypass() {
+            self.center_hp.clear(); self.surround_hp.clear();
+            self.mid_energy=0.0; self.side_energy=0.0;
+            self.discrete_hold=0; self.reentry=1.0;
+        }
         if enabled!=self.enabled { self.enabled=enabled; self.remaining=RAMP; }
     }
     pub fn settled(&self)->bool { self.remaining==0 }
@@ -22,6 +56,7 @@ impl AdaptiveExpansion {
     pub fn reset(&mut self) {
         self.mix=if self.enabled {1.0}else{0.0}; self.remaining=0;
         self.mid_energy=0.0; self.side_energy=0.0; self.discrete_hold=0; self.reentry=1.0;
+        self.center_hp.clear(); self.surround_hp.clear();
     }
     pub fn process(&mut self,input:&[f32],output:&mut[f32])->bool {
         if input.len()!=output.len() || input.len()%8!=0 {return false;}
@@ -40,8 +75,8 @@ impl AdaptiveExpansion {
             else {self.reentry=(self.reentry+1.0/4800.0).min(1.0);}
             let l=if src[0].is_finite(){src[0].clamp(-8.0,8.0)}else{0.0};
             let r=if src[1].is_finite(){src[1].clamp(-8.0,8.0)}else{0.0};
-            let mid=(l+r)*0.5;
-            let side=(l-r)*0.5;
+            let mid=self.center_hp.tick((l+r)*0.5);
+            let side=self.surround_hp.tick((l-r)*0.5);
             // Relative side energy measures stereo width over ~20ms.
             self.mid_energy+=(mid*mid-self.mid_energy)/960.0;
             self.side_energy+=(side*side-self.side_energy)/960.0;
@@ -72,6 +107,36 @@ mod tests {
         for ch in [2,4,5,6,7] {assert!(out[ch].abs()>1e-4);}
         assert_eq!(out[3],0.0);
     }
+    #[test]
+    fn synthesized_channels_keep_sub_out_and_preserve_full_band_front() {
+        fn ratio(hz:f32, side:bool, split:bool)->f64 {
+            let input:Vec<f32>=(0..24000).flat_map(|i| {
+                let t=0.2*(core::f32::consts::TAU*hz*i as f32/48000.).sin();
+                [t, if side {-t} else {t},0.,0.,0.,0.,0.,0.]
+            }).collect();
+            let mut a=AdaptiveExpansion::new(); a.set_enabled(true); a.reset();
+            let mut out=vec![0.0;input.len()];
+            if split {
+                for (i,o) in input.chunks(97*8).zip(out.chunks_mut(97*8)) {
+                    assert!(a.process(i,o));
+                }
+            } else {assert!(a.process(&input,&mut out));}
+            for (i,o) in input.chunks_exact(8).zip(out.chunks_exact(8)) {
+                assert_eq!(&i[..2], &o[..2]); assert_eq!(o[3], 0.);
+            }
+            let ch=if side {4} else {2};
+            let energy=|buf:&[f32], c:usize| buf[12000*8..].chunks_exact(8)
+                .map(|x|f64::from(x[c]).powi(2)).sum::<f64>();
+            (energy(&out,ch)/energy(&input,0)).sqrt()
+        }
+        for side in [false,true] {
+            let low=ratio(35.,side,false);
+            let high=ratio(1000.,side,false);
+            assert!(high>0.15 && low/high<0.15, "{low} / {high}");
+            assert_eq!(high,ratio(1000.,side,true));
+        }
+    }
+
     #[test]
     fn discrete_source_remains_exact_and_short_pauses_do_not_upmix() {
         let mut a=AdaptiveExpansion::new(); a.set_enabled(true); a.reset();
