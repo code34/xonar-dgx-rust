@@ -174,24 +174,30 @@ pub extern "system" fn dgx_oxygen_set_levels(
     let Ok(old) = read_levels(&mut c) else {
         return 0;
     };
-    let (a, b) = headphone_dac_pair(mode, balance);
-    let pga = mic_pga_register(mic);
-    let wanted = [a, b, pga, pga];
-    for (i, reg) in LEVEL_REGS.iter().copied().enumerate() {
-        if old[i] != wanted[i] && c.write_cs4245_register(reg, wanted[i]).is_err() {
-            for (j, restore) in LEVEL_REGS.iter().copied().enumerate() {
-                let _ = c.write_cs4245_register(restore, old[j]);
-            }
-            return 0;
-        }
+    let (a,b)=headphone_dac_pair(mode,balance);
+    let pga=mic_pga_register(mic);
+    let wanted=[a,b,pga,pga];
+    // Playback transaction is independently committed; capture writes must
+    // not be able to leave the DAC frozen. Roll back the old pair on failure.
+    if !c.commit_dac_pair(a,b){return 0;}
+    let mut capture_ok=true;
+    for (i,reg) in LEVEL_REGS.iter().copied().enumerate().skip(2) {
+        if old[i]!=wanted[i] && c.write_cs4245_register(reg,wanted[i]).is_err(){capture_ok=false;break;}
     }
-    if read_levels(&mut c) == Ok(wanted) {
-        return 1;
+    if capture_ok && read_levels(&mut c)==Ok(wanted){return 1;}
+    for (i,reg) in LEVEL_REGS.iter().copied().enumerate().skip(2) {
+        let _=c.write_cs4245_register(reg,old[i]);
     }
-    for (i, reg) in LEVEL_REGS.iter().copied().enumerate() {
-        let _ = c.write_cs4245_register(reg, old[i]);
-    }
+    let _=c.commit_dac_pair(old[0],old[1]);
     0
+}
+
+/// Apply playback only. No capture PGA, GPIO, DSP, DMA or clock writes.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "system" fn dgx_oxygen_set_headphone_levels(callbacks:DgxRegisterIoCallbacks,mode:u32,balance:u32)->u32 {
+    let mut c=OxygenController::new(CallbackRegisterIo {callbacks});
+    u32::from(c.commit_headphone_dac(mode,balance))
 }
 
 /// Apply the CS4245 DAC speed-family and MCLK settings for a supported rate.
@@ -221,7 +227,8 @@ pub extern "system" fn dgx_oxygen_configure_dac_rate(
     {
         return 0;
     }
-    1
+    u32::from(controller.read_cs4245_register(Cs4245Register::DacControl1)==Ok(next_dac_control)
+        && controller.read_cs4245_register(Cs4245Register::MclkFrequency)==Ok(next_mclk))
 }
 
 /// Select front-panel AUX DAC output or rear output, preserving unrelated bits.
@@ -249,7 +256,7 @@ pub extern "system" fn dgx_oxygen_select_output(
     {
         return 0;
     }
-    1
+    u32::from(controller.read_cs4245_register(Cs4245Register::SignalSelect)==Ok(next))
 }
 
 /// Reapply the configured headphone attenuation with analog output disabled.
@@ -262,7 +269,7 @@ pub extern "system" fn dgx_oxygen_reapply_headphone(
     balance: u32,
 ) -> u32 {
     let mut controller = OxygenController::new(CallbackRegisterIo { callbacks });
-    u32::from(controller.reapply_headphone_dac(mode, balance))
+    u32::from(controller.commit_headphone_dac(mode, balance))
 }
 
 /// Return the physical microphone mux selection, not the cached setting.
