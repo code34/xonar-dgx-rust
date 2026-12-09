@@ -1,5 +1,27 @@
 //! Direct causal FIR convolution with externally prepared HRTF coefficients.
 //! Channel order: FL, FR, FC, LFE, BL, BR, SL, SR (Windows 7.1 surround).
+// Independent accumulators expose a packed f64 multiply/add loop to LLVM
+// without unsafe code, target-specific intrinsics or changing the old engine.
+// Both slices have equal lengths. Newest sample is the last history element.
+#[inline]
+fn dot_reverse(history:&[f64],kernel:&[f64])->f64 {
+    debug_assert_eq!(history.len(),kernel.len());
+    let (h4,tail)=kernel.as_chunks::<4>();
+    let (oldest,bulk)=history.split_at(tail.len());
+    let (x4,empty)=bulk.as_chunks::<4>();
+    debug_assert!(empty.is_empty());
+    let mut acc=[0.0_f64;4];
+    for (x,h) in x4.iter().rev().zip(h4) {
+        acc[0]+=x[3]*h[0];
+        acc[1]+=x[2]*h[1];
+        acc[2]+=x[1]*h[2];
+        acc[3]+=x[0]*h[3];
+    }
+    let mut sum=(acc[0]+acc[1])+(acc[2]+acc[3]);
+    for (&x,&h) in oldest.iter().rev().zip(tail) {sum+=x*h;}
+    sum
+}
+
 pub struct Binaural<const TAPS: usize> {
     kernels: Box<[f64]>,
     history: Box<[f64]>,
@@ -135,8 +157,15 @@ impl<const TAPS: usize> Binaural<TAPS> {
             for (ear, acc) in sum.iter_mut().enumerate() {
                 let k=ch*2+ear;
                 let kernel=&self.kernels[k*TAPS..k*TAPS+self.active_taps[k]];
-                for (&x, &h) in newest.iter().rev().chain(oldest.iter().rev()).zip(kernel) {
-                    *acc += x * h;
+                if TAPS>512 {
+                    let first=kernel.len().min(newest.len());
+                    let (h1,h2)=kernel.split_at(first);
+                    *acc+=dot_reverse(&newest[newest.len()-first..],h1);
+                    *acc+=dot_reverse(&oldest[oldest.len()-h2.len()..],h2);
+                } else {
+                    for (&x, &h) in newest.iter().rev().chain(oldest.iter().rev()).zip(kernel) {
+                        *acc += x * h;
+                    }
                 }
             }
         }
@@ -150,6 +179,16 @@ impl<const TAPS: usize> Binaural<TAPS> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn four_lane_reverse_dot_matches_scalar_for_all_remainders() {
+        for n in 0..1030 {
+            let x:Vec<f64>=(0..n).map(|i|(i as f64*0.137).sin()).collect();
+            let h:Vec<f64>=(0..n).map(|i|(i as f64*0.037).cos()*0.02).collect();
+            let expected:f64=x.iter().rev().zip(&h).map(|(a,b)|a*b).sum();
+            assert!((dot_reverse(&x,&h)-expected).abs()<1e-10);
+        }
+    }
 
     #[test]
     fn extended_fir_skips_only_exact_padding_and_retains_delayed_samples() {
