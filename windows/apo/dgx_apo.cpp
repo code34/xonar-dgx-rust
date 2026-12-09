@@ -165,10 +165,10 @@ class LiveSettings {
         DWORD correction=0, correctionSize=sizeof(correction), correctionType=0;
         const auto status=RegQueryValueExW(key_, L"HeadphoneCorrectionV1", nullptr,
             &correctionType, reinterpret_cast<BYTE*>(&correction), &correctionSize);
-        const LONG strength=status==ERROR_SUCCESS && correctionType==REG_DWORD &&
+        const LONG correctionStrength=status==ERROR_SUCCESS && correctionType==REG_DWORD &&
             correctionSize==sizeof(correction) && (correction&255u)==1 &&
             (correction>>8)<=100 ? static_cast<LONG>(correction>>8) : 0;
-        InterlockedExchange(&headphone_strength_,strength);
+        InterlockedExchange(&headphone_strength_,correctionStrength);
         LONG settings[20]{};
         DWORD size = sizeof(settings), type = 0;
         if (RegQueryValueExW(key_, L"LiveDspSettings", nullptr, &type,
