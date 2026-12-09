@@ -404,6 +404,7 @@ $currentBands = [int[]]::new(10)
 $currentSpatial = 100
 $currentHeadphoneCorrection = 0
 $currentDirectionalRoom = 0
+$currentExpansionPolicy = 1
 $currentScene = [uint64]0
 function Test-SceneWord([uint64]$word) {
     for ($i=0; $i -lt 8; $i++) {
@@ -429,6 +430,7 @@ if ($null -ne $key) {
         $currentHeadphoneOutput = Read-Setting $key 'HeadphoneOutput' 0 1
         $currentBalance = Read-Setting $key 'DacBalanceCode' 24 48
         $currentDirectionalRoom = Read-Setting $key 'DirectionalRoomV1' 0 2
+        $currentExpansionPolicy = Read-Setting $key 'ExpansionPolicyV1' 1 1
         $correctionWord = Read-Setting $key 'HeadphoneCorrectionV1' 0 65535
         if (($correctionWord -band 255) -le 1 -and ($correctionWord -shr 8) -le 100) {
             $currentHeadphoneCorrection = $correctionWord
@@ -1036,7 +1038,7 @@ $hrtfProfile = Add-Combo 32 382 655
 [void]$hrtfProfile.Items.AddRange([object[]]@(@('D1 - Neumann KU100','D2 - KEMAR','H3 - SADIE II Human','H4 - SADIE II Human') | ForEach-Object { T $_ }))
 $hrtfProfile.SelectedIndex = [int](($currentScene -shr 62) -band 3)
 $sceneExpand = New-Object Windows.Forms.CheckBox
-$sceneExpand.Text = (T 'Élargir la stéréo en 7.1 · graves préservés à l''avant')
+$sceneExpand.Text = if ($script:uiEnglish) {'Adaptive stereo-to-7.1 expansion'} else {'Expansion adaptative stéréo vers 7.1'}
 $sceneExpand.Location = New-Object Drawing.Point(32,420)
 $sceneExpand.Size = New-Object Drawing.Size(655,26)
 $sceneExpand.Checked = (($currentScene -shr 57) -band 1) -ne 0
@@ -1127,7 +1129,25 @@ function Get-SceneWord {
     if (-not (Test-SceneWord $word)) { throw (T 'Configuration des enceintes invalide.') }
     return [uint64]$word
 }
-[void](Add-Label 'Appliquer : transition à chaud. Positif = rotation vers la gauche. En mode Direct, le Shifter est sans effet. L''expansion adaptative se règle dans Scène, indépendamment du Shifter.' 32 510 655 94 10 $muted)
+[void](Add-Label 'Appliquer : transition à chaud. Positif = rotation vers la gauche. En mode Direct, le Shifter est sans effet. L''expansion adaptative se règle dans Scène, indépendamment du Shifter.' 32 505 655 47 10 $muted)
+$expansionTitle=if ($script:uiEnglish) {'Expansion policy (next audio graph)'} else {'Mode expansion (prochaine chaîne audio)'}
+[void](Add-Label $expansionTitle 32 554 655 23 10 $muted)
+$expansionPolicy=Add-Combo 32 582 455
+$expansionChoices=if ($script:uiEnglish) { @('Strict stereo / bass protected','Adaptive 0.1.25 / full band') } else { @('Stéréo stricte / graves protégés','Adaptative 0.1.25 / pleine bande') }
+[void]$expansionPolicy.Items.AddRange([object[]]$expansionChoices)
+$expansionPolicy.SelectedIndex=$currentExpansionPolicy
+$expansionSave=Add-Button $(if ($script:uiEnglish) {'Save'} else {'Enregistrer'}) 498 581 188 32
+$expansionSave.Add_Click({
+    try {
+        $value=[int]$expansionPolicy.SelectedIndex
+        if ($value -notin 0,1) {throw 'Invalid expansion policy'}
+        $saveKey=$root.CreateSubKey($keyName)
+        try {$saveKey.SetValue('ExpansionPolicyV1',$value,[Microsoft.Win32.RegistryValueKind]::DWord)}
+        finally {$saveKey.Dispose()}
+        $script:dspStatus=if ($script:uiEnglish) {'Expansion policy saved. Reopen audio applications or reboot.'} else {'Mode expansion enregistré. Relancer les applications audio ou redémarrer.'}
+    } catch {$script:dspStatus=$_.Exception.Message}
+    Update-Notice
+})
 
 $page = $pages['Casque']
 [void](Add-Label 'Correction du casque / Headphone correction' 30 23 650 38 23)
