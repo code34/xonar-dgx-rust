@@ -26,6 +26,7 @@ pub struct DgxContext {
     channels: usize,
     headphone_eq: Option<HeadphoneEq>,
     headphone_mix: u32,
+    headphone_target: u32,
     stereo_output: OutputStage,
     eq: Option<Box<StereoEq>>,
     max_frames: usize,
@@ -497,6 +498,7 @@ pub unsafe extern "C" fn dgx_apo_create(
         channels: channels as usize,
         headphone_eq: None,
         headphone_mix: 0,
+        headphone_target: TRANSITION_FRAMES,
         stereo_output,
         eq,
         max_frames: max_frames as usize,
@@ -555,6 +557,19 @@ pub unsafe extern "C" fn dgx_apo_prepare_headphone_eq_v1(
     let ctx=unsafe {&mut *context};
     ctx.headphone_eq=if prepared.attenuation_db()==0. {None} else {Some(prepared)};
     ctx.headphone_mix=0;
+    ctx.headphone_target=TRANSITION_FRAMES;
+    0
+}
+
+/// Change the wet/dry strength of a prepared full correction, without allocation.
+/// # Safety
+/// Exclusively owned context, on audio processing owner.
+#[no_mangle]
+pub unsafe extern "C" fn dgx_apo_set_headphone_strength_v1(context:*mut DgxContext,amount:u32)->i32 {
+    if !aligned(context) || amount>100 {return -1;}
+    let ctx=unsafe {&mut *context};
+    if amount!=0 && ctx.headphone_eq.is_none(){return -1;}
+    ctx.headphone_target=TRANSITION_FRAMES*amount/100;
     0
 }
 
@@ -964,10 +979,10 @@ pub unsafe extern "C" fn dgx_apo_process(
     let mut correction_active=false;
     if let Some(eq) = &mut ctx.headphone_eq {
         let direct=ctx.live.as_ref().is_some_and(|l|l.packed & (1 << 55)!=0);
-        let target=if direct{0}else{TRANSITION_FRAMES};
+        let target=if direct{0}else{ctx.headphone_target};
         // Advance the blend per sample, so callback size cannot change its duration.
         // Keep the correction history warm while the dry signal passes unchanged.
-        correction_active=ctx.headphone_mix!=0 || !direct;
+        correction_active=ctx.headphone_mix!=0 || target!=0;
         for frame in output.iter_mut() {
             if ctx.headphone_mix<target {ctx.headphone_mix+=1;}
             else if ctx.headphone_mix>target {ctx.headphone_mix-=1;}
@@ -1174,6 +1189,40 @@ mod tests {
             assert_eq!(&got[2*600..],&wave[2*600..]);
             assert_eq!(pull(experimental,&wave),wave);
             for ctx in [old,experimental] {dgx_apo_destroy(ctx);}
+        }
+    }
+
+    #[test]
+    fn headphone_strength_changes_live_without_recreating_context() {
+        let n=2048;
+        let mut profile=vec![0u8;PROFILE_BYTES];
+        for kernel in [0,3] {profile[kernel*4096..kernel*4096+8].copy_from_slice(&0.5_f64.to_le_bytes());}
+        let gains=[0.0;10];
+        let band=[DgxHeadphoneBand{kind:0,hz:733.,gain_db:4.,q:1.}];
+        let input:Vec<f32>=(0..n).flat_map(|i| {
+            let v=0.1*(i as f32*core::f32::consts::TAU*733./48000.).sin();
+            [v,v]
+        }).collect();
+        unsafe {
+            let ctx=dgx_apo_create(48000,2,3,n as u32,profile.as_ptr(),profile.len(),gains.as_ptr(),0.);
+            assert!(!ctx.is_null());
+            assert_eq!(dgx_apo_prepare_headphone_eq_v1(ctx,band.as_ptr(),1,ptr::null(),0,100),0);
+            assert_eq!(dgx_apo_enable_live(ctx,packed([0;10],0,false)|(1<<56)),0);
+            let mut snapshots=Vec::new();
+            for strength in [0,50,100,0] {
+                assert_eq!(dgx_apo_set_headphone_strength_v1(ctx,strength),0);
+                let mut out=vec![0.0;n*2];
+                for _ in 0..3{assert!(dgx_apo_process(ctx,input.as_ptr(),out.as_mut_ptr(),n as u32)>=0);}
+                snapshots.push(out);
+            }
+            assert_eq!(snapshots[0],input);
+            assert_eq!(snapshots[3],input);
+            assert_ne!(snapshots[0],snapshots[1]);assert_ne!(snapshots[1],snapshots[2]);
+            for i in 1200..n*2 {
+                assert!((snapshots[1][i]-(snapshots[0][i]+snapshots[2][i])*0.5).abs()<2e-6);
+            }
+            assert_eq!(dgx_apo_set_headphone_strength_v1(ctx,101),-1);
+            dgx_apo_destroy(ctx);
         }
     }
 
