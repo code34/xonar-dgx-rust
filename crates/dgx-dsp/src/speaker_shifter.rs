@@ -115,12 +115,15 @@ pub struct SpeakerShifter {
     current: Matrix,
     target: Matrix,
     remaining: u32,
+    ramp_frames:u32,
 }
 
 impl SpeakerShifter {
-    pub fn new(channels: usize) -> Option<Self> {
+    pub fn new(channels: usize) -> Option<Self> {Self::at_rate(channels,48000)}
+    pub fn at_rate(channels:usize,rate:u32)->Option<Self> {
+        if !matches!(rate,48000|96000){return None;}
         let current = matrix(channels, 0)?;
-        Some(Self { channels, word: 0, current, target: current, remaining: 0 })
+        Some(Self { channels, word: 0, current, target: current, remaining: 0, ramp_frames:RAMP*(rate/48000) })
     }
 
     /// Processing-owner only. Bounded scalar work, no allocation or I/O.
@@ -131,7 +134,7 @@ impl SpeakerShifter {
         let Some(next) = matrix(self.channels, word) else { return false };
         self.word = word;
         self.target = next;
-        self.remaining = if self.current == self.target { 0 } else { RAMP };
+        self.remaining = if self.current == self.target { 0 } else { self.ramp_frames };
         true
     }
 
