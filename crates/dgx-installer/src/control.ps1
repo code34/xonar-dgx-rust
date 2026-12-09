@@ -607,11 +607,12 @@ $script:en = @{
     'Test terminé.' = 'Test completed.'
     'Codec actuel : DAC A/B {0:X2}/{1:X2}, PGA A/B {2:X2}/{3:X2}.' = 'Current codec: DAC A/B {0:X2}/{1:X2}, PGA A/B {2:X2}/{3:X2}.'
     'Lecture codec indisponible : ' = 'Codec readback unavailable: '
-    'H3 - SADIE II Human' = 'H3 - SADIE II Human'
-    'H4 - SADIE II Human' = 'H4 - SADIE II Human'
+    'H3 - Sujet humain 03 (SADIE II)' = 'H3 - Human subject 03 (SADIE II)'
+    'H4 - Sujet humain 04 (SADIE II)' = 'H4 - Human subject 04 (SADIE II)'
 }
 function T([string]$text) {
     if ($script:uiEnglish -and $script:en.ContainsKey($text)) { return [string]$script:en[$text] }
+    if ($script:uiEnglish -and $text.EndsWith(' [0.1.25]')) { return (T $text.Substring(0,$text.Length-9)) + ' [0.1.25]' }
     return $text
 }
 # DGX_LOCALIZATION_END
@@ -743,6 +744,8 @@ $processing.SelectedIndex = $currentDirect
 $modeBox = Add-Combo 32 260 654
 [void]$modeBox.Items.AddRange([object[]]@(@('Réglage actuel (-4 dB)','VOIP (<32 ohms)','Pro-gaming (32-64 ohms)','Exciter : DAC 0 dB (ampli non vérifié)') | ForEach-Object { T $_ }))
 $modeBox.SelectedIndex = $currentMode
+$applyHeadphone = Add-Button $(if ($script:uiEnglish) {'Apply hardware levels'} else {'Appliquer les niveaux matériels'}) 407 292 280 26
+$applyHeadphone.Add_Click({ Apply-HardwareLevels; Update-Notice })
 [void](Add-Label 'Gain DSP facultatif (0 dB recommandé)' 32 322 460 25 12)
 $display = Add-Label ("+" + $current + " dB") 590 318 96 30 16 $accent
 $slider = Add-Track 28 355 658 52 0 24 $current 3
@@ -801,6 +804,19 @@ $script:eqProfiles = [ordered]@{
     'Acoustique' = @(0,1,0,-1,-1,0,1,2,1,0)
     'Douceur' = @(1,1,0,0,0,0,-1,-2,-2,-1)
     'Écoute en V' = @(3,2,0,-1,-2,-1,0,1,2,1)
+    'Rock [0.1.25]' = @(5,4,0,-4,-3,1,4,6,5,3)
+    'Jazz [0.1.25]' = @(4,4,1,-3,-2,1,3,4,2,1)
+    'Techno [0.1.25]' = @(7,6,2,-3,-4,-1,2,4,5,3)
+    'Rap / Hip-hop [0.1.25]' = @(7,6,3,-2,-3,0,3,3,1,0)
+    'Drum and Bass [0.1.25]' = @(8,6,1,-3,-4,-2,2,5,4,2)
+    'Pop [0.1.25]' = @(-2,1,3,4,3,0,-1,-2,-1,-2)
+    'Classique [0.1.25]' = @(0,0,0,0,0,-1,-3,-4,-4,-5)
+    'Voix [0.1.25]' = @(-6,-5,-3,-1,2,4,5,4,1,-2)
+    'Jeux [0.1.25]' = @(-4,-3,-2,-2,0,2,5,6,3,0)
+    'Basses profondes [0.1.25]' = @(8,7,3,0,-2,-2,-1,0,0,0)
+    'Acoustique [0.1.25]' = @(1,2,2,-2,-1,1,3,4,2,0)
+    'Douceur [0.1.25]' = @(2,2,1,0,0,-1,-3,-5,-5,-4)
+    'Écoute en V [0.1.25]' = @(6,5,1,-4,-5,-2,2,5,6,4)
 }
 
 [void](Add-Label 'Profil musical' 32 114 200 27 12)
@@ -1035,7 +1051,7 @@ $guided.Add_Click({
     }
 })
 $hrtfProfile = Add-Combo 32 382 655
-[void]$hrtfProfile.Items.AddRange([object[]]@(@('D1 - Neumann KU100','D2 - KEMAR','H3 - SADIE II Human','H4 - SADIE II Human') | ForEach-Object { T $_ }))
+[void]$hrtfProfile.Items.AddRange([object[]]@(@('D1 - Neumann KU100','D2 - KEMAR','H3 - Sujet humain 03 (SADIE II)','H4 - Sujet humain 04 (SADIE II)') | ForEach-Object { T $_ }))
 $hrtfProfile.SelectedIndex = [int](($currentScene -shr 62) -band 3)
 $sceneExpand = New-Object Windows.Forms.CheckBox
 $sceneExpand.Text = if ($script:uiEnglish) {'Adaptive stereo-to-7.1 expansion'} else {'Expansion adaptative stéréo vers 7.1'}
@@ -1168,20 +1184,20 @@ $correctionAbout = if ($script:uiEnglish) {
 [void](Add-Label $correctionAbout 32 206 655 62 11 $muted)
 $saveCorrection = Add-Button 'Valider correction / Save' 32 278 215
 $correctionNotice = Add-Label '' 32 329 655 88 11 $accent
-$saveCorrection.Add_Click({
+function Publish-HeadphoneCorrection {
     try {
         $word = [int]($headphoneModel.SelectedIndex -bor ([int]$correctionAmount.Value -shl 8))
         if ($headphoneModel.SelectedIndex -eq 0) { $word = 0 }
         $saveKey = $root.CreateSubKey($keyName)
         try { $saveKey.SetValue('HeadphoneCorrectionV1',$word,[Microsoft.Win32.RegistryValueKind]::DWord) }
         finally { $saveKey.Dispose() }
-        $correctionNotice.Text = if ($script:uiEnglish) {
-            'Saved. Applies the next time Windows creates the audio effects chain.'
-        } else {
-            'Enregistré. Pris en compte à la prochaine création de la chaîne audio par Windows.'
-        }
-    } catch { $correctionNotice.Text = $_.Exception.Message }
-})
+        $correctionNotice.Text = if ($processing.SelectedIndex -eq 1) {
+            if ($script:uiEnglish) {'Saved. Direct bypasses correction.'} else {'Enregistré. Le mode Direct désactive la correction.'}
+        } elseif ($script:uiEnglish) { 'Published to the active APO. Play audio to hear the change.' }
+        else {'Publié vers l''APO actif. Écouter pour comparer.'}
+    } catch { $correctionNotice.Text = $_.Exception.Message; throw }
+}
+$saveCorrection.Add_Click({ try { Publish-HeadphoneCorrection } catch { } })
 # DGX_DIRECTIONAL_ROOM_BEGIN
 function Get-DirectionalRoomOptions {
     if ($script:uiEnglish) { 'Widened room (0.1.26)'; 'Directional · subtle'; 'Directional · stronger'; 'Original room (0.1.25)' }
@@ -1298,14 +1314,20 @@ $ackTimer.Add_Tick({
     }
     Update-Notice
 })
-$apply = Add-Button 'Appliquer' 640 690 106 34
+$apply = Add-Button $(if ($script:uiEnglish) {'Apply all'} else {'Tout appliquer'}) 604 690 142 34
 $apply.BackColor = $accent
 $apply.ForeColor = $bg
 $close = Add-Button 'Fermer' 758 690 106 34
 $close.Add_Click({ $form.Close() })
 function Publish-DgxDsp {
-    try { Set-EqPreset ([int]$script:eqPresets.SelectedIndex) }
-    catch {
+    # Read the displayed slider values, not the preset a second time.
+    # A preset is loaded only when selected, so manual edits are preserved.
+    try {
+        if ($script:eqSliders.Count -ne 10) { throw 'EQ controls unavailable' }
+        foreach ($bandControl in $script:eqSliders) {
+            if ($bandControl.Value -lt -12 -or $bandControl.Value -gt 12) {throw 'Invalid EQ gain'}
+        }
+    } catch {
         $script:dspStatus = (T 'DSP : profil EQ non appliqué : ') + $_.Exception.Message
         Update-Notice
         return 'invalid'
@@ -1367,10 +1389,7 @@ function Publish-DgxDsp {
     }
     return $true
 }
-$apply.Add_Click({
-    # Full apply keeps the documented hardware action. The button on the
-    # listening page only publishes the DSP settings and never enters here.
-    if ((Publish-DgxDsp) -eq 'invalid') { return }
+function Apply-HardwareLevels {
     $script:codecStatus = (T 'Codec : commande en cours.')
     Update-Notice
     try {
@@ -1388,6 +1407,11 @@ $apply.Add_Click({
             } finally { $write.Dispose() }
         } catch { $script:codecStatus += (T ' Sauvegarde incomplète.') }
     } catch { $script:codecStatus = (T 'Codec : non confirmé : ') + $_.Exception.Message }
+}
+$apply.Add_Click({
+    if ((Publish-DgxDsp) -eq 'invalid') { return }
+    try { Publish-HeadphoneCorrection } catch { $script:dspStatus += ' / ' + $_.Exception.Message }
+    Apply-HardwareLevels
     try {
         $requestedSource = $micSource.SelectedIndex
         $actualSource = [DgxCodecControl]::ReadMicSource($devices[0].InstanceId)
