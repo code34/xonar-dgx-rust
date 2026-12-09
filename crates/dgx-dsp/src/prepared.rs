@@ -248,7 +248,7 @@ mod tests {
             profile[tap * 8..(tap + 1) * 8].copy_from_slice(&value.to_le_bytes());
         }
         let source = profile.as_chunks::<8>().0;
-        let bound = frontal_pair_bound(source, 256);
+        let bound = frontal_pair_bound(source, 512, 256);
         for bin in 0..=8192 {
             let w = core::f64::consts::PI * f64::from(bin) / 8192.0;
             let re = 0.3 - 0.5 * (w * 73.0).cos() + 0.2 * (w * 179.0).cos();
