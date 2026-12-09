@@ -429,7 +429,7 @@ if ($null -ne $key) {
         $currentMicSource = Read-Setting $key 'MicSource' 0 1
         $currentHeadphoneOutput = Read-Setting $key 'HeadphoneOutput' 0 1
         $currentBalance = Read-Setting $key 'DacBalanceCode' 24 48
-        $currentDirectionalRoom = Read-Setting $key 'DirectionalRoomV1' 0 2
+        $currentDirectionalRoom = Read-Setting $key 'DirectionalRoomV1' 0 3
         $currentExpansionPolicy = Read-Setting $key 'ExpansionPolicyV1' 1 1
         $correctionWord = Read-Setting $key 'HeadphoneCorrectionV1' 0 65535
         if (($correctionWord -band 255) -le 1 -and ($correctionWord -shr 8) -le 100) {
@@ -1184,11 +1184,11 @@ $saveCorrection.Add_Click({
 })
 # DGX_DIRECTIONAL_ROOM_BEGIN
 function Get-DirectionalRoomOptions {
-    if ($script:uiEnglish) { 'Original room'; 'Directional · subtle'; 'Directional · stronger' }
-    else { 'Pièce d''origine'; 'Directionnelle · discrète'; 'Directionnelle · renforcée' }
+    if ($script:uiEnglish) { 'Widened room (0.1.26)'; 'Directional · subtle'; 'Directional · stronger'; 'Original room (0.1.25)' }
+    else { 'Pièce élargie (0.1.26)'; 'Directionnelle · discrète'; 'Directionnelle · renforcée'; 'Pièce d''origine (0.1.25)' }
 }
 function Set-DirectionalRoomPreference($registryRoot,$path,[int]$value) {
-    if ($value -lt 0 -or $value -gt 2) { throw 'Invalid directional room selection' }
+    if ($value -lt 0 -or $value -gt 3) { throw 'Invalid directional room selection' }
     $saveKey = $registryRoot.CreateSubKey($path)
     try { $saveKey.SetValue('DirectionalRoomV1',$value,[Microsoft.Win32.RegistryValueKind]::DWord) }
     finally { $saveKey.Dispose() }
