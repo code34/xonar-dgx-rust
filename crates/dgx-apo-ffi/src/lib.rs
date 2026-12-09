@@ -688,6 +688,18 @@ pub unsafe extern "C" fn dgx_apo_prepare_directional_room_v1(context:*mut DgxCon
     0
 }
 
+/// Restore original 0.1.25 room character before enabling live processing.
+/// # Safety
+/// Exclusively owned context before enabling live processing.
+#[no_mangle]
+pub unsafe extern "C" fn dgx_apo_set_room_character_v1(context:*mut DgxContext,legacy:u32)->i32 {
+    if !aligned(context) || legacy>1 {return -1;}
+    let ctx=unsafe {&mut *context};
+    if ctx.live.is_some() || ctx.directional_room.is_some() {return -1;}
+    ctx.room.set_legacy_large(legacy==1);
+    0
+}
+
 /// Configure expansion policy before streaming. 0 = strict native stereo
 /// with bass protection; 1 = original full-band adaptive 0.1.25 policy.
 /// # Safety
