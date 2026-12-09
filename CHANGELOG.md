@@ -2,6 +2,15 @@
 
 Development versions are test-signed laboratory builds, not Microsoft-signed releases. Physical observations and CI results are distinguished below.
 
+## 0.1.29 — native 96 kHz and hardware gain candidate
+
+- Stereo headphone and virtual 7.1 WaveRT advertise and validate 16-bit and 24-in-32-bit PCM at 48 and 96 kHz. Keep OEM default 48 kHz. Native APO accepts matched rates only; no resampling of audio samples. Correct timing budget for the negotiated rate.
+- Native DSP uses rate-matched HRTFs, 1024-tap maximum heap-backed FIR engine, rate-correct ten-band EQ and headphone correction, limiter hold/release, 10 ms control fades, room delay and decay times, expansion filters and channel movement. All 48 kHz behavior is retained. The new 96 kHz HRTF kernels are derived by causal band-limited interpolation from the existing checksum-verified 48 kHz SADIE II HRIRs (common 32-sample filter delay except the equal-ear LFE). They are not native measured 96 kHz HRIRs and do not claim ultrasonic spatial accuracy. Direct mode retains native PCM samples. Increased CPU demand must be assessed, particularly on the target i5-4690K.
+- Test 48/96 kHz COM configurations, mixed-rate rejection, native graph, impulse timing, coefficient interpolation, measured-profile wall-clock timing. No claim of physical 96 kHz streaming until tested on the DGX.
+- Apply CS4245 DAC A/B values as one hardware Freeze-latch transaction (DS656F5 §6.2.1 / Table 6). Use soft ramp without zero-cross gating (DS656F5 §6.12.1); retain unrelated DAC control bits. Read back the freeze release, both attenuation bytes and transition control, and recheck after a 30 ms guard outside the callback. Reject pre-existing freeze or power-down; attempt rollback on failure. No gain beyond unity, no speculative external amplifier register or GPIO.
+- Dedicated bounded playback-only KS property and UI button; does not write microphone PGA. Full Apply retains microphone behavior. Reapply the same DAC transaction at stream format setup and resume; verify DAC clock and AUX output selection readback. The reported register levels are not voltage measurements. This is a hardware-control correction, not proof that the original physical gain deficit or lack of differences is solved.
+- Original 0.1.28 CI build fix for C++ variable-name collision also included. Native 96 kHz performance and hardware behavior still pending validation.
+
 ## 0.1.28 — regression recovery candidate
 
 - Recover the 0.1.25 adaptive full-band expansion for Windows-padded stereo on an eight-channel graph, with the original content guard and no synthesized LFE. Restore it by default; keep strict stereo-only bass-protected expansion as an explicit opt-in graph policy. Real discrete content is copied without added synthesized channels while the guard is active. The heuristic cannot identify a native multichannel source during long front-only passages.
