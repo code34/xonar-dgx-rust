@@ -228,6 +228,58 @@ impl<I: RegisterIo> OxygenController<I> {
             && self.read_cs4245_register(Cs4245Register::DacBControl) == Ok(b)
     }
 
+    /// Apply both DAC attenuations using the DS656F5 Freeze latch.
+    /// Caller serializes codec access, at PASSIVE_LEVEL. Keep the hardware
+    /// soft ramp active, but remove zero-cross gating so a sustained signal
+    /// cannot stall the gain transition. No analog switch, boost or DMA reset.
+    pub fn commit_headphone_dac(&mut self, mode:u32, balance:u32)->bool {
+        if mode>3 || balance>48{return false;}
+        let (a,b)=headphone_dac_pair(mode,balance);
+        self.commit_dac_pair(a,b)
+    }
+
+    /// Internal bounded register transaction; also permits restoring the exact
+    /// previous attenuation pair. Never writes the microphone PGA.
+    pub fn commit_dac_pair(&mut self,a:u8,b:u8)->bool {
+        use Cs4245Register::{ChipId,PowerControl,DacControl2,DacAControl,DacBControl};
+        let Ok(id)=self.read_cs4245_register(ChipId) else{return false;};
+        let Ok(power)=self.read_cs4245_register(PowerControl) else{return false;};
+        // A pre-existing freeze or power-down is an error, not permission to
+        // commit another transaction's pending ADC/mute settings.
+        if id&0xf0!=0xc0 || power&0x83!=0{return false;}
+        let Ok(control)=self.read_cs4245_register(DacControl2) else{return false;};
+        let Ok(old_a)=self.read_cs4245_register(DacAControl) else{return false;};
+        let Ok(old_b)=self.read_cs4245_register(DacBControl) else{return false;};
+        let ramp=(control&!0xc0)|0x80;
+        let ok=self.write_cs4245_register(DacControl2,ramp).is_ok()
+            && self.read_cs4245_register(DacControl2)==Ok(ramp)
+            && self.write_cs4245_register(PowerControl,power|0x80).is_ok()
+            && self.read_cs4245_register(PowerControl)==Ok(power|0x80)
+            && self.write_cs4245_register(DacAControl,a).is_ok()
+            && self.write_cs4245_register(DacBControl,b).is_ok()
+            && self.read_cs4245_register(DacAControl)==Ok(a)
+            && self.read_cs4245_register(DacBControl)==Ok(b)
+            && self.write_cs4245_register(PowerControl,power).is_ok()
+            && self.read_cs4245_register(PowerControl)==Ok(power);
+        if ok {
+            // 1 dB per eight LRCKs; even a full 127.5 dB sweep needs <22 ms
+            // at 48 kHz. A 30 ms guard is outside the real-time path.
+            self.io.delay_ms(30);
+            if self.read_cs4245_register(DacAControl)==Ok(a)
+                && self.read_cs4245_register(DacBControl)==Ok(b)
+                && self.read_cs4245_register(PowerControl)==Ok(power)
+                && self.read_cs4245_register(DacControl2)==Ok(ramp){return true;}
+        }
+        // Attempt a stereo rollback; always attempt to release the freeze.
+        // On any bus failure report failure, never claim hardware gain applied.
+        let _=self.write_cs4245_register(PowerControl,power|0x80);
+        let _=self.write_cs4245_register(DacAControl,old_a);
+        let _=self.write_cs4245_register(DacBControl,old_b);
+        let _=self.write_cs4245_register(PowerControl,power);
+        let _=self.write_cs4245_register(DacControl2,control);
+        false
+    }
+
     /// Bounded input selector only: rear microphone = 0, front panel = 2.
     /// Caller must serialize SPI with stream/power changes and stop capture.
     pub fn select_microphone(&mut self, front: bool) -> bool {
@@ -1012,6 +1064,39 @@ mod tests {
         }
         let io = controller.into_inner();
         assert_eq!((io.codec[0x07], io.codec[0x08]), (0x11, 0x12));
+    }
+
+    #[test]
+    fn atomic_headphone_modes_release_freeze_and_keep_soft_ramp() {
+        let mut io=CodecModelIo::new();
+        io.codec[1]=0xc3;io.codec[0xc]=0xe0;
+        let mut c=OxygenController::new(io);
+        for (mode,want) in [(1,0x20),(2,0x0e),(3,0),(1,0x20)] {
+            assert!(c.commit_headphone_dac(mode,24));
+            assert_eq!(c.read_cs4245_register(Cs4245Register::DacAControl),Ok(want));
+            assert_eq!(c.read_cs4245_register(Cs4245Register::DacBControl),Ok(want));
+            assert_eq!(c.read_cs4245_register(Cs4245Register::PowerControl),Ok(0));
+            assert_eq!(c.read_cs4245_register(Cs4245Register::DacControl2),Ok(0xa0));
+        }
+        let io=c.into_inner();
+        assert_eq!((io.codec[7],io.codec[8]),(0x11,0x12));
+        assert_eq!(io.bus.delays_ms,[30,30,30,30]);
+    }
+
+    #[test]
+    fn atomic_headphone_rejects_stuck_register_and_rolls_back() {
+        for stuck in [0x02,0x0a,0x0b,0x0c] {
+            let mut io=CodecModelIo::new();io.codec[1]=0xc3;io.codec[0xc]=0xe0;
+            io.stuck_register=Some(stuck);
+            let mut c=OxygenController::new(io);
+            assert!(!c.commit_headphone_dac(3,24));
+            let io=c.into_inner();
+            assert_eq!((io.codec[2],io.codec[10],io.codec[11],io.codec[12]),(0,0x20,0x20,0xe0));
+        }
+        let mut io=CodecModelIo::new();io.codec[1]=0xc3;io.codec[2]=0x80;
+        let mut c=OxygenController::new(io);
+        assert!(!c.commit_headphone_dac(3,24));
+        assert_eq!(c.into_inner().codec[2],0x80);
     }
 
     #[test]
