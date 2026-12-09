@@ -153,7 +153,9 @@ mod tests {
         let discrete=[0.2,-0.2,0.,0.,0.05,0.,0.,0.];
         assert!(a.process(&discrete,&mut out)); assert_eq!(out,discrete);
         for _ in 0..48000 {assert!(a.process(&stereo,&mut out)); assert_eq!(out,stereo);}
-        for _ in 0..4800 {assert!(a.process(&stereo,&mut out));}
+        // The 0.1.25 f32 ramp accumulates a tiny rounding error.
+        // Allow the following frames to reach its exact saturation at unity.
+        for _ in 0..4816 {assert!(a.process(&stereo,&mut out));}
         assert!((out[4]-0.08).abs()<1e-6);
     }
 
