@@ -19,7 +19,7 @@ impl<const TAPS: usize> Binaural<TAPS> {
         coefficients: impl IntoIterator<Item = f64>,
         channels: usize,
     ) -> Option<Self> {
-        if TAPS == 0 || TAPS > 512 || !matches!(channels, 6 | 8) {
+        if TAPS == 0 || TAPS > 1024 || !matches!(channels, 6 | 8) {
             return None;
         }
         let count = 16 * TAPS;
