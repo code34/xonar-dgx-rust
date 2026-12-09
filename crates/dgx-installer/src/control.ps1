@@ -106,6 +106,20 @@ public static class DgxCodecControl {
             if(BitConverter.ToInt32(actual,0)!=route) throw new InvalidOperationException("Headphone output preference not confirmed.");
         }
     }
+    public static byte[] ApplyHeadphone(string id,int mode,int balance) {
+        if(mode<0 || mode>3 || balance<0 || balance>48) throw new ArgumentOutOfRangeException();
+        using(SafeFileHandle h=Open(id)) {
+            byte[] value=new byte[8];
+            Buffer.BlockCopy(new int[]{mode,balance},0,value,0,8);
+            Property(h,2,value,4);
+            byte[] actual=new byte[4];
+            Property(h,1,actual,4);
+            int gain=new int[]{8,32,14,0}[mode];
+            int a=gain+Math.Max(0,balance-24), b=gain+Math.Max(0,24-balance);
+            if(actual[0]!=a || actual[1]!=b) throw new InvalidOperationException("DAC readback differs from requested levels.");
+            return actual;
+        }
+    }
     public static byte[] Apply(string id, int mode, int balance, int mic) {
         if (mode < 0 || mode > 3 || balance < 0 || balance > 48 || mic < 0 || mic > 48)
             throw new ArgumentOutOfRangeException();
@@ -745,7 +759,7 @@ $modeBox = Add-Combo 32 260 654
 [void]$modeBox.Items.AddRange([object[]]@(@('Réglage actuel (-4 dB)','VOIP (<32 ohms)','Pro-gaming (32-64 ohms)','Exciter : DAC 0 dB (ampli non vérifié)') | ForEach-Object { T $_ }))
 $modeBox.SelectedIndex = $currentMode
 $applyHeadphone = Add-Button $(if ($script:uiEnglish) {'Apply hardware levels'} else {'Appliquer les niveaux matériels'}) 407 292 280 26
-$applyHeadphone.Add_Click({ Apply-HardwareLevels; Update-Notice })
+$applyHeadphone.Add_Click({ Apply-HardwareLevels -PlaybackOnly; Update-Notice })
 [void](Add-Label 'Gain DSP facultatif (0 dB recommandé)' 32 322 460 25 12)
 $display = Add-Label ("+" + $current + " dB") 590 318 96 30 16 $accent
 $slider = Add-Track 28 355 658 52 0 24 $current 3
@@ -1238,7 +1252,7 @@ $page = $pages['Système']
 [void](Add-Label 'Système' 30 23 650 38 25)
 [void](Add-Label 'Options avancées et état de validation.' 32 67 650 25 10 $muted)
 [void](Add-Label 'Formats / configuration Windows' 32 114 650 26 12)
-[void](Add-Label 'Le pilote négocie les formats pris en charge. 7.1 virtuel : 48 kHz. Le 24 bits et les autres fréquences dépendent du mode et du format accepté par Windows.' 32 147 654 62 10 $muted)
+[void](Add-Label $(if ($script:uiEnglish) {'Stereo / virtual 7.1: 48 or 96 kHz, 16 or 24 valid bits. Select the Windows endpoint format. 96 kHz HRTFs derived from 48 kHz measurements.'} else {'Stéréo / 7.1 virtuel : 48 ou 96 kHz, 16 ou 24 bits utiles. Choisir le format Windows. HRTF 96 kHz dérivées des mesures 48 kHz.'}) 32 147 654 62 10 $muted)
 $sound = Add-Button 'Périphériques audio' 32 226 208
 $sound.Add_Click({ Start-Process -FilePath "$env:SystemRoot\System32\control.exe" -ArgumentList 'mmsys.cpl' })
 [void](Add-Label 'Temps réel' 32 286 650 26 12)
@@ -1389,21 +1403,21 @@ function Publish-DgxDsp {
     }
     return $true
 }
-function Apply-HardwareLevels {
+function Apply-HardwareLevels([switch]$PlaybackOnly) {
     $script:codecStatus = (T 'Codec : commande en cours.')
     Update-Notice
     try {
-        $codec = [DgxCodecControl]::Apply($devices[0].InstanceId,$modeBox.SelectedIndex,$balance.Value,$mic.Value)
+        $codec = if ($PlaybackOnly) {[DgxCodecControl]::ApplyHeadphone($devices[0].InstanceId,$modeBox.SelectedIndex,$balance.Value)} else {[DgxCodecControl]::Apply($devices[0].InstanceId,$modeBox.SelectedIndex,$balance.Value,$mic.Value)}
         $script:currentMode = $modeBox.SelectedIndex
-        $script:currentMic = $mic.Value
+        if (-not $PlaybackOnly) {$script:currentMic = $mic.Value}
         $script:currentBalance = $balance.Value
-        $script:codecStatus = ((T 'Codec confirmé : DAC A/B {0:X2}/{1:X2}, PGA A/B {2:X2}/{3:X2}.') -f $codec[0],$codec[1],$codec[2],$codec[3])
+        $script:codecStatus = if ($script:uiEnglish) { 'DAC commanded/read back: L {0:0.0} dB / R {1:0.0} dB (voltage unmeasured)' -f (-0.5*$codec[0]),(-0.5*$codec[1]) } else { 'DAC commandé/relu : G {0:0.0} dB / D {1:0.0} dB (tension non mesurée)' -f (-0.5*$codec[0]),(-0.5*$codec[1]) }
         try {
             $write = $root.CreateSubKey($keyName)
             try {
                 $write.SetValue('HeadphoneMode',[int]$currentMode,[Microsoft.Win32.RegistryValueKind]::DWord)
                 $write.SetValue('DacBalanceCode',[int]$currentBalance,[Microsoft.Win32.RegistryValueKind]::DWord)
-                $write.SetValue('MicGainCode',[int]$currentMic,[Microsoft.Win32.RegistryValueKind]::DWord)
+                if (-not $PlaybackOnly) {$write.SetValue('MicGainCode',[int]$currentMic,[Microsoft.Win32.RegistryValueKind]::DWord)}
             } finally { $write.Dispose() }
         } catch { $script:codecStatus += (T ' Sauvegarde incomplète.') }
     } catch { $script:codecStatus = (T 'Codec : non confirmé : ') + $_.Exception.Message }
