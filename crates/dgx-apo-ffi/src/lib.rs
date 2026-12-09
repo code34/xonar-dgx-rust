@@ -6,7 +6,7 @@ use dgx_dsp::{
     eq::{Band, EqPresetBank, SmoothEq, StereoEq},
     headphone_eq::{self, Prepared as HeadphoneEq},
     pipeline::SurroundLayout,
-    prepared::{PreparedHeadphone, PROFILE_BYTES},
+    prepared::{PreparedHeadphone, profile_bytes},
     speaker_shifter::{valid_scene, SpeakerShifter},
     room::Room,
     true_peak::TruePeak,
@@ -14,8 +14,11 @@ use dgx_dsp::{
     OutputStage,
 };
 use std::{mem, ptr, slice};
+#[cfg(test)]
+use dgx_dsp::prepared::PROFILE_BYTES;
 
 pub struct DgxContext {
+    rate:u32,
     dsp: Option<PreparedHeadphone>,
     alternates: [Option<PreparedHeadphone>;3],
     alternate_scratch: Vec<[f32;2]>,
@@ -50,6 +53,7 @@ pub struct DgxContext {
 
 // Linked sample-peak protection, no lookahead or processing allocations.
 struct StereoMakeup {
+    scale:u32,
     gain: f32,
     envelope: f32,
     hold: u32,
@@ -61,12 +65,15 @@ impl StereoMakeup {
     const RELEASE: f32 = 0.00010416; // 200 ms at 48 kHz
     const HOLD_FRAMES: u32 = 1440; // 30 ms; avoid tracking individual waveform peaks
 
-    fn new(db: f32) -> Option<Self> {
+    #[cfg(test)]
+    fn new(db:f32)->Option<Self>{Self::at_rate(db,48000)}
+    fn at_rate(db:f32,rate:u32)->Option<Self> {
         if !(0.0..=24.0).contains(&db) {
             return None;
         }
         let gain = 10.0_f32.powf(db / 20.0);
         Some(Self {
+            scale:rate/48000,
             gain,
             envelope: gain,
             hold: 0,
@@ -94,11 +101,11 @@ impl StereoMakeup {
             };
             if target < self.gain && target <= self.envelope {
                 self.envelope = target;
-                self.hold = Self::HOLD_FRAMES;
+                self.hold = Self::HOLD_FRAMES*self.scale;
             } else if self.hold != 0 {
                 self.hold -= 1;
             } else {
-                self.envelope += (target - self.envelope) * Self::RELEASE;
+                self.envelope += (target - self.envelope) * (Self::RELEASE/self.scale as f32);
             }
             if self.envelope < self.gain {
                 self.limited_frames = self.limited_frames.saturating_add(1);
@@ -160,6 +167,7 @@ fn decode_live(packed: u64, _channels: usize) -> Option<LiveSettings> {
 }
 
 struct LiveDsp {
+    scale:u32,
     bank: EqPresetBank,
     eq: SmoothEq,
     packed: u64,
@@ -185,9 +193,11 @@ struct LiveDsp {
 }
 
 impl LiveDsp {
-    fn new(channels: usize, packed: u64, front_reference_gain: f32) -> Option<Self> {
+    #[cfg(test)]
+    fn new(channels:usize,packed:u64,front_reference_gain:f32)->Option<Self>{Self::at_rate(channels,packed,front_reference_gain,48000)}
+    fn at_rate(channels:usize,packed:u64,front_reference_gain:f32,rate:u32)->Option<Self>{
         let config = decode_live(packed, channels)?;
-        let bank = EqPresetBank::new(48000.0, EQ_FREQUENCIES, 1.4)?;
+        let bank = EqPresetBank::new(rate as f32, EQ_FREQUENCIES, 1.4)?;
         let eq = SmoothEq::new(bank.select(config.bands)?);
         let gain_table = core::array::from_fn(|i| 10.0_f32.powf((i as f32 - 120.0) / 20.0));
         let active = config.db != 0
@@ -197,6 +207,7 @@ impl LiveDsp {
         let gain = gain_table[120 + config.db - headroom];
         let ceiling = if active { StereoMakeup::CEILING } else { 1.0 };
         Some(Self {
+            scale:rate/48000,
             bank,
             eq,
             packed,
@@ -238,7 +249,7 @@ impl LiveDsp {
             let Some(target) = self.bank.select(config.bands) else {
                 return false;
             };
-            if !self.eq.transition(target, TRANSITION_FRAMES) {
+            if !self.eq.transition(target, TRANSITION_FRAMES*self.scale) {
                 return true;
             }
             self.bands = config.bands;
@@ -258,7 +269,7 @@ impl LiveDsp {
         };
         self.target_limiter_mix = if packed >> 63 == 0 { 1.0 } else { 0.0 };
         self.target_direct_mix = 1.0 - config.strength;
-        self.ramp = TRANSITION_FRAMES;
+        self.ramp = TRANSITION_FRAMES*self.scale;
         self.packed = packed;
         true
     }
@@ -353,11 +364,11 @@ impl LiveDsp {
             };
             if target < 1.0 && target <= self.limiter {
                 self.limiter = target;
-                self.hold = StereoMakeup::HOLD_FRAMES;
+                self.hold = StereoMakeup::HOLD_FRAMES*self.scale;
             } else if self.hold != 0 {
                 self.hold -= 1;
             } else {
-                self.limiter += (target - self.limiter) * StereoMakeup::RELEASE;
+                self.limiter += (target - self.limiter) * (StereoMakeup::RELEASE/self.scale as f32);
             }
             if self.limiter < 0.99999 && self.limiter_mix > 0.0 {
                 self.limited_frames = self.limited_frames.saturating_add(1);
@@ -424,7 +435,7 @@ pub unsafe extern "C" fn dgx_apo_create(
     gains: *const f32,
     headroom_db: f32,
 ) -> *mut DgxContext {
-    if rate != 48000 || !aligned(gains) || !(1..=16384).contains(&max_frames) {
+    if !matches!(rate,48000|96000) || !aligned(gains) || !(1..=16384).contains(&max_frames) {
         return ptr::null_mut();
     }
     let gains = unsafe { slice::from_raw_parts(gains, 10) };
@@ -447,7 +458,7 @@ pub unsafe extern "C" fn dgx_apo_create(
     let dsp = if native_stereo && profile.is_null() && profile_len == 0 {
         None // legacy standalone stereo-only callers
     } else {
-        if profile_len != PROFILE_BYTES || profile.is_null() {
+        if profile_len != profile_bytes(rate) || profile.is_null() {
             return ptr::null_mut();
         }
         let layout = if native_stereo { Some(SurroundLayout::SevenOne) } else { SurroundLayout::from_windows_mask(channels as usize, mask) };
@@ -461,9 +472,9 @@ pub unsafe extern "C" fn dgx_apo_create(
         };
         Some(dsp)
     };
-    let makeup = eq.as_ref().and_then(|_| StereoMakeup::new(0.0));
+    let makeup = eq.as_ref().and_then(|_| StereoMakeup::at_rate(0.0,rate));
     let render_channels = if native_stereo && dsp.is_some() { 8 } else { channels as usize };
-    let scene = SpeakerShifter::new(render_channels);
+    let scene = SpeakerShifter::at_rate(render_channels,rate);
     let mut stereo_scratch = Vec::new();
     if native_stereo && dsp.is_some() {
         let count = max_frames as usize * 8;
@@ -478,7 +489,7 @@ pub unsafe extern "C" fn dgx_apo_create(
         if expansion_scratch.try_reserve_exact(count).is_err(){return ptr::null_mut();}
         expansion_scratch.resize(count,0.0);
     }
-    let Some(room) = Room::new() else { return ptr::null_mut(); };
+    let Some(room) = Room::at_rate(rate) else { return ptr::null_mut(); };
     let mut scene_scratch = Vec::new();
     if scene.is_some() {
         let count = max_frames as usize * render_channels;
@@ -488,6 +499,7 @@ pub unsafe extern "C" fn dgx_apo_create(
         scene_scratch.resize(count, 0.0);
     }
     Box::into_raw(Box::new(DgxContext {
+        rate,
         dsp,
         alternates: [None,None,None],
         alternate_scratch: Vec::new(),
@@ -498,7 +510,7 @@ pub unsafe extern "C" fn dgx_apo_create(
         channels: channels as usize,
         headphone_eq: None,
         headphone_mix: 0,
-        headphone_target: TRANSITION_FRAMES,
+        headphone_target: TRANSITION_FRAMES*(rate/48000),
         stereo_output,
         eq,
         max_frames: max_frames as usize,
@@ -508,7 +520,7 @@ pub unsafe extern "C" fn dgx_apo_create(
         scene_word: 0,
         scene_scratch,
         stereo_scratch,
-        adaptive: AdaptiveExpansion::new(),
+        adaptive: AdaptiveExpansion::at_rate(rate).unwrap(),
         expansion_scratch,
         legacy_expansion: false,
         room,
@@ -553,11 +565,11 @@ pub unsafe extern "C" fn dgx_apo_prepare_headphone_eq_v1(
         unsafe {slice::from_raw_parts(ptr,n as usize)}.iter().copied().map(decode_headphone_band).collect()
     };
     let (Some(l),Some(r))=(coeff(left,nl),coeff(right,nr)) else {return -1;};
-    let Ok(prepared)=HeadphoneEq::new(48000,&l,&r,amount as u8) else {return -1;};
     let ctx=unsafe {&mut *context};
+    let Ok(prepared)=HeadphoneEq::new(ctx.rate,&l,&r,amount as u8) else {return -1;};
     ctx.headphone_eq=if prepared.attenuation_db()==0. {None} else {Some(prepared)};
     ctx.headphone_mix=0;
-    ctx.headphone_target=TRANSITION_FRAMES;
+    ctx.headphone_target=TRANSITION_FRAMES*(ctx.rate/48000);
     0
 }
 
@@ -569,7 +581,7 @@ pub unsafe extern "C" fn dgx_apo_set_headphone_strength_v1(context:*mut DgxConte
     if !aligned(context) || amount>100 {return -1;}
     let ctx=unsafe {&mut *context};
     if amount!=0 && ctx.headphone_eq.is_none(){return -1;}
-    ctx.headphone_target=TRANSITION_FRAMES*amount/100;
+    ctx.headphone_target=TRANSITION_FRAMES*(ctx.rate/48000)*amount/100;
     0
 }
 
@@ -586,7 +598,7 @@ pub unsafe extern "C" fn dgx_apo_set_makeup_gain(context: *mut DgxContext, db: f
         ctx.makeup = None;
         return 0;
     }
-    let Some(makeup) = StereoMakeup::new(db) else {
+    let Some(makeup) = StereoMakeup::at_rate(db,ctx.rate) else {
         return -1;
     };
     ctx.makeup = Some(makeup);
@@ -606,7 +618,7 @@ pub unsafe extern "C" fn dgx_apo_enable_live(context: *mut DgxContext, packed: u
         .dsp
         .as_ref()
         .map_or(1.0, PreparedHeadphone::front_reference_gain);
-    let Some(live) = LiveDsp::new(ctx.channels, packed, reference) else {
+    let Some(live) = LiveDsp::at_rate(ctx.channels, packed, reference,ctx.rate) else {
         return -1;
     };
     ctx.live = Some(Box::new(live));
@@ -667,15 +679,16 @@ pub unsafe extern "C" fn dgx_apo_prepare_alternate(context: *mut DgxContext, pro
 /// Exclusively owned context before enabling live processing; profile valid for len bytes.
 #[no_mangle]
 pub unsafe extern "C" fn dgx_apo_prepare_profile(context:*mut DgxContext,index:u32,profile:*const u8,len:usize)->i32 {
-    if !aligned(context) || profile.is_null() || len!=PROFILE_BYTES || !(1..=3).contains(&index) {return -1;}
+    if !aligned(context) || profile.is_null() || !(1..=3).contains(&index) {return -1;}
     let ctx=unsafe { &mut *context };
+    if len!=profile_bytes(ctx.rate){return -1;}
     let slot=index as usize-1;
     if ctx.live.is_some() || ctx.alternates[slot].is_some() {return -1;}
     let Some(primary)=ctx.dsp.as_ref() else { return -1; };
     let layout=if primary.channels()==6 { SurroundLayout::FiveOne } else { SurroundLayout::SevenOne };
     let flat=[Band { hz:1000.0,q:1.0,db:0.0 };10];
     let data=unsafe { slice::from_raw_parts(profile,len) };
-    let Some(alternate)=PreparedHeadphone::new(48000,layout,data,flat,0.0) else { return -1; };
+    let Some(alternate)=PreparedHeadphone::new(ctx.rate,layout,data,flat,0.0) else { return -1; };
     if ctx.alternate_scratch.is_empty() {
         if ctx.alternate_scratch.try_reserve_exact(ctx.max_frames).is_err() {return -1;}
         ctx.alternate_scratch.resize(ctx.max_frames,[0.0;2]);
@@ -694,7 +707,7 @@ pub unsafe extern "C" fn dgx_apo_prepare_directional_room_v1(context:*mut DgxCon
     let ctx=unsafe {&mut *context};
     if ctx.live.is_some() || ctx.directional_room.is_some() {return -1;}
     let Some(dsp)=ctx.dsp.as_ref() else {return -1;};
-    let Some(model)=EarlyReflections::with_gain(dsp.channels(),gain) else {return -1;};
+    let Some(model)=EarlyReflections::at_rate(dsp.channels(),gain,ctx.rate) else {return -1;};
     let wanted=ctx.max_frames*dsp.channels();
     let mut buffer=Vec::new();
     if buffer.try_reserve_exact(wanted).is_err(){return -1;}
@@ -753,8 +766,8 @@ pub unsafe extern "C" fn dgx_apo_update_scene(context: *mut DgxContext, word: u6
         if target==0 {if let Some(d)=&mut ctx.dsp {d.reset();}}
         else if let Some(d)=&mut ctx.alternates[target-1] {d.reset();}
         ctx.profile_next=target;
-        ctx.profile_warm=512;
-        ctx.profile_ramp=TRANSITION_FRAMES;
+        ctx.profile_warm=512*(ctx.rate/48000);
+        ctx.profile_ramp=TRANSITION_FRAMES*(ctx.rate/48000);
     }
     ctx.adaptive.set_enabled(!ctx.expansion_scratch.is_empty() && (ctx.channels==2 || ctx.legacy_expansion) && word & (1<<57)!=0);
     ctx.scene_word = word;
@@ -946,7 +959,7 @@ pub unsafe extern "C" fn dgx_apo_process(
                         ctx.profile_warm-=1; 0.0
                     } else if ctx.profile_ramp!=0 {
                         ctx.profile_ramp-=1;
-                        1.0-ctx.profile_ramp as f32/TRANSITION_FRAMES as f32
+                        1.0-ctx.profile_ramp as f32/(TRANSITION_FRAMES*(ctx.rate/48000)) as f32
                     } else {1.0};
                     for (v,w) in a.iter_mut().zip(b) {*v+=(*w*ratio-*v)*mix;}
                 }
@@ -988,9 +1001,9 @@ pub unsafe extern "C" fn dgx_apo_process(
             else if ctx.headphone_mix>target {ctx.headphone_mix-=1;}
             let mut wet=*frame;
             eq.process(std::slice::from_mut(&mut wet));
-            if ctx.headphone_mix==TRANSITION_FRAMES {*frame=wet;}
+            if ctx.headphone_mix==TRANSITION_FRAMES*(ctx.rate/48000) {*frame=wet;}
             else if ctx.headphone_mix!=0 {
-                let t=ctx.headphone_mix as f32/TRANSITION_FRAMES as f32;
+                let t=ctx.headphone_mix as f32/(TRANSITION_FRAMES*(ctx.rate/48000)) as f32;
                 for (dry,w) in frame.iter_mut().zip(wet) {*dry+=t*(w-*dry);}
             }
         }
@@ -1189,6 +1202,38 @@ mod tests {
             assert_eq!(&got[2*600..],&wave[2*600..]);
             assert_eq!(pull(experimental,&wave),wave);
             for ctx in [old,experimental] {dgx_apo_destroy(ctx);}
+        }
+    }
+
+    #[test]
+    fn native_96k_graph_supports_four_profiles_room_eq_and_direct() {
+        let n=1920;
+        let mut profile=vec![0u8;profile_bytes(96000)];
+        // Delayed taps require the extended 1024-tap engine.
+        for k in 0..16 {let i=(k*1024+600)*8;profile[i..i+8].copy_from_slice(&0.1_f64.to_le_bytes());}
+        let gains=[0.0;10];
+        unsafe {
+            let ctx=dgx_apo_create(96000,8,0x63f,n,profile.as_ptr(),profile.len(),gains.as_ptr(),0.);
+            assert!(!ctx.is_null());
+            assert_eq!(dgx_apo_prepare_profile(ctx,1,profile.as_ptr(),profile.len()),0);
+            assert_eq!(dgx_apo_prepare_profile(ctx,2,profile.as_ptr(),profile.len()),0);
+            assert_eq!(dgx_apo_prepare_profile(ctx,3,profile.as_ptr(),profile.len()),0);
+            assert_eq!(dgx_apo_set_expansion_policy_v1(ctx,1),0);
+            assert_eq!(dgx_apo_prepare_directional_room_v1(ctx,1.),0);
+            assert_eq!(dgx_apo_enable_live(ctx,packed([0;10],0,false)),0);
+            let mut input=vec![0.0;n as usize*8];let mut output=vec![0.0;n as usize*2];
+            for f in input.chunks_exact_mut(8){f[0]=0.1;f[1]=-0.05;}
+            let word=(3<<62)|(3<<58)|(1<<57)|(1<<61);
+            assert_eq!(dgx_apo_update_scene(ctx,word),0);
+            for _ in 0..3{assert!(dgx_apo_process(ctx,input.as_ptr(),output.as_mut_ptr(),n)>=0);}
+            assert_eq!(dgx_apo_scene_settled(ctx),word);
+            assert!(output.iter().all(|v|v.is_finite()&&v.abs()<=1.));
+            assert!(output.iter().any(|v|v.abs()>1e-4));
+            assert_eq!(dgx_apo_update_live(ctx,packed([0;10],0,true)),0);
+            assert_eq!(dgx_apo_update_scene(ctx,0),0);
+            for _ in 0..3{assert!(dgx_apo_process(ctx,input.as_ptr(),output.as_mut_ptr(),n)>=0);}
+            assert!(output.chunks_exact(2).all(|f| f==[0.1,-0.05]));
+            dgx_apo_destroy(ctx);
         }
     }
 
