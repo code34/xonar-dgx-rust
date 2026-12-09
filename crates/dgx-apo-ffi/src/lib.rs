@@ -1929,36 +1929,37 @@ mod tests {
 
     #[test]
     fn measured_live_graph_timing_with_room_meter_and_profile_transition() {
-        let (Some(a),Some(b))=(std::env::var_os("DGX_MEASURED_PROFILE"),std::env::var_os("DGX_ALTERNATE_PROFILE")) else {return;};
+        for (rate,p,a) in [(48000,"DGX_MEASURED_PROFILE","DGX_ALTERNATE_PROFILE"),(96000,"DGX_MEASURED_PROFILE_96","DGX_ALTERNATE_PROFILE_96")] {
+        let (Some(a),Some(b))=(std::env::var_os(p),std::env::var_os(a)) else {continue;};
         let primary=std::fs::read(a).unwrap();
         let alternate=std::fs::read(b).unwrap();
-        const FRAMES:usize=96;
+        let frames=rate as usize/500;
         let gains=[0.0;10];
         for channels in [2usize,8] {
-            let input:Vec<f32>=(0..FRAMES*channels).map(|i| (i as f32*0.137).sin()*0.02).collect();
-            let mut out=[0.0_f32;FRAMES*2];
+            let input:Vec<f32>=(0..frames*channels).map(|i| (i as f32*0.137).sin()*0.02).collect();
+            let mut out=vec![0.0_f32;frames*2];
             unsafe {
-                let ctx=dgx_apo_create(48000,channels as u32,if channels==2 {3} else {0x63f},FRAMES as u32,primary.as_ptr(),primary.len(),gains.as_ptr(),0.0);
+                let ctx=dgx_apo_create(rate,channels as u32,if channels==2 {3} else {0x63f},frames as u32,primary.as_ptr(),primary.len(),gains.as_ptr(),0.0);
                 assert!(!ctx.is_null());
                 assert_eq!(dgx_apo_prepare_alternate(ctx,alternate.as_ptr(),alternate.len()),0);
                 assert_eq!(dgx_apo_enable_live(ctx,packed([0;10],0,false)),0);
                 dgx_apo_set_scene_metering(ctx,1);
                 let scene=(3<<58)|(1<<61);
                 assert_eq!(dgx_apo_update_scene(ctx,scene),0);
-                for _ in 0..20 {assert!(dgx_apo_process(ctx,input.as_ptr(),out.as_mut_ptr(),FRAMES as u32)>=0);}
+                for _ in 0..20 {assert!(dgx_apo_process(ctx,input.as_ptr(),out.as_mut_ptr(),frames as u32)>=0);}
                 let mut times=Vec::with_capacity(256);
                 for _ in 0..256 {
                     let t=std::time::Instant::now();
-                    assert!(dgx_apo_process(ctx,input.as_ptr(),out.as_mut_ptr(),FRAMES as u32)>=0);
+                    assert!(dgx_apo_process(ctx,input.as_ptr(),out.as_mut_ptr(),frames as u32)>=0);
                     times.push(t.elapsed().as_secs_f64()*1e6);
                 }
                 times.sort_by(f64::total_cmp);
-                println!("Live APO {channels}ch 2 ms block, room precision and meter: mean {:.1} us, p99 {:.1} us, max {:.1} us, over nominal budget {}",times.iter().sum::<f64>()/times.len() as f64,times[253],times[255],times.iter().filter(|v|**v>=2000.0).count());
+                println!("Live APO {rate} Hz {channels}ch 2 ms block, room precision and meter: mean {:.1} us, p99 {:.1} us, max {:.1} us, over nominal budget {}",times.iter().sum::<f64>()/times.len() as f64,times[253],times[255],times.iter().filter(|v|**v>=2000.0).count());
                 assert_eq!(dgx_apo_update_scene(ctx,scene|(1<<62)),0);
                 let mut max=0.0_f64;
                 for _ in 0..16 {
                     let t=std::time::Instant::now();
-                    assert!(dgx_apo_process(ctx,input.as_ptr(),out.as_mut_ptr(),FRAMES as u32)>=0);
+                    assert!(dgx_apo_process(ctx,input.as_ptr(),out.as_mut_ptr(),frames as u32)>=0);
                     max=max.max(t.elapsed().as_secs_f64()*1e6);
                 }
                 assert_eq!(dgx_apo_scene_settled(ctx),scene|(1<<62));
@@ -1967,6 +1968,7 @@ mod tests {
                 dgx_apo_destroy(ctx);
             }
         }
+    }
     }
 
     #[test]
