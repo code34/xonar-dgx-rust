@@ -126,6 +126,8 @@ jobs:
         run: |
           $env:DGX_MEASURED_PROFILE = "$PWD/artifacts/apo/generated/71.raw"
           $env:DGX_ALTERNATE_PROFILE = "$PWD/artifacts/apo/generated/71D2.raw"
+          $env:DGX_MEASURED_PROFILE_96 = "$PWD/artifacts/apo/generated/71R96.raw"
+          $env:DGX_ALTERNATE_PROFILE_96 = "$PWD/artifacts/apo/generated/71D2R96.raw"
           $env:DGX_PROFILE_H3 = "$PWD/artifacts/apo/generated/71H3.raw"
           $env:DGX_PROFILE_H4 = "$PWD/artifacts/apo/generated/71H4.raw"
           cargo test --release -p dgx-apo-ffi -- --nocapture
