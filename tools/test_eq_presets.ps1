@@ -47,8 +47,10 @@ $script:uiEnglish=$true
 . ([scriptblock]::Create($source.Substring($start,$end-$start)))
 if ($script:eqPresets.Items[0] -ne 'Flat' -or $script:eqPresets.Items[$script:eqNames.Count] -ne 'Custom') {throw 'EQ English combo localization failed'}
 foreach ($name in $script:eqNames) {
-    if (@($script:eqProfiles[$name] | Where-Object { [Math]::Abs($_) -gt 4 }).Count -ne 0) {throw "Overaggressive built-in preset: $name"}
+    $max = if ($name.EndsWith(' [0.1.25]')) {12} else {4}
+    if (@($script:eqProfiles[$name] | Where-Object { [Math]::Abs($_) -gt $max }).Count -ne 0) {throw "Overaggressive built-in preset: $name"}
 }
+if (-not (@($script:eqNames | Where-Object { $_.EndsWith(' [0.1.25]') }).Count -ge 10)) {throw 'Original presets missing'}
 if ($script:eqNames.Count -lt 10 -or $script:eqSliders.Count -ne 10) { throw 'EQ setup failed' }
 for ($i=0; $i -lt $script:eqNames.Count; $i++) {
     $script:eqPresets.SelectedIndex = $i
