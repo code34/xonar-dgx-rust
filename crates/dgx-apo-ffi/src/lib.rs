@@ -883,7 +883,10 @@ pub unsafe extern "C" fn dgx_apo_process(
         }
         let direct = ctx.live.as_ref().is_some_and(|live| live.packed & (1 << 55) != 0);
         let room_mode = if direct {0} else {((ctx.scene_word >> 58) & 3) as usize};
-        let directional = room_mode != 0 && ctx.live.is_some() && ctx.directional_room.is_some();
+        // At zero HRTF strength, the upstream directional path is entirely
+        // inaudible. Do not remove the audible post-HRTF room arrivals.
+        let spatial_strength=ctx.live.as_ref().map_or(0.0,|l|1.0-l.target_direct_mix);
+        let directional = room_mode != 0 && spatial_strength>0.0 && ctx.directional_room.is_some();
         let spatial_input = if let Some((early,buffer)) = &mut ctx.directional_room {
             let buffer = &mut buffer[..spatial_input.len()];
             buffer.copy_from_slice(spatial_input);
@@ -931,7 +934,7 @@ pub unsafe extern "C" fn dgx_apo_process(
             live.mix_direct(input, output, ctx.channels);
         }
         ctx.room.select(room_mode);
-        ctx.room.replace_early(directional);
+        ctx.room.replace_early_amount(if directional {spatial_strength} else {0.0});
         ctx.room.set_precision(!direct && ctx.scene_word & (1 << 61) != 0);
         ctx.room.process(output);
         overloads
@@ -1072,6 +1075,35 @@ mod tests {
                 }
                 dgx_apo_destroy(ctx);
             }
+        }
+    }
+
+    #[test]
+    fn zero_hrtf_preserves_room_even_with_directional_option() {
+        let n=2048;
+        let mut profile=vec![0u8;PROFILE_BYTES];
+        for kernel in [0,3] {profile[kernel*4096..kernel*4096+8].copy_from_slice(&0.5_f64.to_le_bytes());}
+        let gains=[0.0;10];
+        let flat=packed([0;10],0,false)|(1<<56);
+        unsafe {
+            let make=||dgx_apo_create(48000,2,3,n as u32,profile.as_ptr(),profile.len(),gains.as_ptr(),0.);
+            let a=make(); let b=make();
+            assert!(!a.is_null() && !b.is_null());
+            assert_eq!(dgx_apo_prepare_directional_room_v1(b,1.5),0);
+            let mut input=vec![0.0;n*2];
+            let mut left=vec![0.0;n*2];let mut right=vec![0.0;n*2];
+            for ctx in [a,b] {
+                assert_eq!(dgx_apo_enable_live(ctx,flat),0);
+                assert_eq!(dgx_apo_update_scene(ctx,3<<58),0);
+                assert!(dgx_apo_process(ctx,input.as_ptr(),left.as_mut_ptr(),n as u32)>=0);
+                assert_eq!(dgx_apo_reset(ctx),0);
+            }
+            input[0]=0.1;
+            assert!(dgx_apo_process(a,input.as_ptr(),left.as_mut_ptr(),n as u32)>=0);
+            assert!(dgx_apo_process(b,input.as_ptr(),right.as_mut_ptr(),n as u32)>=0);
+            assert_eq!(left,right);
+            assert!(left[2..].iter().any(|v|v.abs()>1e-4));
+            for ctx in [a,b]{dgx_apo_destroy(ctx);}
         }
     }
 
