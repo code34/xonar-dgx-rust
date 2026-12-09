@@ -2,13 +2,15 @@
 //! Each reflected path has a virtual speaker direction, so the existing
 //! renderer can supply timing and level differences between the ears.
 const SIZE: usize = 1024;
-const MASK: usize = SIZE - 1;
 const RAMP: u16 = 480;
 const EARLY: usize = 312; // 6.5 ms
 const LATE: usize = 648;  // 13.5 ms
 
 pub struct EarlyReflections {
     history: Box<[[f32; 8]]>,
+    scale:usize,
+    high_alpha:f32,
+    low_alpha:f32,
     cursor: usize,
     channels: usize,
     gain: f32,
@@ -24,12 +26,17 @@ impl EarlyReflections {
 
     /// Set a fixed reflected-path gain off the audio callback.
     /// No gain change to dry arrivals. Limit the experiment to +6 dB.
-    pub fn with_gain(channels: usize, gain:f32) -> Option<Self> {
+    pub fn with_gain(channels: usize, gain:f32) -> Option<Self> {Self::at_rate(channels,gain,48000)}
+    pub fn at_rate(channels:usize,gain:f32,rate:u32)->Option<Self> {
+        if !matches!(rate,48000|96000){return None;}
+        let scale=rate as usize/48000;
         if (channels != 6 && channels != 8) || !(0. ..=2.).contains(&gain) { return None; }
         let mut history = Vec::new();
-        history.try_reserve_exact(SIZE).ok()?;
-        history.resize(SIZE, [0.; 8]);
-        Some(Self {history:history.into_boxed_slice(), cursor:0, channels, gain,
+        history.try_reserve_exact(SIZE*scale).ok()?;
+        history.resize(SIZE*scale, [0.; 8]);
+        Some(Self {history:history.into_boxed_slice(), cursor:0, channels, gain, scale,
+                   high_alpha:if scale==1 {0.54406} else {1.0-(1.0_f32-0.54406).sqrt()},
+                   low_alpha:if scale==1 {0.023286} else {1.0-(1.0_f32-0.023286).sqrt()},
                    low:[0.; 8], high:[0.; 8], target:0., mix:0., left:0})
     }
 
@@ -37,7 +44,7 @@ impl EarlyReflections {
         let target = if enabled {1.} else {0.};
         if target != self.target {
             self.target = target;
-            self.left = RAMP;
+            self.left = RAMP*self.scale as u16;
         }
     }
 
@@ -65,8 +72,8 @@ impl EarlyReflections {
                 let sample = if sample.is_finite() {sample.clamp(-4.,4.)} else {0.};
                 // Difference of 6 kHz and 180 Hz one-pole low-passes:
                 // damp room arrivals, preserve dry spectrum and bass.
-                self.high[i] = zap(self.high[i]+0.54406*(sample-self.high[i]));
-                self.low[i] = zap(self.low[i]+0.023286*(sample-self.low[i]));
+                self.high[i] = zap(self.high[i]+self.high_alpha*(sample-self.high[i]));
+                self.low[i] = zap(self.low[i]+self.low_alpha*(sample-self.low[i]));
                 self.history[self.cursor][i] = self.high[i]-self.low[i];
             }
             if self.left != 0 {
@@ -75,8 +82,8 @@ impl EarlyReflections {
             }
             if self.mix != 0. && self.gain != 0. {
                 let level = self.mix*self.gain;
-                let near = self.history[self.cursor.wrapping_sub(EARLY) & MASK];
-                let far = self.history[self.cursor.wrapping_sub(LATE) & MASK];
+                let near = self.history[self.cursor.wrapping_sub(EARLY*self.scale) & (self.history.len()-1)];
+                let far = self.history[self.cursor.wrapping_sub(LATE*self.scale) & (self.history.len()-1)];
                 let mut wet = [0.;8];
                 wet[left_side] += 0.092*near[0] + 0.031*near[2];
                 wet[right_side] += 0.092*near[1] + 0.031*near[2];
@@ -92,7 +99,7 @@ impl EarlyReflections {
                     if wet[i] != 0. { *v += wet[i]*level; }
                 }
             }
-            self.cursor = (self.cursor+1) & MASK;
+            self.cursor = (self.cursor+1) & (self.history.len()-1);
         }
         true
     }
