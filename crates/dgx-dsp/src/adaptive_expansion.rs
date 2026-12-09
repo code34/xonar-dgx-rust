@@ -10,8 +10,8 @@ struct HighPass {
     z1: f32, z2: f32,
 }
 impl HighPass {
-    fn new(hz: f32) -> Self {
-        let w = core::f32::consts::TAU * hz / 48000.0;
+    fn new(hz: f32,rate:f32) -> Self {
+        let w = core::f32::consts::TAU * hz / rate;
         let (sin, cos) = w.sin_cos();
         let a0 = 1.0 + sin * core::f32::consts::FRAC_1_SQRT_2;
         Self { b0: (1.0 + cos) / (2.0 * a0), a1: -2.0*cos / a0,
@@ -41,9 +41,11 @@ pub struct AdaptiveExpansion {
     center_hp:HighPass,
     surround_hp:HighPass,
     legacy_full_band:bool,
+    scale:u32,
 }
 impl AdaptiveExpansion {
-    pub fn new()->Self { Self{enabled:false,mix:0.0,remaining:0,mid_energy:0.0,side_energy:0.0,discrete_hold:0,reentry:1.0,center_hp:HighPass::new(95.),surround_hp:HighPass::new(155.),legacy_full_band:false} }
+    pub fn new()->Self {Self::at_rate(48000).unwrap()}
+    pub fn at_rate(rate:u32)->Option<Self>{if !matches!(rate,48000|96000){return None;} Some(Self{enabled:false,mix:0.0,remaining:0,mid_energy:0.0,side_energy:0.0,discrete_hold:0,reentry:1.0,center_hp:HighPass::new(95.,rate as f32),surround_hp:HighPass::new(155.,rate as f32),legacy_full_band:false,scale:rate/48000}) }
     /// Select the original full-band 0.1.25 expansion before processing.
     pub fn set_legacy_full_band(&mut self, legacy:bool) {self.legacy_full_band=legacy;}
     pub fn set_enabled(&mut self,enabled:bool) {
@@ -52,7 +54,7 @@ impl AdaptiveExpansion {
             self.mid_energy=0.0; self.side_energy=0.0;
             self.discrete_hold=0; self.reentry=1.0;
         }
-        if enabled!=self.enabled { self.enabled=enabled; self.remaining=RAMP; }
+        if enabled!=self.enabled { self.enabled=enabled; self.remaining=RAMP*self.scale; }
     }
     pub fn settled(&self)->bool { self.remaining==0 }
     pub fn bypass(&self)->bool { !self.enabled && self.remaining==0 }
@@ -73,17 +75,17 @@ impl AdaptiveExpansion {
             // Never upmix over a currently discrete surround signal; retain
             // this decision through short pauses to avoid pumping the stage.
             if src[2..].iter().any(|v| v.is_finite() && v.abs()>1e-5) {
-                self.discrete_hold=DISCRETE_HOLD; self.reentry=0.0;
+                self.discrete_hold=DISCRETE_HOLD*self.scale; self.reentry=0.0;
             } else if self.discrete_hold>0 {self.discrete_hold-=1;}
-            else {self.reentry=(self.reentry+1.0/4800.0).min(1.0);}
+            else {self.reentry=(self.reentry+1.0/(4800.0*self.scale as f32)).min(1.0);}
             let l=if src[0].is_finite(){src[0].clamp(-8.0,8.0)}else{0.0};
             let r=if src[1].is_finite(){src[1].clamp(-8.0,8.0)}else{0.0};
             let mid=(l+r)*0.5;
             let side=(l-r)*0.5;
             let (mid,side)=if self.legacy_full_band {(mid,side)} else {(self.center_hp.tick(mid),self.surround_hp.tick(side))};
             // Relative side energy measures stereo width over ~20ms.
-            self.mid_energy+=(mid*mid-self.mid_energy)/960.0;
-            self.side_energy+=(side*side-self.side_energy)/960.0;
+            self.mid_energy+=(mid*mid-self.mid_energy)/(960.0*self.scale as f32);
+            self.side_energy+=(side*side-self.side_energy)/(960.0*self.scale as f32);
             if self.discrete_hold!=0 || self.mix==0.0 {continue;}
             let width=self.side_energy/(self.mid_energy+self.side_energy+1e-12);
             let scale=self.mix*self.reentry;
