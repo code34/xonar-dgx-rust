@@ -96,6 +96,7 @@ class LiveSettings {
     alignas(8) volatile LONG64 published_ = 0;
     alignas(8) volatile LONG64 published_scene_ = 0;
     alignas(8) volatile LONG64 published_seq_ = 0;
+    volatile LONG headphone_strength_ = 0;
     SRWLOCK lock_ = SRWLOCK_INIT;
     HKEY key_ = nullptr;
     HANDLE event_ = nullptr;
@@ -161,6 +162,13 @@ class LiveSettings {
 
     void read() noexcept {
         meters_.refresh(key_);
+        DWORD correction=0, correctionSize=sizeof(correction), correctionType=0;
+        const auto status=RegQueryValueExW(key_, L"HeadphoneCorrectionV1", nullptr,
+            &correctionType, reinterpret_cast<BYTE*>(&correction), &correctionSize);
+        const LONG strength=status==ERROR_SUCCESS && correctionType==REG_DWORD &&
+            correctionSize==sizeof(correction) && (correction&255u)==1 &&
+            (correction>>8)<=100 ? static_cast<LONG>(correction>>8) : 0;
+        InterlockedExchange(&headphone_strength_,strength);
         LONG settings[20]{};
         DWORD size = sizeof(settings), type = 0;
         if (RegQueryValueExW(key_, L"LiveDspSettings", nullptr, &type,
@@ -209,6 +217,7 @@ class LiveSettings {
 public:
     bool start(uint64_t initial) noexcept {
         stop();
+        InterlockedExchange(&headphone_strength_,0);
         InterlockedExchange64(&published_, static_cast<LONG64>(initial));
         InterlockedExchange64(&published_scene_, 0);
         InterlockedExchange64(&published_seq_, 0);
@@ -237,6 +246,7 @@ public:
         scene = b;
         return true;
     }
+    uint32_t headphone_strength() noexcept {return static_cast<uint32_t>(InterlockedCompareExchange(&headphone_strength_,0,0));}
     bool metering() noexcept { return meters_.enabled(); }
     void measure_timing(double us, UINT32 frames, bool error) noexcept { meters_.timing(us, frames, error); }
     void measure(const float* input, const float* output, UINT32 n, UINT32 ch, UINT32 limited, DgxContext* context) noexcept {
@@ -566,15 +576,13 @@ public:
             clear();
             return diagnostic(L"Lock live control preparation", E_FAIL);
         }
-        DWORD correction = 0, correctionSize = sizeof(correction);
-        const auto readCorrection = RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\code34\\XonarDgxRust",
-            L"HeadphoneCorrectionV1", RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6464KEY,
-            nullptr, &correction, &correctionSize);
-        if (readCorrection == ERROR_SUCCESS && correctionSize == sizeof(correction)) {
-            const auto outcome = setup_headphone(context_, static_cast<uint32_t>(correction));
-            if (outcome == HeadphoneSetup::enabled) diagnostic(L"Headphone correction prepared", S_OK, correction);
-            if (outcome == HeadphoneSetup::invalid) diagnostic(L"Headphone correction rejected", E_INVALIDARG, correction);
+        // Prepare the full curve once, even when the setting is off.
+        // The registry watcher publishes only a bounded mix value.
+        const auto correctionSetup=setup_headphone(context_,1u|(100u<<8));
+        if (correctionSetup!=HeadphoneSetup::enabled) {
+            clear(); return diagnostic(L"Lock headphone correction preparation",E_FAIL);
         }
+        (void)dgx_apo_set_headphone_strength_v1(context_,settings_.headphone_strength());
         diagnostic(L"Live settings watch", watching ? S_OK : S_FALSE);
         silence_ = std::move(zero);
         stereo_ = std::move(stereo);
@@ -639,6 +647,7 @@ public:
                 (void)dgx_apo_update_live(context_, control);
                 (void)dgx_apo_update_scene(context_, scene);
             }
+            (void)dgx_apo_set_headphone_strength_v1(context_,settings_.headphone_strength());
             dgx_apo_set_scene_metering(context_, metering ? 1 : 0);
             if (dgx_apo_process(context_, input, binaural, n) < 0) {
                 if (processing_errors_ != UINT32_MAX) ++processing_errors_;
