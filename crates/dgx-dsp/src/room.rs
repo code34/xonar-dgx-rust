@@ -40,6 +40,7 @@ pub struct Room {
     clarity: f32,
     clarity_target: f32,
     clarity_remaining: u32,
+    legacy_large: bool,
     replace_early: f32,
     replace_target: f32,
     replace_remaining: u32,
@@ -53,8 +54,12 @@ impl Room {
         Some(Self { history, cursor: 0, mode: 0,
             weights: [1.0, 0.0, 0.0, 0.0], remaining: 0,
             clarity: 0.0, clarity_target: 0.0, clarity_remaining: 0,
+            legacy_large: false,
             replace_early: 0.0, replace_target: 0.0, replace_remaining: 0 })
     }
+
+    /// Restore the exact 0.1.25 large-room side coefficient, before streaming.
+    pub fn set_legacy_large(&mut self, legacy:bool) {self.legacy_large=legacy;}
 
     pub fn select(&mut self, mode: usize) {
         if mode < 4 && mode != self.mode {
@@ -76,7 +81,10 @@ impl Room {
     /// For an upstream directional early stage, replace the nearest
     /// post-HRTF arrivals; never alter the default room topology.
     pub fn replace_early(&mut self, enabled:bool) {
-        let target = if enabled {1.0} else {0.0};
+        self.replace_early_amount(if enabled {1.0} else {0.0});
+    }
+    pub fn replace_early_amount(&mut self, amount:f32) {
+        let target=if amount.is_finite(){amount.clamp(0.0,1.0)}else{0.0};
         if target != self.replace_target {
             self.replace_target = target;
             self.replace_remaining = RAMP;
@@ -132,7 +140,7 @@ impl Room {
                 // Strengthen lateral early energy independently of the
                 // common-mode voice tail. Continuous taper, no EQ or AGC.
                 let side_t=((delay as f32-1440.0)/1440.0).clamp(0.0,1.0);
-                let side=(same-cross)*(2.1-1.1*side_t*side_t*(3.0-2.0*side_t));
+                let side=if self.legacy_large {same-cross} else {(same-cross)*(2.1-1.1*side_t*side_t*(3.0-2.0*side_t))};
                 ((mid+side)*0.5,(mid-side)*0.5)
             } else { (same,cross) };
             wet[0] += reflection_gain * (same * l[0] + cross * l[1]);
@@ -183,6 +191,19 @@ impl Room {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn legacy_room_matches_v025_impulse_energy() {
+        let mut room=Room::new().unwrap();
+        room.set_legacy_large(true);room.select(3);room.reset();
+        let mut x=vec![[0.0;2];SIZE];x[0]=[1.0,0.0];room.process(&mut x);
+        let e:f32=x[1..].iter().map(|f| f[0]*f[0]+f[1]*f[1]).sum();
+        let ratio=e/(x[0][0]*x[0][0]);
+        assert!((0.025..0.2).contains(&ratio));
+        // Exact coefficient for the first left impulse: same+cross common
+        // scaled by 0.45, original difference unchanged.
+        let expected=3.2*((0.036+0.032)*0.45+(0.036-0.032))*0.5;
+        assert!((x[521][0]/x[0][0]-expected).abs()<1e-6);
+    }
     #[test]
     fn early_replacement_removes_close_arrivals_but_keeps_late_taps() {
         let render = |substitute| {
