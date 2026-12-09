@@ -37,6 +37,7 @@ pub struct DgxContext {
     stereo_scratch: Vec<f32>,
     adaptive: AdaptiveExpansion,
     expansion_scratch: Vec<f32>,
+    legacy_expansion: bool,
     room: Room,
     directional_room: Option<(EarlyReflections, Vec<f32>)>,
     meter_scene: bool,
@@ -469,10 +470,9 @@ pub unsafe extern "C" fn dgx_apo_create(
         stereo_scratch.resize(count, 0.0);
     }
     let mut expansion_scratch=Vec::new();
-    // In the pre-mix SFX, input layout identifies the negotiated stream,
-    // not the endpoint or render layout. Empty surrounds do not turn a
-    // discrete stream into stereo, even over long front-only passages.
-    if native_stereo && dsp.is_some() {
+    // Reserve for both stereo and eight-channel graphs. Compatibility
+    // mode detects front-only material even when Windows has padded it.
+    if render_channels==8 && dsp.is_some() {
         let count=max_frames as usize*8;
         if expansion_scratch.try_reserve_exact(count).is_err(){return ptr::null_mut();}
         expansion_scratch.resize(count,0.0);
@@ -508,6 +508,7 @@ pub unsafe extern "C" fn dgx_apo_create(
         stereo_scratch,
         adaptive: AdaptiveExpansion::new(),
         expansion_scratch,
+        legacy_expansion: false,
         room,
         directional_room: None,
         meter_scene: false,
@@ -687,6 +688,20 @@ pub unsafe extern "C" fn dgx_apo_prepare_directional_room_v1(context:*mut DgxCon
     0
 }
 
+/// Configure expansion policy before streaming. 0 = strict native stereo
+/// with bass protection; 1 = original full-band adaptive 0.1.25 policy.
+/// # Safety
+/// Exclusively owned context before enabling live processing.
+#[no_mangle]
+pub unsafe extern "C" fn dgx_apo_set_expansion_policy_v1(context:*mut DgxContext,legacy:u32)->i32 {
+    if !aligned(context) || legacy>1 {return -1;}
+    let ctx=unsafe {&mut *context};
+    if ctx.live.is_some() {return -1;}
+    ctx.legacy_expansion=legacy==1;
+    ctx.adaptive.set_legacy_full_band(ctx.legacy_expansion);
+    0
+}
+
 /// Update the independent virtual-speaker word at a block boundary.
 /// No heap allocation or device/registry I/O.
 /// # Safety
@@ -714,7 +729,7 @@ pub unsafe extern "C" fn dgx_apo_update_scene(context: *mut DgxContext, word: u6
         ctx.profile_warm=512;
         ctx.profile_ramp=TRANSITION_FRAMES;
     }
-    ctx.adaptive.set_enabled(!ctx.expansion_scratch.is_empty() && word & (1<<57)!=0);
+    ctx.adaptive.set_enabled(!ctx.expansion_scratch.is_empty() && (ctx.channels==2 || ctx.legacy_expansion) && word & (1<<57)!=0);
     ctx.scene_word = word;
     0
 }
@@ -1558,6 +1573,40 @@ mod tests {
             assert!(dgx_apo_process(ctx,input.as_ptr(),out.as_mut_ptr(),480)>=0);
             assert_eq!(out[0],0.1);
             assert!(out[1..].iter().all(|v| *v==0.0));
+            dgx_apo_destroy(ctx);
+        }
+    }
+
+    #[test]
+    fn legacy_expansion_recovers_padded_stereo_without_overwriting_native_channels() {
+        let mut profile=vec![0_u8;PROFILE_BYTES];
+        for kernel in 0..16 {profile[kernel*4096..kernel*4096+8].copy_from_slice(&0.1_f64.to_le_bytes());}
+        let gains=[0.0;10];
+        unsafe {
+            let ctx=dgx_apo_create(48000,8,0x63f,480,profile.as_ptr(),profile.len(),gains.as_ptr(),0.0);
+            assert!(!ctx.is_null());
+            assert_eq!(dgx_apo_set_expansion_policy_v1(ctx,1),0);
+            assert_eq!(dgx_apo_enable_live(ctx,packed([0;10],0,false)),0);
+            assert_eq!(dgx_apo_set_expansion_policy_v1(ctx,0),-1);
+            dgx_apo_set_scene_metering(ctx,1);
+            assert_eq!(dgx_apo_update_scene(ctx,1<<57),0);
+            let mut input=[0.0;3840]; let mut output=[0.0;960]; let mut meter=[0.0;8];
+            for f in input.chunks_exact_mut(8){f[0]=0.1;f[1]=-0.1;}
+            assert!(dgx_apo_process(ctx,input.as_ptr(),output.as_mut_ptr(),480)>=0);
+            assert_eq!(dgx_apo_scene_peaks(ctx,meter.as_mut_ptr()),8);
+            assert!(meter[4]>0.02 && meter[6]>0.01);
+            assert_eq!(meter[3],0.0);
+            for f in input.chunks_exact_mut(8){f[4]=0.05;}
+            assert!(dgx_apo_process(ctx,input.as_ptr(),output.as_mut_ptr(),480)>=0);
+            assert_eq!(dgx_apo_scene_peaks(ctx,meter.as_mut_ptr()),8);
+            assert_eq!(meter[4],0.05);assert_eq!(meter[5],0.0);assert_eq!(meter[6],0.0);
+            for f in input.chunks_exact_mut(8){f[4]=0.0;}
+            assert!(dgx_apo_process(ctx,input.as_ptr(),output.as_mut_ptr(),480)>=0);
+            assert_eq!(dgx_apo_scene_peaks(ctx,meter.as_mut_ptr()),8);
+            assert_eq!(&meter[2..],&[0.0;6]);
+            assert_eq!(dgx_apo_update_scene(ctx,0),0);
+            assert!(dgx_apo_process(ctx,input.as_ptr(),output.as_mut_ptr(),480)>=0);
+            assert_eq!(dgx_apo_scene_settled(ctx),0);
             dgx_apo_destroy(ctx);
         }
     }
