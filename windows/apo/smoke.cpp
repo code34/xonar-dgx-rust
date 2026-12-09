@@ -184,6 +184,7 @@ int wmain(int argc, wchar_t** argv) {
         apo->Release();
         std::puts("Windows APOInitSystemEffects2 discovery: OK");
     }
+    for (UINT32 rate : {48000u,96000u}) {
     for (UINT32 channels : {2u, 6u, 8u}) {
       for (UINT32 outputChannels : {2u, 8u}) {
         IAudioProcessingObject* apo = nullptr;
@@ -202,12 +203,14 @@ int wmain(int argc, wchar_t** argv) {
         hr = apo->Initialize(sizeof(init), reinterpret_cast<BYTE*>(&init));
         std::printf("Initialize %u -> %u HRESULT=0x%08lx\n",channels,outputChannels,static_cast<unsigned long>(hr));
         CHECK(SUCCEEDED(hr));
-        Media input(channels, channels == 2 ? 3 : channels == 6 ? 0x3f : 0x63f);
-        Media output(outputChannels, outputChannels == 8 ? 0x63f : 3), bad(2, 3, 44100);
+        Media input(channels, channels == 2 ? 3 : channels == 6 ? 0x3f : 0x63f,rate);
+        Media output(outputChannels, outputChannels == 8 ? 0x63f : 3,rate), bad(2, 3, 44100);
+        Media mismatch(outputChannels,outputChannels==8?0x63f:3,rate==48000?96000:48000);
+        CHECK(apo->IsOutputFormatSupported(&input,&mismatch,nullptr)==APOERR_FORMAT_NOT_SUPPORTED);
         IAudioMediaType* supported = nullptr;
         // Exact-support probes need not request an output media-type pointer.
         CHECK(apo->IsInputFormatSupported(&output, &input, nullptr) == S_OK);
-        Media frontWide(8, 0xff); // FLC/FRC is not the supported side pair
+        Media frontWide(8, 0xff,rate); // FLC/FRC is not the supported side pair
         CHECK(apo->IsInputFormatSupported(&output, &frontWide, nullptr) == APOERR_FORMAT_NOT_SUPPORTED);
         CHECK(apo->IsOutputFormatSupported(&input, &output, nullptr) == S_OK);
         CHECK(apo->IsInputFormatSupported(nullptr, &input, nullptr) == S_OK);
@@ -278,6 +281,17 @@ int wmain(int argc, wchar_t** argv) {
                 nonzero |= v!=0;
             }
         }
+        // The 96 kHz filters have longer sample delays. Continue the
+        // response with zero input rather than requiring energy by 1 ms.
+        if (rate==96000 && !nonzero) {
+            std::memset(samples,0,sizeof(samples));
+            for (unsigned block=0;block<8;++block) {
+                rt->APOProcess(1,si,1,so);
+                for (UINT32 i=0;i<96*outputChannels;++i) nonzero|=result[i]!=0;
+            }
+            CHECK(SUCCEEDED(apo->Reset()));samples[0]=0.25f;
+            rt->APOProcess(1,si,1,so);
+        }
         CHECK(nonzero);
         // Check every multichannel input independently, not only front-left.
         if (channels > 2) {
@@ -314,6 +328,14 @@ int wmain(int argc, wchar_t** argv) {
                 left += double(result[i*outputChannels])*result[i*outputChannels];
                 right += double(result[i*outputChannels+1])*result[i*outputChannels+1];
             }
+            if (rate==96000) {
+                std::memset(samples,0,sizeof(samples));
+                for(unsigned block=0;block<8;++block){
+                    rt->APOProcess(1,si,1,so);
+                    for(UINT32 i=0;i<96;++i){left+=double(result[i*outputChannels])*result[i*outputChannels];right+=double(result[i*outputChannels+1])*result[i*outputChannels+1];}
+                }
+                CHECK(SUCCEEDED(apo->Reset())); samples[0]=0.25f;rt->APOProcess(1,si,1,so);
+            }
             CHECK(left > 0.0 && right > 0.0);
             CHECK(result[0] != 0.25f || result[1] != 0.0f || right > 0.0);
         }
@@ -331,8 +353,9 @@ int wmain(int argc, wchar_t** argv) {
         CHECK(dst.u32ValidFrameCount == 0 && dst.u32BufferFlags == BUFFER_INVALID);
         CHECK(SUCCEEDED(cfg->UnlockForProcess()));
         rt->Release(); cfg->Release(); apo->Release();
-        std::printf("APO COM smoke %u -> %u channels: OK\n", channels, outputChannels);
+        std::printf("APO COM smoke %u Hz %u -> %u channels: OK\n", rate,channels, outputChannels);
       }
+    }
     }
     factory->Release();
     CHECK(unload() == S_OK);
