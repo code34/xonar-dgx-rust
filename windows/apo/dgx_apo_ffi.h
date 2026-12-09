@@ -26,6 +26,7 @@ typedef struct DgxHeadphoneBand {
 int32_t dgx_apo_prepare_headphone_eq_v1(DgxContext* context,
     const DgxHeadphoneBand* left, uint32_t left_count,
     const DgxHeadphoneBand* right, uint32_t right_count, uint32_t strength);
+int32_t dgx_apo_set_headphone_strength_v1(DgxContext* context, uint32_t amount);
 int32_t dgx_apo_prepare_directional_room_v1(DgxContext* context, float gain);
 int32_t dgx_apo_set_room_character_v1(DgxContext* context, uint32_t legacy);
 int32_t dgx_apo_set_expansion_policy_v1(DgxContext* context, uint32_t legacy);
