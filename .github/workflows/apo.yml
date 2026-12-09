@@ -14,6 +14,11 @@ on:
       - 'tools/test_eq_presets.ps1'
       - 'tools/test_cleanup_residues.ps1'
       - 'tools/test_meter_ui.ps1'
+      - 'tools/test_directional_room.ps1'
+      - 'tools/test_listening_profiles.ps1'
+      - 'tools/make_hrtf_test.py'
+      - 'tools/hrtf_test_template.html'
+      - 'tools/test_hrtf_test.mjs'
       - 'tools/prepare_attestation.ps1'
       - 'crates/dgx-installer/**'
       - 'docs/LAB-TEST.md'
@@ -96,6 +101,12 @@ jobs:
       - name: Exercise actual EQ preset controls without a DGX
         shell: powershell
         run: powershell.exe -NoProfile -STA -File tools/test_eq_presets.ps1
+      - name: Test directional room options and persistence without registry writes
+        shell: powershell
+        run: powershell.exe -NoProfile -File tools/test_directional_room.ps1
+      - name: Test listening profiles without touching the codec
+        shell: powershell
+        run: powershell.exe -NoProfile -File tools/test_listening_profiles.ps1
       - name: Validate residue cleanup selection
         shell: powershell
         run: powershell.exe -NoProfile -File tools/test_cleanup_residues.ps1
@@ -127,19 +138,41 @@ jobs:
           if errorlevel 1 exit /b 1
           cl /nologo /std:c++17 /EHsc /O2 /MD windows\apo\live.cpp /link /OUT:artifacts\apo\DgxLive.exe ole32.lib avrt.lib propsys.lib uuid.lib
           if errorlevel 1 exit /b 1
+          cl /nologo /std:c++17 /EHsc /O2 /MD windows\apo\headphone_contract.cpp /link /OUT:artifacts\apo\DgxHeadphoneContract.exe target\release\dgx_apo_ffi.lib advapi32.lib userenv.lib ws2_32.lib bcrypt.lib ntdll.lib kernel32.lib synchronization.lib
+          if errorlevel 1 exit /b 1
+          cl /nologo /std:c++17 /EHsc /O2 /MD windows\apo\room_contract.cpp /link /OUT:artifacts\apo\DgxRoomContract.exe target\release\dgx_apo_ffi.lib advapi32.lib userenv.lib ws2_32.lib bcrypt.lib ntdll.lib kernel32.lib synchronization.lib
+          if errorlevel 1 exit /b 1
           dumpbin /dependents /imports artifacts\apo\DgxApo.dll > artifacts\apo\DgxApo-imports.txt
           if errorlevel 1 exit /b 1
           type artifacts\apo\DgxApo-imports.txt
           cd artifacts\apo
+          DgxHeadphoneContract.exe
+          if errorlevel 1 exit /b 1
+          DgxRoomContract.exe
+          if errorlevel 1 exit /b 1
           DgxApoSmoke.exe
           if errorlevel 1 exit /b 1
           DgxLive.exe --self-test
           if errorlevel 1 exit /b 1
+      - name: Build and verify offline HRTF listening guide
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force artifacts/apo/guide-profiles | Out-Null
+          Copy-Item artifacts/apo/generated/71.raw artifacts/apo/guide-profiles/D1-71.raw
+          foreach ($n in 'D2','H3','H4') {
+            Copy-Item "artifacts/apo/generated/71$n.raw" "artifacts/apo/guide-profiles/$n-71.raw"
+          }
+          cargo build --release -p dgx-dsp --example render_pcm
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/make_hrtf_test.py target/release/examples/render_pcm.exe artifacts/apo/guide-profiles artifacts/apo/DgxHrtfTest.html
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tools/test_hrtf_test.mjs artifacts/apo/DgxHrtfTest.html
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Prepare test package
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force apo-package | Out-Null
-          Copy-Item artifacts/apo/DgxApo.dll,artifacts/apo/DgxApoSmoke.exe,artifacts/apo/DgxLive.exe,artifacts/apo/DgxApo-imports.txt,artifacts/apo/DgxApo.pdb apo-package/
+          Copy-Item artifacts/apo/DgxApo.dll,artifacts/apo/DgxApoSmoke.exe,artifacts/apo/DgxLive.exe,artifacts/apo/DgxApo-imports.txt,artifacts/apo/DgxApo.pdb,artifacts/apo/DgxHrtfTest.html apo-package/
           curl.exe --fail --location https://www.apache.org/licenses/LICENSE-2.0.txt -o apo-package/LICENSE-SADIE.txt
           if ($LASTEXITCODE -ne 0) { throw "License download failed" }
           'SADIE II D1 (KU100), D2 (KEMAR), H3 and H4 (measured human subjects), University of York Audio Lab. Apache 2.0. Derived by selecting directions, adding LFE routing and padding. https://doi.org/10.5281/zenodo.10886409' | Set-Content apo-package/NOTICE.txt
@@ -147,6 +180,7 @@ jobs:
           @'
           No driver installation or registration. DgxLive.exe --list enumerates existing outputs.
           DgxLive.exe --test-71 INDEX plays quiet non-RAW identification tones on a single configured DGX endpoint.
+          DgxHrtfTest.html runs a blind localization test in a browser, offline. It does not configure the driver.
           DgxApoSmoke.exe accepts the exact installed DLL path and tests each input channel outside the audio engine.
           DgxApo-imports.txt lists the native binary imports; standalone success does not prove audiodg activation.
           Select a distinct 5.1/7.1 float 48 kHz source and stereo float 48 kHz DGX output.
@@ -211,6 +245,7 @@ jobs:
           Copy-Item artifacts/apo-validated/LICENSE-SADIE.txt,artifacts/apo-validated/NOTICE.txt artifacts/integrated/
           New-Item -ItemType Directory -Force artifacts/integrated/diagnostics | Out-Null
           Copy-Item artifacts/apo-validated/DgxApoSmoke.exe,artifacts/apo-validated/DgxLive.exe,artifacts/apo-validated/DgxApo-imports.txt,tools/trace_apo.ps1,tools/audio_measure.py artifacts/integrated/diagnostics/
+          Copy-Item artifacts/apo-validated/DgxHrtfTest.html,artifacts/apo-validated/LICENSE-SADIE.txt,artifacts/apo-validated/NOTICE.txt artifacts/integrated/diagnostics/
           'UNSIGNED LAB BUILD - DO NOT INSTALL. Historical Windows 10 universal INF validation passed; modern WHQL gate runs separately below and may fail. Physical tests, test-signing in an isolated environment, and rollback validation are outstanding.' | Set-Content artifacts/integrated/README.txt
       - uses: actions/upload-artifact@v4
         with:

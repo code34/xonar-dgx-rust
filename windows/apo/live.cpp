@@ -258,10 +258,10 @@ UINT number(const wchar_t* s, UINT maximum) {
     if (*end || n > maximum) throw std::runtime_error("Invalid numeric argument");
     return static_cast<UINT>(n);
 }
-// Play eight separate, quiet identification tones through the actual shared
+// Play two or eight separate, quiet identification tones through the actual shared
 // audio graph. No raw/exclusive flags, no endpoint changes, no direct APO load.
 // Hearing all channels proves they reach the headset, not HRTF fidelity.
-int test71(IMMDevice* d) {
+int test_shared_layout(IMMDevice* d, bool stereo) {
     const auto friendly = name(d);
     if (friendly.find(L"Xonar DGX Rust") == std::wstring::npos)
         throw std::runtime_error("Select the experimental Xonar DGX Rust endpoint.");
@@ -271,6 +271,20 @@ int test71(IMMDevice* d) {
         friendly.c_str(), f->nChannels, f->nSamplesPerSec, mask(*f));
     if (!float48(*f) || f->nChannels != 8 || mask(*f) != 0x63f)
         throw std::runtime_error("Configure Windows for 7.1, 48 kHz first; the mix format must be float32 7.1.");
+    const UINT32 channels = stereo ? 2 : 8;
+    WAVEFORMATEXTENSIBLE stereoFormat{};
+    const WAVEFORMATEX* request = f.get();
+    if (stereo) {
+        stereoFormat.Format = *f;
+        stereoFormat.Format.nChannels = 2;
+        stereoFormat.Format.nBlockAlign = static_cast<WORD>(2 * sizeof(float));
+        stereoFormat.Format.cbSize = 22;
+        stereoFormat.Format.nAvgBytesPerSec = Rate * stereoFormat.Format.nBlockAlign;
+        stereoFormat.Samples.wValidBitsPerSample = 32;
+        stereoFormat.dwChannelMask = 0x3;
+        stereoFormat.SubFormat = ieeeFloat;
+        request = &stereoFormat.Format;
+    }
     ComPtr<IAudioClient2> c2;
     require(c.As(&c2), "IAudioClient2");
     AudioClientProperties props{};
@@ -280,13 +294,13 @@ int test71(IMMDevice* d) {
     props.Options = AUDCLNT_STREAMOPTIONS_NONE;
     require(c2->SetClientProperties(&props), "SetClientProperties (Media, non-RAW)");
     WAVEFORMATEX* alternative = nullptr;
-    HRESULT supported = c->IsFormatSupported(AUDCLNT_SHAREMODE_SHARED, f.get(), &alternative);
+    HRESULT supported = c->IsFormatSupported(AUDCLNT_SHAREMODE_SHARED, request, &alternative);
     CoTaskMemFree(alternative);
-    std::wprintf(L"Shared 7.1 support HRESULT=0x%08lx\n", static_cast<unsigned long>(supported));
-    if (supported != S_OK) throw std::runtime_error("Exact shared 7.1 float format not supported.");
+    std::wprintf(L"Shared input %u channels mask 0x%lx, support HRESULT=0x%08lx\n", channels, mask(*request), static_cast<unsigned long>(supported));
+    if (supported != S_OK) throw std::runtime_error("Exact requested shared float format not supported; no fallback.");
     Event event;
     require(c->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-        1000000, 0, f.get(), nullptr), "Initialize shared 7.1");
+        1000000, 0, request, nullptr), "Initialize shared layout");
     require(c->SetEventHandle(event.value), "SetEventHandle");
     UINT32 size = 0;
     require(c->GetBufferSize(&size), "GetBufferSize");
@@ -299,12 +313,12 @@ int test71(IMMDevice* d) {
     constexpr UINT32 slot = Rate * 2;
     constexpr UINT32 tone = Rate;
     constexpr UINT32 ramp = Rate / 100;
-    constexpr UINT32 total = 8 * slot;
+    const UINT32 total = channels * slot;
     const wchar_t* labels[] = {L"Front left",L"Front right",L"Center",L"LFE",
         L"Back left",L"Back right",L"Side left",L"Side right"};
-    std::wprintf(L"Shared MEDIA stream, non-RAW. 16 seconds, one channel at a time, -36 dBFS peak.\n");
+    std::wprintf(L"Shared MEDIA stream, non-RAW. %u seconds, one channel at a time, -36 dBFS peak.\n", channels * 2);
     std::fflush(stdout);
-    require(c->Start(), "Start shared 7.1");
+    require(c->Start(), "Start shared layout");
     AudioStop stop{c.Get()};
     UINT32 written = 0, last = 8;
     while (written < total && !InterlockedCompareExchange(&stopped,0,0)) {
@@ -321,7 +335,7 @@ int test71(IMMDevice* d) {
         for (UINT32 i=0; i<frames; ++i) {
             const UINT32 ch = (written+i)/slot, p = (written+i)%slot;
             if (ch != last) {
-                std::wprintf(L"%u/8: %ls\n", ch+1, labels[ch]);
+                std::wprintf(L"%u/%u: %ls\n", ch+1, channels, labels[ch]);
                 std::fflush(stdout);
                 last = ch;
             }
@@ -331,7 +345,7 @@ int test71(IMMDevice* d) {
                 const double hz = ch == 3 ? 80.0 : 440.0;
                 sample = static_cast<float>(0.015 * envelope * std::sin(6.283185307179586 * hz * p / Rate));
             }
-            for (UINT32 j=0; j<8; ++j) samples[8*i+j] = j == ch ? sample : 0.0f;
+            for (UINT32 j=0; j<channels; ++j) samples[channels*i+j] = j == ch ? sample : 0.0f;
         }
         require(render->ReleaseBuffer(frames,0), "ReleaseBuffer");
         written += frames;
@@ -902,12 +916,13 @@ int wmain(int argc, wchar_t** argv) {
             return probe_pcm(device(devices.Get(),number(argv[2],count-1)).Get(),
                 number(argv[3],8),number(argv[4],24));
         }
-        if (argc==3 && !std::wcscmp(argv[1],L"--test-71")) {
+        if (argc==3 && (!std::wcscmp(argv[1],L"--test-71") || !std::wcscmp(argv[1],L"--test-stereo-on-71"))) {
             if (!count) throw std::runtime_error("No active endpoints");
             SetConsoleCtrlHandler(stop_handler,TRUE);
-            return test71(device(devices.Get(),number(argv[2],count-1)).Get());
+            return test_shared_layout(device(devices.Get(),number(argv[2],count-1)).Get(),
+                !std::wcscmp(argv[1],L"--test-stereo-on-71"));
         }
-        if (argc!=4 || count<2) { std::puts("Usage: DgxLive.exe SOURCE_INDEX OUTPUT_INDEX SECONDS (1..120). Use --list first; --test-71 INDEX plays quiet 7.1 tones; --test-mic measures capture; --replay-mic LEVEL replays five seconds from RAM; --monitor-mic LEVEL PARENT_PID returns audio for at most 30 seconds; --meters PARENT_PID reads endpoint peaks."); return 2; }
+        if (argc!=4 || count<2) { std::puts("Usage: DgxLive.exe SOURCE_INDEX OUTPUT_INDEX SECONDS (1..120). Use --list first; --test-71 INDEX plays quiet 7.1 tones; --test-stereo-on-71 INDEX requests stereo on the 7.1 endpoint; --test-mic measures capture; --replay-mic LEVEL replays five seconds from RAM; --monitor-mic LEVEL PARENT_PID returns audio for at most 30 seconds; --meters PARENT_PID reads endpoint peaks."); return 2; }
         UINT a=number(argv[1],count-1),b=number(argv[2],count-1),seconds=number(argv[3],120);
         if (a==b||!seconds) throw std::runtime_error("Distinct source and output required.");
         SetConsoleCtrlHandler(stop_handler,TRUE);

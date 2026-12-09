@@ -40,6 +40,9 @@ pub struct Room {
     clarity: f32,
     clarity_target: f32,
     clarity_remaining: u32,
+    replace_early: f32,
+    replace_target: f32,
+    replace_remaining: u32,
 }
 
 impl Room {
@@ -49,7 +52,8 @@ impl Room {
         history.resize(SIZE, [0.0; 2]);
         Some(Self { history, cursor: 0, mode: 0,
             weights: [1.0, 0.0, 0.0, 0.0], remaining: 0,
-            clarity: 0.0, clarity_target: 0.0, clarity_remaining: 0 })
+            clarity: 0.0, clarity_target: 0.0, clarity_remaining: 0,
+            replace_early: 0.0, replace_target: 0.0, replace_remaining: 0 })
     }
 
     pub fn select(&mut self, mode: usize) {
@@ -69,7 +73,19 @@ impl Room {
         }
     }
 
-    pub fn settled(&self) -> bool { self.remaining == 0 && self.clarity_remaining == 0 }
+    /// For an upstream directional early stage, replace the nearest
+    /// post-HRTF arrivals; never alter the default room topology.
+    pub fn replace_early(&mut self, enabled:bool) {
+        let target = if enabled {1.0} else {0.0};
+        if target != self.replace_target {
+            self.replace_target = target;
+            self.replace_remaining = RAMP;
+        }
+    }
+
+    pub fn settled(&self) -> bool {
+        self.remaining == 0 && self.clarity_remaining == 0 && self.replace_remaining == 0
+    }
 
     pub fn reset(&mut self) {
         self.history.fill([0.0; 2]);
@@ -77,6 +93,8 @@ impl Room {
         self.remaining = 0;
         self.clarity = self.clarity_target;
         self.clarity_remaining = 0;
+        self.replace_early = self.replace_target;
+        self.replace_remaining = 0;
         self.weights = core::array::from_fn(|i| if i == self.mode { 1.0 } else { 0.0 });
     }
 
@@ -94,7 +112,13 @@ impl Room {
             let t = ((delay as f32 - 720.0) / 4080.0).clamp(0.0, 1.0);
             let smooth = t*t*(3.0-2.0*t);
             let precision_scale = 1.0 - 0.975*smooth;
-            let reflection_gain = reflection_gain * (1.0 + self.clarity * (precision_scale - 1.0));
+            let mut reflection_gain = reflection_gain * (1.0 + self.clarity * (precision_scale - 1.0));
+            if self.replace_early != 0.0 {
+                // Slots before 16 ms are supplied by the directional stage;
+                // allow the old tail back smoothly from 16 to 30 ms.
+                let t = ((delay as f32 - 768.0) / 672.0).clamp(0.0, 1.0);
+                reflection_gain *= 1.0 - self.replace_early * (1.0 - t*t*(3.0-2.0*t));
+            }
             let l = self.history[self.cursor.wrapping_sub(delay) & (SIZE - 1)];
             // Slightly different right-ear arrival times avoid a perfectly
             // correlated artificial echo while retaining mirror symmetry in gain.
@@ -129,6 +153,10 @@ impl Room {
                 self.clarity += (self.clarity_target - self.clarity) / self.clarity_remaining as f32;
                 self.clarity_remaining -= 1;
             }
+            if self.replace_remaining != 0 {
+                self.replace_early += (self.replace_target - self.replace_early) / self.replace_remaining as f32;
+                self.replace_remaining -= 1;
+            }
             if self.remaining != 0 {
                 for (i, w) in self.weights.iter_mut().enumerate() {
                     let target = if i == self.mode { 1.0 } else { 0.0 };
@@ -155,6 +183,31 @@ impl Room {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn early_replacement_removes_close_arrivals_but_keeps_late_taps() {
+        let render = |substitute| {
+            let mut room = Room::new().unwrap();
+            room.select(3);
+            room.replace_early(substitute);
+            room.reset();
+            let mut x = [[0.;2];4096];
+            x[0] = [1.,0.];
+            room.process(&mut x);
+            x
+        };
+        let original = render(false);
+        let replaced = render(true);
+        assert!(original[521][0].abs() > 0.01);
+        assert_eq!(&replaced[1..768], &[[0.;2];767]);
+        assert!((original[1493][0]/original[0][0]-replaced[1493][0]/replaced[0][0]).abs()<1e-6);
+        let mut room=Room::new().unwrap();
+        room.replace_early(true);
+        let mut bypass=[[0.2,0.3];480];
+        room.process(&mut bypass);
+        assert_eq!(bypass,[[0.2,0.3];480]);
+        assert!(room.settled());
+    }
+
     #[test]
     fn disabled_is_transparent() {
         let mut room = Room::new().unwrap();

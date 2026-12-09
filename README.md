@@ -2,23 +2,26 @@
 
 Rust-first research project for an independent ASUS Xonar DGX audio driver and audio stack targeting Windows 10 22H2 x64.
 
-**Integrated candidate 0.1.21 — 2026-12-08. Laboratory only; compilation and physical validation pending.** See [integration notes](docs/INTEGRATION-0.1.21.md). 0.1.16 preparation physically removed both old APO packages; operator's screenshot confirms preset sliders move. 0.1.18 adds calibrated HRTF reference level, live spatial blend, revised genre EQ curves, automatic EQ headroom, real per-channel APO meters and bounded microphone return; physical retest pending. See [EQ profiles](docs/EQ-PROFILES.md). 0.1.14 ran on a physical DGX: stereo and virtual 7.1, live DSP acknowledgment and manual EQ were reported working. 0.1.15 failed kernel start (Kernel-PnP 411, `0x15 / 0xC00000BB`, STATUS_NOT_SUPPORTED); the installer restored ASUS but left older APO packages. 0.1.16 restores the 0.1.14 kernel source, retains EQ/limiter/Direct downmix fixes and adds verified cross-version cleanup. Physical startup was reached in 0.1.16 (control panel and preset selection); complete uninstall of an active 0.1.16 remains unvalidated.
+**0.1.27 · Windows 10 22H2 x64 · test-signed laboratory candidate.**
 
-| Capability | Status |
+Earlier builds were tried on a physical ASUS Xonar DGX in Windows Test Mode.
+Stereo and virtual 7.1, live DSP and manual EQ were reported working in
+0.1.14. A return to the ASUS driver was also observed. This is partial
+hardware evidence for older builds, not a claim that 0.1.27 has passed on
+hardware. The new candidate has no Microsoft production signature.
+See the [physical test record](docs/PHYSICAL-TEST-PLAN.md).
+
+| Area | 0.1.27 |
 |---|---|
-| Stereo and virtual 7.1, front-panel headphones | Reported working on 0.1.14 |
-| Live DSP and manual EQ | Reported working on 0.1.14 |
-| Scène / meters | 0.1.18 measures pre-DSP channel peaks, post-DSP L/R and limiter activity; capture endpoint peak and microphone replay/monitor; physical tests pending |
-| Ten EQ presets and Direct downmix | Implemented and automated-tested; physical retest needed |
-| Digital gain and limiter | Ceiling 0.95, 30 ms peak hold, 200 ms release; no extra lookahead buffer |
-| Exciter | DAC attenuation readback works; ASUS absolute output level not reproduced or measured |
-| 24-bit PCM | 24 valid bits in 32-bit slots; revised format intersection included, physical negotiation pending |
-| Virtual speaker positioning | Independent live 5.1/7.1 speaker matrix, rotation, distance attenuation and optional front redistribution; physical listening pending |
-| Microphone | Verified rear/front mux control, capture-only measurement and silence detection; physical recording pending |
-| Installation / removal | ASUS restoration observed; 0.1.16 complete cleanup still needs physical validation |
-| WHQL / production signing | Not obtained; modern INF gate rejects APO (2661) |
+| Stereo and virtual 7.1 at 48 kHz | A stereo stream can be expanded; native 7.1 is not expanded again. |
+| Direct and 5.1/7.1 downmix | Stereo Direct returns the settled dry signal. The dry surround mixer keeps the front pair at unity and limits actual overload. |
+| Music DSP | Three listening profiles, independent headphone correction, optional directional reflections and four HRTFs with an offline blind test. |
+| Headphone amplification | ASUS Exciter output parity is not established. DSP fixes are not hardware gain measurements. |
+| Windows status | Lab/Test Mode only. Do not install unsigned artifacts. The modern WHQL gate has a known INF 2661 issue. |
 
-See [audio measurement procedure](docs/AUDIO-MEASUREMENT.md) and [CHANGELOG.md](CHANGELOG.md), [physical evidence](docs/PHYSICAL-TEST-PLAN.md) and [laboratory procedure](docs/LAB-TEST.md). Do not reinstall 0.1.15, install unsigned artifacts or use lab builds on daily-use Windows. No measured latency advantage or guarantee against bugchecks.
+**Want to try it?** Start with the [installation and uninstallation guide](docs/INSTALLATION-WINDOWS.md) ([français](docs/INSTALLATION-WINDOWS.md#français)).
+Keep the matching ASUS backup and the laboratory package for rollback.
+See also the [DSP notes](docs/DSP-MUSIQUE.md) and [changelog](CHANGELOG.md).
 
 ## Confirmed target identity
 
@@ -57,17 +60,18 @@ Proprietary Dolby Headphone, GX/EAX and other licensed technology must not be co
 
 ## Current engineering focus
 
-1. Confirm 0.1.16 startup and complete ASUS rollback/residue cleanup after reboot.
-2. Physically retest EQ presets, Direct/DSP switching, 7.1 and digital gain.
-3. Investigate actual Exciter output with documented register evidence and electrical measurements.
-4. Validate the integrated 24-bit negotiation and extended readback on a recoverable lab installation; do not infer startup from source or compilation.
-5. Measure latency, CPU, glitches and power/removal stability; resolve Microsoft signing separately.
+1. Verify 0.1.27 on recoverable Windows 10 22H2 x64: PnP, APO activation, stereo and native/expanded 7.1.
+2. Check the music controls against the live Windows audio graph, then test removal and an ASUS rollback.
+3. Measure real Exciter output and investigate PCM negotiation, glitches and latency separately.
+4. Keep production signing and WHQL separate from laboratory testing.
 
 ## Lab installation and removal
 
-Only use a separate recoverable Windows 10 22H2 x64 test installation. Verify the archive SHA-256 and exact certificate thumbprint from the matching GitHub Actions run. Close audio applications, keep listening volume low and preserve external recovery media.
-
-The matching signed package's `install_lab_cert.ps1` checks prerequisites and removes verified remnants of earlier DGX builds before preflight. `XonarDgxInstaller.exe cleanup-residues` is the explicit migration cleanup command when ASUS is healthy. Use the exact package's `uninstall_lab.ps1` for full removal. If PnP returns 3010, reboot and rerun cleanup; do not force removal. ASUS backups are retained. See [LAB-TEST.md](docs/LAB-TEST.md) and [INSTALLER-RECOVERY.md](docs/INSTALLER-RECOVERY.md).
+Use only the matching test-signed GitHub Actions artifact, after verifying
+its integrity and certificate. Start on a recoverable test OS with working
+ASUS audio. Follow the [step-by-step Windows guide](docs/INSTALLATION-WINDOWS.md)
+for installation, a restart-required result, full removal and return to ASUS.
+[LAB-TEST.md](docs/LAB-TEST.md) contains historical evidence and engineering details.
 
 ## Build
 

@@ -3,6 +3,7 @@
 
 pub mod aec;
 pub mod binaural;
+pub mod early_reflections;
 pub mod eq;
 pub mod pipeline;
 pub mod prepared;
@@ -125,3 +126,5 @@ mod output_tests {
         assert!(OutputStage::new(f32::NAN).is_none());
     }
 }
+
+pub mod headphone_eq;

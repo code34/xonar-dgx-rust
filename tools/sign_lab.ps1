@@ -86,10 +86,10 @@ Certificate valid until: $($cert.NotAfter.ToString('yyyy-MM-dd HH:mm:ss zzz'))
 No private key is exported. Do not install on daily-use Windows.
 An independent Windows 10 22H2 x64 test installation with physical DGX,
 recoverable disk image and functioning recovery media is required.
-No automatic trust or boot policy changes on extraction. Optional operator-invoked scripts are documented in LAB-TEST.md.
-Normal install commands stay disabled. Read LAB-TEST.md first.
+No automatic trust or boot policy changes on extraction. Optional operator-invoked scripts are documented in INSTALLATION-WINDOWS.md.
+Normal install commands stay disabled. Read INSTALLATION-WINDOWS.md first.
 "@ | Set-Content -Encoding utf8 (Join-Path $root 'README.txt')
-    Copy-Item docs/LAB-TEST.md $root
+    Copy-Item docs/LAB-TEST.md,docs/INSTALLATION-WINDOWS.md,docs/INSTALLER-RECOVERY.md $root
     Copy-Item tools/install_lab_cert.ps1,tools/uninstall_lab.ps1,tools/cleanup_012_global.ps1 $root
     foreach ($script in @('install_lab_cert.ps1','uninstall_lab.ps1','cleanup_012_global.ps1')) {
         $tokens = $null; $errors = $null

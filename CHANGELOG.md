@@ -2,6 +2,14 @@
 
 Development versions are test-signed laboratory builds, not Microsoft-signed releases. Physical observations and CI results are distinguished below.
 
+## 0.1.27 — music DSP laboratory candidate
+
+- Stereo-to-7.1 expansion is restricted to negotiated stereo input and keeps the bass predominantly up front. A native 7.1 stream remains discrete, even when its rear channels stay silent.
+- Preserve front level in the Direct surround downmix and protect actual peaks. A settled stereo Direct path uses the dry samples without interpolation.
+- Add independent headphone correction, subtle/strong directional room choices, and four measured HRTFs with a blind offline localization test.
+- Add listening profiles and an Apply DSP button that does not change the headphone amp, microphone, or hardware routing. Document installation, rollback, and the difference between lab operation and production signing.
+- Keep the 48 kHz APO, test-only signing and the existing hardware recovery path. Exciter parity and physical testing of this version are outstanding.
+
 ## 0.1.26 — spatial reference, anatomy and bilingual controls candidate
 
 - Physical feedback: 0.1.25 large room felt narrower than medium. Increase early lateral reflection energy without increasing common-mode voice reflection energy. The impulse tests compare early lateral/direct ratios for medium versus large in both precision states. Perceptual width and voice clarity still require listening validation. Synthetic room, not Dolby or measured BRIR.

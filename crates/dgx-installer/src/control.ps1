@@ -402,6 +402,8 @@ $currentHeadphoneOutput = 0
 $currentBalance = 24
 $currentBands = [int[]]::new(10)
 $currentSpatial = 100
+$currentHeadphoneCorrection = 0
+$currentDirectionalRoom = 0
 $currentScene = [uint64]0
 function Test-SceneWord([uint64]$word) {
     for ($i=0; $i -lt 8; $i++) {
@@ -426,6 +428,12 @@ if ($null -ne $key) {
         $currentMicSource = Read-Setting $key 'MicSource' 0 1
         $currentHeadphoneOutput = Read-Setting $key 'HeadphoneOutput' 0 1
         $currentBalance = Read-Setting $key 'DacBalanceCode' 24 48
+        $currentDirectionalRoom = Read-Setting $key 'DirectionalRoomV1' 0 2
+        $correctionWord = Read-Setting $key 'HeadphoneCorrectionV1' 0 65535
+        if (($correctionWord -band 255) -le 1 -and ($correctionWord -shr 8) -le 100) {
+            $currentHeadphoneCorrection = $correctionWord
+        }
+
         $blob = $key.GetValue('EqBands',$null)
         if ($blob -is [byte[]] -and $blob.Length -eq 40) {
             $decoded = [int[]]::new(10)
@@ -450,6 +458,7 @@ if ($null -ne $key) {
 # DGX_LOCALIZATION_BEGIN
 $script:en = @{
     'Écoute' = 'Listening'
+    'Casque' = 'Headphone'
     'Égaliseur' = 'Equalizer'
     'Microphone' = 'Microphone'
     'Scène' = 'Scene'
@@ -520,7 +529,7 @@ $script:en = @{
     'Grande pièce' = 'Large room'
     'Précision : réduire les réflexions tardives' = 'Precision: reduce late reflections'
     'Profil anatomique HRTF (comparaison à chaud)' = 'Anatomical HRTF profile (live comparison)'
-    'Expansion adaptative stéréo vers 7.1 (indépendante du Shifter)' = 'Adaptive stereo-to-7.1 expansion (independent of Shifter)'
+    'Élargir la stéréo en 7.1 · graves préservés à l''avant' = 'Expand stereo to 7.1 · keep bass up front'
     'Enceintes virtuelles' = 'Virtual speakers'
     'Déplacement des canaux avant HRTF · indépendant de Dolby.' = 'Channel positioning before HRTF · independent of Dolby.'
     'Activer le Virtual Speaker Shifter' = 'Enable Virtual Speaker Shifter'
@@ -570,6 +579,7 @@ $script:en = @{
     'DSP : publication en cours.' = 'DSP: publishing settings.'
     'Codec : commande en cours.' = 'Codec: applying settings.'
     'Événement de confirmation déjà présent.' = 'Acknowledgment event already exists.'
+    'Appliquer le DSP' = 'Apply DSP'
     'DSP : publié, confirmation indisponible.' = 'DSP: published, acknowledgment unavailable.'
     'DSP : publié, en attente d''un flux traité.' = 'DSP: published, waiting for processed stream.'
     'DSP : échec de publication : ' = 'DSP: publication failed: '
@@ -681,7 +691,7 @@ $page = $sidebar
 [void](Add-Label 'AUDIO CONTROL' 22 84 135 22 9 $muted)
 $pages = @{}
 $buttons = @{}
-$names = @('Écoute','Égaliseur','Microphone','Scène','Enceintes','Système')
+$names = @('Écoute','Égaliseur','Microphone','Scène','Enceintes','Système','Casque')
 for ($i=0; $i -lt $names.Count; $i++) {
     $name = $names[$i]
     $b = Add-Button $name 12 (140+48*$i) 150 40
@@ -706,11 +716,11 @@ for ($i=0; $i -lt $names.Count; $i++) {
     })
 }
 $page = $sidebar
-[void](Add-Label 'Langue / Language' 20 446 145 24 10 $muted)
-$language = Add-Combo 18 475 140
+[void](Add-Label 'Langue / Language' 20 492 145 24 10 $muted)
+$language = Add-Combo 18 521 140
 [void]$language.Items.AddRange([object[]]@('Français','English'))
 $language.SelectedIndex = if ($script:uiEnglish) { 1 } else { 0 }
-$languageHint=Add-Label '' 18 510 140 80 9 $muted
+$languageHint=Add-Label '' 18 556 140 80 9 $muted
 $language.Add_SelectedIndexChanged({
     try {
         [Microsoft.Win32.Registry]::SetValue($uiRegistry,'UiLanguage',[int]$language.SelectedIndex,[Microsoft.Win32.RegistryValueKind]::DWord)
@@ -845,8 +855,84 @@ $script:eqPresets.Add_SelectedIndexChanged({
     if (-not $script:eqLoadingPreset) { Set-EqPreset ([int]$sender.SelectedIndex) }
 })
 $flat = Add-Button 'Réinitialiser' 32 446 144
-$flat.Add_Click({ Set-EqPreset 0 })
+$flat.Add_Click({
+    Set-EqPreset 0
+    $script:listeningSelect.SelectedIndex = 0
+})
 [void](Add-Label '±12 dB · marge EQ automatique ; ignoré en mode Direct.' 190 452 496 35 10 $muted)
+
+# Listening profiles stage a bounded EQ and reflection preference.
+# Never set DirectStereo, HRTF strength/type, Room, adaptation, or channel routing.
+$script:listeningProfiles = [ordered]@{
+    'Reference Studio' = @{ Bands = @(0,0,0,0,0,0,0,0,0,0); Precision = $true; Fr = 'Équilibre neutre. Réduit les réflexions tardives si une pièce est active.'; En = 'Neutral balance. Reduces late reflections when room effects are active.' }
+    'High-End Hi-Fi'   = @{ Bands = @(0,1,0,0,-1,0,0,1,0,0); Precision = $false; Fr = 'Un peu plus de grave et de clarté. Réflexions normales si une pièce est active.'; En = 'A little more bass and clarity. Standard reflections if a room is active.' }
+    'Analog Luxury'   = @{ Bands = @(1,1,0,0,0,0,0,-1,-1,0); Precision = $false; Fr = 'Grave doux et aigu légèrement atténué. Pas d''harmoniques ajoutées.'; En = 'Gentle bass and slightly softer treble. No added harmonics.' }
+}
+function Get-ListeningProfileIndex([int[]]$bands, [uint64]$scene) {
+    if ($bands.Length -ne 10) { return 0 }
+    $precision = (($scene -shr 61) -band 1) -ne 0
+    $n = 0
+    foreach ($name in $script:listeningProfiles.Keys) {
+        $n++
+        $spec = $script:listeningProfiles[$name]
+        if ($spec.Precision -eq $precision -and ($spec.Bands -join ',') -eq ($bands -join ',')) { return $n }
+    }
+    return 0
+}
+[void](Add-Label 'Restitution / Listening' 32 502 200 27 12)
+$script:listeningSelect = Add-Combo 240 498 446
+[void]$script:listeningSelect.Items.Add((T 'Personnalisé'))
+foreach ($profileName in $script:listeningProfiles.Keys) {
+    [void]$script:listeningSelect.Items.Add([string]$profileName)
+}
+$script:listeningSelect.SelectedIndex = Get-ListeningProfileIndex $currentBands ([uint64]$currentScene)
+$script:listeningHint = Add-Label '' 32 537 655 55 10 $muted
+function Update-ListeningHint {
+    $index = [int]$script:listeningSelect.SelectedIndex
+    if ($index -gt 0) {
+        $profileName = @($script:listeningProfiles.Keys)[$index-1]
+        $spec = $script:listeningProfiles[$profileName]
+        $text = if ($script:uiEnglish) { $spec.En } else { $spec.Fr }
+    } else {
+        $text = if ($script:uiEnglish) { 'Custom listening settings. Spatial mode is independent.' } else { 'Réglages personnalisés. La spatialisation reste indépendante.' }
+    }
+    $script:listeningHint.Text = $text
+}
+Update-ListeningHint
+function Stage-ListeningProfile([int]$index) {
+    if ($index -lt 1 -or $index -gt $script:listeningProfiles.Count) { return }
+    $profileName = @($script:listeningProfiles.Keys)[$index-1]
+    $targetProfile = $script:listeningProfiles[$profileName]
+    [int[]]$target = $targetProfile.Bands
+    if ($target.Length -ne 10 -or @($target | Where-Object { [Math]::Abs($_) -gt 3 }).Count -ne 0) {
+        throw 'Invalid listening profile'
+    }
+    # The existing Apply handler reads all these controls into one 80-byte payload.
+    # No read/write to the registry and no codec operation in this handler.
+    $script:eqLoadingPreset = $true
+    try {
+        $script:eqPresets.SelectedIndex = $script:eqNames.Count
+        for ($j=0; $j -lt 10; $j++) { $script:eqSliders[$j].Value = $target[$j] }
+        if ($null -ne $precisionRoom) { $precisionRoom.Checked = $targetProfile.Precision }
+    } finally { $script:eqLoadingPreset = $false }
+}
+$script:listeningSelect.Add_SelectedIndexChanged({
+    param($sender,$eventArgs)
+    Stage-ListeningProfile ([int]$sender.SelectedIndex)
+    Update-ListeningHint
+})
+foreach ($bandControl in $script:eqSliders) {
+    $bandControl.Add_ValueChanged({
+        if (-not $script:eqLoadingPreset) { $script:listeningSelect.SelectedIndex = 0 }
+    })
+}
+$script:eqPresets.Add_SelectedIndexChanged({
+    if (-not $script:eqLoadingPreset) { $script:listeningSelect.SelectedIndex = 0 }
+})
+$applyDsp = Add-Button 'Appliquer le DSP' 32 596 182
+$applyDsp.Add_Click({ [void](Publish-DgxDsp); Update-Notice })
+$dspOnlyHint = if ($script:uiEnglish) { 'Publishes DSP controls only. Does not change the headphone amp, microphone or hardware routing.' } else { 'Publie uniquement les réglages DSP. Ne touche ni à l''ampli casque, ni au micro, ni au routage matériel.' }
+[void](Add-Label $dspOnlyHint 228 591 460 44 10 $muted)
 
 $page = $pages['Microphone']
 [void](Add-Label 'Microphone' 30 23 650 38 25)
@@ -927,12 +1013,30 @@ $precisionRoom.Location = New-Object Drawing.Point(32,326)
 $precisionRoom.Size = New-Object Drawing.Size(655,26)
 $precisionRoom.Checked = (($currentScene -shr 61) -band 1) -ne 0
 $page.Controls.Add($precisionRoom)
-[void](Add-Label 'Profil anatomique HRTF (comparaison à chaud)' 32 355 650 25 10 $muted)
+$precisionRoom.Add_CheckedChanged({
+    if (-not $script:eqLoadingPreset) { $script:listeningSelect.SelectedIndex = 0 }
+})
+[void](Add-Label 'Profil anatomique HRTF (comparaison à chaud)' 32 355 445 25 10 $muted)
+$guidedText = if ($script:uiEnglish) { 'Blind listening test' } else { 'Test à l''aveugle' }
+$guided = Add-Button $guidedText 498 351 188 28
+$guided.Add_Click({
+    try {
+        $base = [IO.Path]::GetDirectoryName($env:DGX_INSTALLER_EXE)
+        if (-not $base) { throw 'Chemin du paquet introuvable / package directory missing' }
+        $test = Join-Path $base 'diagnostics\DgxHrtfTest.html'
+        if (-not (Test-Path -LiteralPath $test -PathType Leaf)) {
+            throw 'Test absent du dossier diagnostics / test file missing from diagnostics'
+        }
+        Start-Process -FilePath $test
+    } catch {
+        [void][Windows.Forms.MessageBox]::Show($form,$_.Exception.Message,$guidedText,'OK','Information')
+    }
+})
 $hrtfProfile = Add-Combo 32 382 655
 [void]$hrtfProfile.Items.AddRange([object[]]@(@('D1 - Neumann KU100','D2 - KEMAR','H3 - SADIE II Human','H4 - SADIE II Human') | ForEach-Object { T $_ }))
 $hrtfProfile.SelectedIndex = [int](($currentScene -shr 62) -band 3)
 $sceneExpand = New-Object Windows.Forms.CheckBox
-$sceneExpand.Text = (T 'Expansion adaptative stéréo vers 7.1 (indépendante du Shifter)')
+$sceneExpand.Text = (T 'Élargir la stéréo en 7.1 · graves préservés à l''avant')
 $sceneExpand.Location = New-Object Drawing.Point(32,420)
 $sceneExpand.Size = New-Object Drawing.Size(655,26)
 $sceneExpand.Checked = (($currentScene -shr 57) -band 1) -ne 0
@@ -1025,6 +1129,75 @@ function Get-SceneWord {
 }
 [void](Add-Label 'Appliquer : transition à chaud. Positif = rotation vers la gauche. En mode Direct, le Shifter est sans effet. L''expansion adaptative se règle dans Scène, indépendamment du Shifter.' 32 510 655 94 10 $muted)
 
+$page = $pages['Casque']
+[void](Add-Label 'Correction du casque / Headphone correction' 30 23 650 38 23)
+[void](Add-Label 'Modèle / Model' 32 91 200 30 12)
+$headphoneModel = Add-Combo 240 86 446
+[void]$headphoneModel.Items.AddRange([object[]]@((T 'Désactivé'),'HyperX Cloud Alpha (3.5 mm)'))
+$headphoneModel.SelectedIndex = ($currentHeadphoneCorrection -band 255)
+[void](Add-Label 'Intensité / Strength' 32 149 200 30 12)
+$correctionAmount = Add-Track 240 140 400 48 0 100 50 25
+if ($currentHeadphoneCorrection -ne 0) { $correctionAmount.Value = ($currentHeadphoneCorrection -shr 8) }
+$correctionLabel = Add-Label ($correctionAmount.Value.ToString() + ' %') 646 149 60 30 12
+$correctionAmount.Add_ValueChanged({ $correctionLabel.Text = $correctionAmount.Value.ToString() + ' %' })
+$correctionAbout = if ($script:uiEnglish) {
+    'Gentle tonal correction for the wired Cloud Alpha. Does not change spatial mode. Direct bypasses it.'
+} else {
+    'Correction tonale douce du Cloud Alpha filaire. Ne change pas la spatialisation. Sans effet en mode Direct.'
+}
+[void](Add-Label $correctionAbout 32 206 655 62 11 $muted)
+$saveCorrection = Add-Button 'Valider correction / Save' 32 278 215
+$correctionNotice = Add-Label '' 32 329 655 88 11 $accent
+$saveCorrection.Add_Click({
+    try {
+        $word = [int]($headphoneModel.SelectedIndex -bor ([int]$correctionAmount.Value -shl 8))
+        if ($headphoneModel.SelectedIndex -eq 0) { $word = 0 }
+        $saveKey = $root.CreateSubKey($keyName)
+        try { $saveKey.SetValue('HeadphoneCorrectionV1',$word,[Microsoft.Win32.RegistryValueKind]::DWord) }
+        finally { $saveKey.Dispose() }
+        $correctionNotice.Text = if ($script:uiEnglish) {
+            'Saved. Applies the next time Windows creates the audio effects chain.'
+        } else {
+            'Enregistré. Pris en compte à la prochaine création de la chaîne audio par Windows.'
+        }
+    } catch { $correctionNotice.Text = $_.Exception.Message }
+})
+# DGX_DIRECTIONAL_ROOM_BEGIN
+function Get-DirectionalRoomOptions {
+    if ($script:uiEnglish) { 'Original room'; 'Directional · subtle'; 'Directional · stronger' }
+    else { 'Pièce d''origine'; 'Directionnelle · discrète'; 'Directionnelle · renforcée' }
+}
+function Set-DirectionalRoomPreference($registryRoot,$path,[int]$value) {
+    if ($value -lt 0 -or $value -gt 2) { throw 'Invalid directional room selection' }
+    $saveKey = $registryRoot.CreateSubKey($path)
+    try { $saveKey.SetValue('DirectionalRoomV1',$value,[Microsoft.Win32.RegistryValueKind]::DWord) }
+    finally { $saveKey.Dispose() }
+}
+# DGX_DIRECTIONAL_ROOM_END
+$roomTitle = if ($script:uiEnglish) { 'Room depth (experimental)' } else { 'Profondeur de la pièce (expérimental)' }
+[void](Add-Label $roomTitle 32 411 655 27 12)
+$directionalChoice = Add-Combo 32 446 655
+[void]$directionalChoice.Items.AddRange([object[]]@(Get-DirectionalRoomOptions))
+$directionalChoice.SelectedIndex = $currentDirectionalRoom
+$directionalAbout = if ($script:uiEnglish) {
+    'Works when a room is selected in Scene. Does not enable 7.1. Direct bypasses it.'
+} else {
+    'Utilise la pièce choisie dans Scène. N''active pas le 7.1. Sans effet en mode Direct.'
+}
+[void](Add-Label $directionalAbout 32 483 655 42 10 $muted)
+$roomSaveText = if ($script:uiEnglish) { 'Save room depth' } else { 'Enregistrer la profondeur' }
+$roomSave = Add-Button $roomSaveText 32 530 240
+$roomNotice = Add-Label '' 32 569 655 52 10 $accent
+$roomSave.Add_Click({
+    try {
+        Set-DirectionalRoomPreference $root $keyName $directionalChoice.SelectedIndex
+        $roomNotice.Text = if ($script:uiEnglish) {
+            'Saved. Applies the next time Windows creates the audio effects chain.'
+        } else {
+            'Enregistré. Pris en compte à la prochaine création de la chaîne audio par Windows.'
+        }
+    } catch { $roomNotice.Text = $_.Exception.Message }
+})
 $page = $pages['Système']
 [void](Add-Label 'Système' 30 23 650 38 25)
 [void](Add-Label 'Options avancées et état de validation.' 32 67 650 25 10 $muted)
@@ -1110,19 +1283,15 @@ $apply.BackColor = $accent
 $apply.ForeColor = $bg
 $close = Add-Button 'Fermer' 758 690 106 34
 $close.Add_Click({ $form.Close() })
-$apply.Add_Click({
+function Publish-DgxDsp {
     try { Set-EqPreset ([int]$script:eqPresets.SelectedIndex) }
     catch {
         $script:dspStatus = (T 'DSP : profil EQ non appliqué : ') + $_.Exception.Message
         Update-Notice
-        return
+        return 'invalid'
     }
-    # No modal confirmation on Apply. Persistent inline warning and existing
-    # codec validation, gain boundaries, transition ramps and error status remain.
-    # Independent DSP and codec paths: publish DSP even if codec is unavailable.
     Close-DspAck
     $script:dspStatus = (T 'DSP : publication en cours.')
-    $script:codecStatus = (T 'Codec : commande en cours.')
     Update-Notice
     $notice.Refresh()
     $bandValues = [int[]]@($script:eqSliders | ForEach-Object { $_.Value })
@@ -1171,10 +1340,19 @@ $apply.Add_Click({
         if ($script:dspStatus -eq (T 'DSP : publication en cours.')) {
             Close-DspAck
             $script:dspStatus = (T 'DSP : échec de publication : ') + $_.Exception.Message
+            return $false
         } else {
             $script:dspStatus += (T ' Sauvegarde legacy incomplète.')
         }
     }
+    return $true
+}
+$apply.Add_Click({
+    # Full apply keeps the documented hardware action. The button on the
+    # listening page only publishes the DSP settings and never enters here.
+    if ((Publish-DgxDsp) -eq 'invalid') { return }
+    $script:codecStatus = (T 'Codec : commande en cours.')
+    Update-Notice
     try {
         $codec = [DgxCodecControl]::Apply($devices[0].InstanceId,$modeBox.SelectedIndex,$balance.Value,$mic.Value)
         $script:currentMode = $modeBox.SelectedIndex

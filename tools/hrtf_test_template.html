@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Xonar DGX · Choisir un profil anatomique</title>
+<style>
+:root{color-scheme:dark;font:16px system-ui;background:#131821;color:#f0f3fa}
+main{max-width:680px;margin:6vh auto;padding:0 20px} p{line-height:1.55}.muted{color:#bdc9dc}
+button{color:inherit;background:#253248;border:1px solid #7083a4;border-radius:8px;
+font:inherit;padding:.75em 1em;text-align:left;cursor:pointer} button:focus-visible{outline:2px solid #7fefdb}
+button:disabled{opacity:.52} #play{background:#1b665f} #choices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+[hidden]{display:none!important}.scores{padding-left:1.4em} .scores li{padding:.25em}
+</style>
+<main>
+<h1>Quel profil localise le mieux les sons ?</h1>
+<p>Au casque, baisse le volume puis désactive les autres effets, y compris le surround de la Xonar, avant le test. Les sons sont déjà binauraux.</p>
+<p class="muted">D1, D2, H3 et H4 sont mélangés et masqués. Écoute chaque son, puis indique d’où il semble venir. Tu peux le rejouer ou choisir « Je ne sais pas ».</p>
+<button id="start" type="button">Commencer les 28 essais</button>
+<section id="trial" hidden>
+<p id="progress" aria-live="polite"></p>
+<button id="play" type="button">Écouter le son</button>
+<p id="notice" class="muted" aria-live="polite">Choisis une direction après l’écoute.</p>
+<div id="choices"></div>
+</section>
+<section id="result" hidden aria-live="polite">
+<h2>Résultats de localisation</h2>
+<p id="summary"></p><ol class="scores" id="scores"></ol>
+<p class="muted">Sept essais par profil : un petit écart n’est pas concluant. Tu peux comparer les profils de tête à l’écoute de musique ou relancer le test. Rien n’est appliqué automatiquement au pilote.</p>
+<button id="restart" type="button">Refaire le test</button>
+</section>
+</main>
+<script id="data" type="application/json">__DGX_TRIALS__</script>
+<script>
+"use strict";
+const labels = new Map([[0,"Avant gauche"],[2,"Devant"],[1,"Avant droite"],[6,"Côté gauche"],
+  [7,"Côté droit"],[4,"Arrière gauche"],[5,"Arrière droite"],[-1,"Je ne sais pas"]]);
+const profiles = ["D1", "D2", "H3", "H4"];
+function shuffle(input, rnd=Math.random){
+  const copy=input.slice();
+  for(let i=copy.length-1;i>0;i--){
+    const j=Math.floor(rnd()*(i+1)); [copy[i],copy[j]]=[copy[j],copy[i]];
+  }
+  return copy;
+}
+function score(attempts){
+  const result=profiles.map(profile=>({profile, n:0, hits:0, reversed:0, unknown:0}));
+  const front=new Set([0,1,2]), rear=new Set([4,5]);
+  for(const a of attempts){
+    const row=result.find(r=>r.profile===a.profile);
+    row.n++;
+    if(a.answer===a.position) row.hits++;
+    if(a.answer===-1) row.unknown++;
+    if((front.has(a.position)&&rear.has(a.answer)) || (rear.has(a.position)&&front.has(a.answer)))
+      row.reversed++;
+  }
+  return result.sort((a,b)=>b.hits-a.hits || a.reversed-b.reversed);
+}
+const data=JSON.parse(document.getElementById("data").textContent);
+const byId=id=>document.getElementById(id);
+const play=byId("play"), notice=byId("notice"), chooser=byId("choices"), audio=new Audio();
+let order=[], attempts=[], heard=false, token=0;
+function gate(enabled){for(const b of chooser.children) b.disabled=!enabled;}
+for(const [id,label] of labels){
+  const b=document.createElement("button");
+  b.type="button"; b.textContent=label; b.addEventListener("click",()=>answer(id)); chooser.append(b);
+}
+function advance(){
+  heard=false; gate(false); token++;
+  audio.pause(); audio.removeAttribute("src"); audio.load();
+  if(attempts.length===order.length){finish();return;}
+  byId("progress").textContent="Essai "+(attempts.length+1)+" sur "+order.length;
+  notice.textContent="Écoute le son avant de choisir une direction.";
+  play.textContent="Écouter le son"; play.focus();
+}
+function begin(){
+  order=shuffle(data); attempts=[];
+  byId("start").hidden=true; byId("result").hidden=true; byId("trial").hidden=false;
+  advance();
+}
+async function listen(){
+  if(!order.length || attempts.length>=order.length) return;
+  const now=++token;
+  heard=false; gate(false);
+  audio.pause();
+  audio.src="data:audio/wav;base64,"+order[attempts.length].wav;
+  try {
+    await audio.play();
+    if(now!==token) return;
+    heard=true; gate(true); play.textContent="Réécouter";
+    notice.textContent="D’où vient le son ?";
+  } catch {
+    if(now===token) notice.textContent="La lecture a échoué. Vérifie la sortie audio et réessaie.";
+  }
+}
+function answer(answer){
+  if(!heard || !labels.has(answer) || attempts.length>=order.length) return;
+  const {profile,position}=order[attempts.length];
+  attempts.push({profile,position,answer});
+  advance();
+}
+function finish(){
+  byId("trial").hidden=true; byId("result").hidden=false;
+  const ranked=score(attempts);
+  const top=ranked.filter(x=>x.hits===ranked[0].hits).map(x=>x.profile);
+  const results=byId("scores"); results.replaceChildren();
+  byId("summary").textContent=top.length>1?"Ex æquo en bonnes réponses : "+top.join(", "):
+    "Meilleur score de cette session : "+top[0]+".";
+  for(const r of ranked){
+    const li=document.createElement("li");
+    li.textContent=r.profile+" : "+r.hits+"/"+r.n+" exacts • "+r.reversed+" inversions avant/arrière • "+r.unknown+" sans réponse";
+    results.append(li);
+  }
+  byId("restart").focus();
+}
+byId("start").addEventListener("click",begin);
+byId("restart").addEventListener("click",begin);
+play.addEventListener("click",listen);
+</script>
+</html>
