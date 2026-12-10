@@ -232,7 +232,9 @@ impl<I: RegisterIo> OxygenController<I> {
     /// Caller must serialize SPI with stream/power changes and stop capture.
     pub fn select_microphone(&mut self, front: bool) -> bool {
         let reg = Cs4245Register::AnalogInput;
-        let Ok(old) = self.read_cs4245_register(reg) else { return false };
+        let Ok(old) = self.read_cs4245_register(reg) else {
+            return false;
+        };
         let next = (old & !7) | if front { 2 } else { 0 };
         if old == next {
             return true;
@@ -581,7 +583,8 @@ impl<I: RegisterIo> OxygenController<I> {
         self.io.write8(reg::ADC_MONITOR, 0x00);
         self.io.write8(reg::A_MONITOR_ROUTING, 0xE4);
 
-        let shadow = self.initialize_dgx_cs4245_with_settings(mode, balance, mic_gain, front_mic)?;
+        let shadow =
+            self.initialize_dgx_cs4245_with_settings(mode, balance, mic_gain, front_mic)?;
         self.io
             .write16(reg::GPIO_CONTROL, DGX_POWER_ON_PLAN.gpio_direction);
         self.io
@@ -987,11 +990,19 @@ mod tests {
     #[test]
     fn microphone_selector_preserves_pga_mode_and_other_registers() {
         let mut controller = OxygenController::new(CodecModelIo::new());
-        assert!(controller.write_cs4245_register(Cs4245Register::AnalogInput, 0x18).is_ok());
+        assert!(controller
+            .write_cs4245_register(Cs4245Register::AnalogInput, 0x18)
+            .is_ok());
         assert!(controller.select_microphone(true));
-        assert_eq!(controller.read_cs4245_register(Cs4245Register::AnalogInput), Ok(0x1a));
+        assert_eq!(
+            controller.read_cs4245_register(Cs4245Register::AnalogInput),
+            Ok(0x1a)
+        );
         assert!(controller.select_microphone(false));
-        assert_eq!(controller.read_cs4245_register(Cs4245Register::AnalogInput), Ok(0x18));
+        assert_eq!(
+            controller.read_cs4245_register(Cs4245Register::AnalogInput),
+            Ok(0x18)
+        );
     }
 
     #[test]
@@ -1007,8 +1018,14 @@ mod tests {
             (3, 24, (0x00, 0x00)),
         ] {
             assert!(controller.reapply_headphone_dac(mode, balance));
-            assert_eq!(controller.read_cs4245_register(Cs4245Register::DacAControl), Ok(expected.0));
-            assert_eq!(controller.read_cs4245_register(Cs4245Register::DacBControl), Ok(expected.1));
+            assert_eq!(
+                controller.read_cs4245_register(Cs4245Register::DacAControl),
+                Ok(expected.0)
+            );
+            assert_eq!(
+                controller.read_cs4245_register(Cs4245Register::DacBControl),
+                Ok(expected.1)
+            );
         }
         let io = controller.into_inner();
         assert_eq!((io.codec[0x07], io.codec[0x08]), (0x11, 0x12));
@@ -1183,7 +1200,10 @@ mod tests {
         );
         let io = controller.into_inner();
         assert_eq!(io.delays_us.len(), usize::from(SPI_WAIT_ATTEMPTS));
-        assert!(io.writes.is_empty(), "busy bus must not receive payload or trigger");
+        assert!(
+            io.writes.is_empty(),
+            "busy bus must not receive payload or trigger"
+        );
     }
 
     #[test]
@@ -1202,7 +1222,11 @@ mod tests {
             Err(SpiError::Timeout)
         );
         let io = controller.into_inner();
-        assert_eq!(io.writes.len(), 4, "only the first command may be triggered");
+        assert_eq!(
+            io.writes.len(),
+            4,
+            "only the first command may be triggered"
+        );
         assert_eq!(io.delays_us.len(), 2 * usize::from(SPI_WAIT_ATTEMPTS));
     }
 
@@ -1256,7 +1280,10 @@ mod tests {
         assert!(!written_codec_registers.contains(&0x0D)); // Interrupt Status
         assert_eq!(io.delays_us.len(), 60);
         assert_eq!(
-            io.delays_us.iter().filter(|&&us| us == CS4245_WRITE_GUARD_US).count(),
+            io.delays_us
+                .iter()
+                .filter(|&&us| us == CS4245_WRITE_GUARD_US)
+                .count(),
             15
         );
     }

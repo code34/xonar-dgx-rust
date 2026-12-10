@@ -1,16 +1,16 @@
 //! Safe, hardware-independent DSP primitives.
 #![forbid(unsafe_code)]
 
+pub mod adaptive_expansion;
 pub mod aec;
 pub mod binaural;
 pub mod early_reflections;
 pub mod eq;
 pub mod pipeline;
 pub mod prepared;
-pub mod speaker_shifter;
 pub mod room;
+pub mod speaker_shifter;
 pub mod true_peak;
-pub mod adaptive_expansion;
 
 /// Apply linear gain. Clipping policy is intentionally left to the caller.
 pub fn apply_gain(samples: &mut [f32], gain: f32) {
@@ -63,7 +63,11 @@ impl OutputStage {
         for frame in frames {
             for sample in frame {
                 let x = f64::from(*sample) * self.gain;
-                *sample = if x.is_finite() { x.clamp(-f64::from(f32::MAX), f64::from(f32::MAX)) as f32 } else { 0.0 };
+                *sample = if x.is_finite() {
+                    x.clamp(-f64::from(f32::MAX), f64::from(f32::MAX)) as f32
+                } else {
+                    0.0
+                };
             }
         }
     }
@@ -98,7 +102,9 @@ mod output_tests {
     fn intermediate_stage_preserves_overrange_waveform() {
         let mut frames = [[1.25, -2.0], [0.125, -0.5]];
         let original = frames;
-        OutputStage::new(0.0).unwrap().process_unclipped(&mut frames);
+        OutputStage::new(0.0)
+            .unwrap()
+            .process_unclipped(&mut frames);
         assert_eq!(frames, original);
     }
 

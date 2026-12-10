@@ -2,6 +2,17 @@
 
 Development versions are test-signed laboratory builds, not Microsoft-signed releases. Physical observations and CI results are distinguished below.
 
+## 0.1.28 — regression recovery candidate
+
+- Recover the 0.1.25 adaptive full-band expansion for Windows-padded stereo on an eight-channel graph, with the original content guard and no synthesized LFE. Restore it by default; keep strict stereo-only bass-protected expansion as an explicit opt-in graph policy. Real discrete content is copied without added synthesized channels while the guard is active. The heuristic cannot identify a native multichannel source during long front-only passages.
+- Preserve the original 0.1.25 large-room side coefficients as a selectable fourth room-character option. Keep widened and directional variants. Fix directional early-reflection replacement at zero/partial HRTF strength; the Room effect is independent of the HRTF slider.
+- Prepare the headphone model curve once and publish model/intensity changes through the registry watcher without graph recreation. Intensity is a bounded dry/full-correction blend, not a rescaling of the individual parametric coefficients. Direct mode bypasses it. Verify 0/50/100% and bypass on the existing context.
+- Restore the original 0.1.25 EQ curves as separately named alternatives. Apply the actual displayed bands rather than reloading a selected preset; preserve manual edits. Reference Studio uses neutral EQ so it can have less automatic EQ attenuation than other profiles.
+- Distinguish human subjects H3/03 and H4/04 by explicit localized names and pin the source hashes from verified CI.
+- Explicit hardware-only Apply button with the existing CS4245 DAC/PGA readback; global Apply still publishes DSP, headphone correction and hardware settings. No new analog gain register or increased digital gain. Actual output voltage and mode differences remain unverified on hardware.
+- Clean added settings on uninstall. Full 96 kHz DSP is **not** implemented: the APO, HRIR data, timing and filters still use 48 kHz. Keep format negotiation unchanged rather than advertising unsupported processing.
+- All new changes require CI and physical evaluation; no assertion that all user-reported symptoms are resolved.
+
 ## 0.1.27 — music DSP laboratory candidate
 
 - Stereo-to-7.1 expansion is restricted to negotiated stereo input and keeps the bass predominantly up front. A native 7.1 stream remains discrete, even when its rear channels stay silent.
