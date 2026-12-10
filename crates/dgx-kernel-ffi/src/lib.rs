@@ -410,6 +410,112 @@ mod tests {
     use dgx_hw::interrupt::status;
     use std::prelude::v1::*;
 
+    // Exercise the real exported ABI without hardware, through a stateful
+    // SPI register model. This is separate from the portable controller test.
+    use dgx_hw::oxygen::{reg, CS4245_SPI_ADDRESS_READ, CS4245_SPI_ADDRESS_WRITE, SPI_DATA_LENGTH_3};
+    use std::cell::RefCell;
+
+    struct TestCodec {
+        io: [u8; 256],
+        codec: [u8; 17],
+        address: usize,
+        stuck: Option<usize>,
+    }
+
+    impl TestCodec {
+        fn new() -> Self {
+            let mut codec = [0; 17];
+            codec[1] = 0xc3;
+            codec[7] = 0x11;
+            codec[8] = 0x12;
+            codec[10] = 0x20;
+            codec[11] = 0x20;
+            codec[12] = 0xe0;
+            Self { io: [0; 256], codec, address: 0, stuck: None }
+        }
+
+        fn write(&mut self, r: u8, value: u8) {
+            self.io[usize::from(r)] = value;
+            if r != reg::SPI_CONTROL {
+                return;
+            }
+            let d1 = self.io[usize::from(reg::SPI_DATA1)];
+            let d2 = self.io[usize::from(reg::SPI_DATA2)];
+            if value & SPI_DATA_LENGTH_3 != 0 {
+                let address = usize::from(d2);
+                if address > 0 && address < self.codec.len() &&
+                    self.io[usize::from(reg::SPI_DATA3)] == CS4245_SPI_ADDRESS_WRITE &&
+                    self.stuck != Some(address) {
+                    self.codec[address] = d1;
+                }
+            } else if d2 == CS4245_SPI_ADDRESS_WRITE {
+                self.address = usize::from(d1);
+            } else if d2 == CS4245_SPI_ADDRESS_READ {
+                self.io[usize::from(reg::SPI_DATA1)] = self.codec.get(self.address).copied().unwrap_or(0xff);
+            }
+            // The mock bus completes immediately; no real I/O or sleep.
+            self.io[usize::from(reg::SPI_CONTROL)] = 0;
+        }
+    }
+
+    std::thread_local! {
+        static CODEC: RefCell<TestCodec> = RefCell::new(TestCodec::new());
+    }
+
+    extern "system" fn read8(_: *mut c_void, r: u8) -> u8 {
+        CODEC.with(|m| m.borrow().io[usize::from(r)])
+    }
+    extern "system" fn write8(_: *mut c_void, r: u8, v: u8) {
+        CODEC.with(|m| m.borrow_mut().write(r, v));
+    }
+    extern "system" fn read32(_: *mut c_void, _: u8) -> u32 { 0 }
+    extern "system" fn write16(_: *mut c_void, _: u8, _: u16) {}
+    extern "system" fn write32(_: *mut c_void, _: u8, _: u32) {}
+    extern "system" fn delay(_: *mut c_void, _: u32) {}
+
+    fn callbacks() -> DgxRegisterIoCallbacks {
+        DgxRegisterIoCallbacks {
+            context: core::ptr::null_mut(),
+            read8, read32, write8, write16, write32,
+            delay_us: delay, delay_ms: delay,
+        }
+    }
+
+    #[test]
+    fn headphone_only_abi_keeps_capture_and_commits_all_three_modes() {
+        CODEC.with(|m| *m.borrow_mut() = TestCodec::new());
+        for (mode, wanted) in [(1, 0x20u8), (2, 0x0e), (3, 0), (1, 0x20)] {
+            assert_eq!(dgx_oxygen_set_headphone_levels(callbacks(), mode, 24), 1);
+            assert_eq!(dgx_oxygen_read_levels(callbacks()).to_le_bytes(), [wanted, wanted, 0x12, 0x11]);
+            CODEC.with(|m| assert_eq!(m.borrow().codec[2], 0));
+        }
+    }
+
+    #[test]
+    fn combined_abi_restores_original_dac_pair_on_capture_failure() {
+        for stuck in [7, 8] {
+            CODEC.with(|m| {
+                let mut codec = TestCodec::new();
+                // Preserve unequal old DAC levels, including balance.
+                codec.codec[10] = 0x24;
+                codec.stuck = Some(stuck);
+                *m.borrow_mut() = codec;
+            });
+            assert_eq!(dgx_oxygen_set_levels(callbacks(), 3, 24, 24), 0);
+            assert_eq!(dgx_oxygen_read_levels(callbacks()).to_le_bytes(), [0x24, 0x20, 0x12, 0x11]);
+            CODEC.with(|m| assert_eq!(m.borrow().codec[2], 0));
+        }
+    }
+
+    #[test]
+    fn combined_abi_updates_capture_and_playback_on_success() {
+        CODEC.with(|m| *m.borrow_mut() = TestCodec::new());
+        assert_eq!(dgx_oxygen_set_levels(callbacks(), 2, 30, 24), 1);
+        assert_eq!(dgx_oxygen_read_levels(callbacks()).to_le_bytes(), [0x14, 0x0e, 0, 0]);
+        assert_eq!(dgx_oxygen_set_levels(callbacks(), 4, 24, 24), 0);
+        assert_eq!(dgx_oxygen_read_levels(callbacks()).to_le_bytes(), [0x14, 0x0e, 0, 0]);
+    }
+
     #[test]
     fn packs_shared_interrupt_and_acknowledgement_plan() {
         let packed = dgx_oxygen_interrupt_plan(
