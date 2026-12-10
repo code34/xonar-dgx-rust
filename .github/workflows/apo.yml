@@ -29,6 +29,11 @@ on:
       - '.github/workflows/apo.yml'
       - 'Cargo.toml'
   workflow_dispatch:
+    inputs:
+      publish_lab_package:
+        description: "Expose a signed lab package only after explicit development approval"
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -271,7 +276,10 @@ jobs:
           $sign = Get-ChildItem -Path $roots -Filter signtool.exe -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match '\\x64\\' } | Sort-Object FullName -Descending | Select-Object -First 1
           if (-not $cat -or -not $sign) { throw 'Signing tools missing' }
           & tools/sign_lab.ps1 -Source artifacts/integrated -Destination artifacts/lab-signed -Inf2Cat $cat.FullName -SignTool $sign.FullName
+      # Signing is exercised in CI, but do not distribute installable packages
+      # automatically on development commits or draft pull requests.
       - uses: actions/upload-artifact@v4
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_lab_package == true }}
         with:
           name: dgx-virtual-headphone-test-signed-isolated-lab-only
           path: artifacts/lab-signed/
