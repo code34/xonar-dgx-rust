@@ -207,6 +207,26 @@ pub extern "system" fn dgx_oxygen_set_headphone_levels(callbacks:DgxRegisterIoCa
     u32::from(c.commit_headphone_dac(mode,balance))
 }
 
+/// Capture-only PGA transaction. Never touches the headphone DAC or freeze latch.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "system" fn dgx_oxygen_set_mic_gain(callbacks: DgxRegisterIoCallbacks, mic: u32) -> u32 {
+    if mic > 48 { return 0; }
+    use Cs4245Register::{PgaAControl, PgaBControl};
+    let mut c = OxygenController::new(CallbackRegisterIo { callbacks });
+    let Ok(a) = c.read_cs4245_register(PgaAControl) else { return 0; };
+    let Ok(b) = c.read_cs4245_register(PgaBControl) else { return 0; };
+    let pga = mic_pga_register(mic);
+    let ok = (a == pga || c.write_cs4245_register(PgaAControl, pga).is_ok())
+        && (b == pga || c.write_cs4245_register(PgaBControl, pga).is_ok())
+        && c.read_cs4245_register(PgaAControl) == Ok(pga)
+        && c.read_cs4245_register(PgaBControl) == Ok(pga);
+    if ok { return 1; }
+    let _ = c.write_cs4245_register(PgaAControl, a);
+    let _ = c.write_cs4245_register(PgaBControl, b);
+    0
+}
+
 /// Apply the CS4245 DAC speed-family and MCLK settings for a supported rate.
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
@@ -504,6 +524,20 @@ mod tests {
             assert_eq!(dgx_oxygen_set_levels(callbacks(), 3, 24, 24), 0);
             assert_eq!(dgx_oxygen_read_levels(callbacks()).to_le_bytes(), [0x24, 0x20, 0x12, 0x11]);
             CODEC.with(|m| assert_eq!(m.borrow().codec[2], 0));
+        }
+    }
+
+    #[test]
+    fn separate_capture_failure_does_not_undo_successful_exciter() {
+        for stuck in [7, 8] {
+            CODEC.with(|m| *m.borrow_mut() = TestCodec::new());
+            assert_eq!(dgx_oxygen_set_headphone_levels(callbacks(), 3, 24), 1);
+            CODEC.with(|m| m.borrow_mut().stuck = Some(stuck));
+            assert_eq!(dgx_oxygen_set_mic_gain(callbacks(), 24), 0);
+            assert_eq!(dgx_oxygen_read_levels(callbacks()).to_le_bytes(), [0, 0, 0x12, 0x11]);
+            CODEC.with(|m| m.borrow_mut().stuck = None);
+            assert_eq!(dgx_oxygen_set_mic_gain(callbacks(), 24), 1);
+            assert_eq!(dgx_oxygen_read_levels(callbacks()).to_le_bytes(), [0, 0, 0, 0]);
         }
     }
 

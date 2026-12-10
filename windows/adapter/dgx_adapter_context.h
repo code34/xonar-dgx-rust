@@ -36,6 +36,7 @@ ULONG dgx_oxygen_read_playback_path(DGX_REGISTER_IO_CALLBACKS Callbacks);
 ULONG dgx_oxygen_read_codec_state(DGX_REGISTER_IO_CALLBACKS Callbacks);
 ULONG dgx_oxygen_set_headphone_levels(DGX_REGISTER_IO_CALLBACKS Callbacks, ULONG HeadphoneMode, ULONG Balance);
 ULONG dgx_oxygen_set_levels(DGX_REGISTER_IO_CALLBACKS Callbacks, ULONG HeadphoneMode, ULONG Balance, ULONG MicGain);
+ULONG dgx_oxygen_set_mic_gain(DGX_REGISTER_IO_CALLBACKS Callbacks, ULONG MicGain);
 ULONG dgx_oxygen_select_output(DGX_REGISTER_IO_CALLBACKS Callbacks, ULONG FrontPanel);
 ULONG dgx_oxygen_reapply_headphone(DGX_REGISTER_IO_CALLBACKS Callbacks, ULONG HeadphoneMode, ULONG Balance);
 ULONG dgx_oxygen_configure_dac_rate(DGX_REGISTER_IO_CALLBACKS Callbacks, ULONG RateHz);

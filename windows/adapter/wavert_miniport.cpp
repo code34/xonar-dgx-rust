@@ -319,6 +319,8 @@ static PCPROPERTY_ITEM g_DgxLevelProperties[] = {
     { &kDgxLevelsProperty, 3, PCPROPERTY_ITEM_FLAG_GET | PCPROPERTY_ITEM_FLAG_SET |
         PCPROPERTY_ITEM_FLAG_BASICSUPPORT, DgxLevelsProperty },
     { &kDgxLevelsProperty, 4, PCPROPERTY_ITEM_FLAG_GET | PCPROPERTY_ITEM_FLAG_SET |
+        PCPROPERTY_ITEM_FLAG_BASICSUPPORT, DgxLevelsProperty },
+    { &kDgxLevelsProperty, 5, PCPROPERTY_ITEM_FLAG_GET | PCPROPERTY_ITEM_FLAG_SET |
         PCPROPERTY_ITEM_FLAG_BASICSUPPORT, DgxLevelsProperty }
 };
 DEFINE_PCAUTOMATION_TABLE_PROP(g_DgxLevelsAutomation, g_DgxLevelProperties);
@@ -439,12 +441,13 @@ public:
     {
         if (KeGetCurrentIrql() != PASSIVE_LEVEL || !m_Context)
             return STATUS_INVALID_DEVICE_STATE;
-        if (!request->PropertyItem || request->PropertyItem->Id > 4)
+        if (!request->PropertyItem || request->PropertyItem->Id > 5)
             return STATUS_INVALID_PARAMETER;
         const bool snapshot = request->PropertyItem->Id == 1;
         const bool micSource = request->PropertyItem->Id == 2;
         const bool hpOutput = request->PropertyItem->Id == 3;
         const bool hpLevel = request->PropertyItem->Id == 4;
+        const bool micGain = request->PropertyItem->Id == 5;
         if (request->Verb & KSPROPERTY_TYPE_BASICSUPPORT) {
             if (request->ValueSize == 0) {
                 request->ValueSize = sizeof(ULONG);
@@ -463,13 +466,13 @@ public:
         if (set == get || (snapshot && set)) return STATUS_INVALID_DEVICE_REQUEST;
         const ULONG needed = snapshot ? 8 * sizeof(ULONG) :
             (hpLevel && set ? 2 * sizeof(ULONG) :
-            (set && !micSource && !hpOutput ? 3 * sizeof(ULONG) : sizeof(ULONG)));
+            (set && !micSource && !hpOutput && !micGain ? 3 * sizeof(ULONG) : sizeof(ULONG)));
         if (!request->ValueSize) { request->ValueSize = needed; return STATUS_BUFFER_OVERFLOW; }
         if (!request->Value || request->ValueSize < needed) return STATUS_BUFFER_TOO_SMALL;
         ULONG values[3] = {};
         if (set) {
             RtlCopyMemory(values, request->Value, needed);
-            if ((micSource || hpOutput) ? values[0] > 1 : (values[0] > 3 || values[1] > 48 || (!hpLevel && values[2] > 48)))
+            if ((micSource || hpOutput) ? values[0] > 1 : micGain ? values[0] > 48 : (values[0] > 3 || values[1] > 48 || (!hpLevel && values[2] > 48)))
                 return STATUS_INVALID_PARAMETER;
         }
         auto* context = m_Context;
@@ -488,6 +491,20 @@ public:
                         RtlCopyMemory(request->Value,&levels,sizeof(levels));
                         request->ValueSize=sizeof(levels);status=STATUS_SUCCESS;
                     } else status=STATUS_IO_DEVICE_ERROR;
+                }
+            } else if (micGain) {
+                if (set) {
+                    if (dgx_oxygen_set_mic_gain(DgxBuildRegisterIo(context), values[0]) == 1) {
+                        context->MicGain = values[0];
+                        status = STATUS_SUCCESS;
+                    } else status = STATUS_IO_DEVICE_ERROR;
+                } else {
+                    const ULONG levels = dgx_oxygen_read_levels(DgxBuildRegisterIo(context));
+                    if (levels != MAXULONG) {
+                        RtlCopyMemory(request->Value, &levels, sizeof(levels));
+                        request->ValueSize = sizeof(levels);
+                        status = STATUS_SUCCESS;
+                    } else status = STATUS_IO_DEVICE_ERROR;
                 }
             } else if (hpOutput) {
                 // A preference only. Relay and codec output selection occur

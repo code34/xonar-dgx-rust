@@ -120,6 +120,17 @@ public static class DgxCodecControl {
             return actual;
         }
     }
+    public static void ApplyMicGain(string id, int mic) {
+        if (mic < 0 || mic > 48) throw new ArgumentOutOfRangeException();
+        using (SafeFileHandle h = Open(id)) {
+            Property(h, 2, BitConverter.GetBytes(mic), 5);
+            byte[] actual = new byte[4];
+            Property(h, 1, actual, 5);
+            int pga = (mic-24)&63;
+            if (actual[2]!=pga || actual[3]!=pga)
+                throw new InvalidOperationException("Microphone PGA readback differs.");
+        }
+    }
     public static byte[] Apply(string id, int mode, int balance, int mic) {
         if (mode < 0 || mode > 3 || balance < 0 || balance > 48 || mic < 0 || mic > 48)
             throw new ArgumentOutOfRangeException();
@@ -758,7 +769,7 @@ $modeBox = Add-Combo 32 260 654
 [void]$modeBox.Items.AddRange([object[]]@(@('Réglage actuel (-4 dB)','VOIP (<32 ohms)','Pro-gaming (32-64 ohms)','Exciter : DAC 0 dB (ampli non vérifié)') | ForEach-Object { T $_ }))
 $modeBox.SelectedIndex = $currentMode
 $applyHeadphone = Add-Button $(if ($script:uiEnglish) {'Apply hardware levels'} else {'Appliquer les niveaux matériels'}) 407 292 280 26
-$applyHeadphone.Add_Click({ Apply-HardwareLevels -PlaybackOnly; Update-Notice })
+$applyHeadphone.Add_Click({ Apply-HardwareLevels; Update-Notice })
 [void](Add-Label 'Gain DSP facultatif (0 dB recommandé)' 32 322 460 25 12)
 $display = Add-Label ("+" + $current + " dB") 590 318 96 30 16 $accent
 $slider = Add-Track 28 355 658 52 0 24 $current 3
@@ -1389,13 +1400,12 @@ function Publish-DgxDsp {
     }
     return $true
 }
-function Apply-HardwareLevels([switch]$PlaybackOnly) {
+function Apply-HardwareLevels {
     $script:codecStatus = (T 'Codec : commande en cours.')
     Update-Notice
     try {
-        $codec = if ($PlaybackOnly) {[DgxCodecControl]::ApplyHeadphone($devices[0].InstanceId,$modeBox.SelectedIndex,$balance.Value)} else {[DgxCodecControl]::Apply($devices[0].InstanceId,$modeBox.SelectedIndex,$balance.Value,$mic.Value)}
+        $codec = [DgxCodecControl]::ApplyHeadphone($devices[0].InstanceId,$modeBox.SelectedIndex,$balance.Value)
         $script:currentMode = $modeBox.SelectedIndex
-        if (-not $PlaybackOnly) {$script:currentMic = $mic.Value}
         $script:currentBalance = $balance.Value
         $script:codecStatus = if ($script:uiEnglish) { 'DAC commanded/read back: L {0:0.0} dB / R {1:0.0} dB (voltage unmeasured)' -f (-0.5*$codec[0]),(-0.5*$codec[1]) } else { 'DAC commandé/relu : G {0:0.0} dB / D {1:0.0} dB (tension non mesurée)' -f (-0.5*$codec[0]),(-0.5*$codec[1]) }
         try {
@@ -1403,7 +1413,6 @@ function Apply-HardwareLevels([switch]$PlaybackOnly) {
             try {
                 $write.SetValue('HeadphoneMode',[int]$currentMode,[Microsoft.Win32.RegistryValueKind]::DWord)
                 $write.SetValue('DacBalanceCode',[int]$currentBalance,[Microsoft.Win32.RegistryValueKind]::DWord)
-                if (-not $PlaybackOnly) {$write.SetValue('MicGainCode',[int]$currentMic,[Microsoft.Win32.RegistryValueKind]::DWord)}
             } finally { $write.Dispose() }
         } catch { $script:codecStatus += (T ' Sauvegarde incomplète.') }
     } catch { $script:codecStatus = (T 'Codec : non confirmé : ') + $_.Exception.Message }
@@ -1412,6 +1421,14 @@ $apply.Add_Click({
     if ((Publish-DgxDsp) -eq 'invalid') { return }
     try { Publish-HeadphoneCorrection } catch { $script:dspStatus += ' / ' + $_.Exception.Message }
     Apply-HardwareLevels
+    # Capture failures cannot roll back the already confirmed headphone DAC.
+    try {
+        [DgxCodecControl]::ApplyMicGain($devices[0].InstanceId,$mic.Value)
+        $script:currentMic = $mic.Value
+        $write = $root.CreateSubKey($keyName)
+        try { $write.SetValue('MicGainCode',[int]$currentMic,[Microsoft.Win32.RegistryValueKind]::DWord) }
+        finally { $write.Dispose() }
+    } catch { $script:codecStatus += ' / Mic PGA: ' + $_.Exception.Message }
     try {
         $requestedSource = $micSource.SelectedIndex
         $actualSource = [DgxCodecControl]::ReadMicSource($devices[0].InstanceId)
