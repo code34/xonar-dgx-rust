@@ -174,21 +174,28 @@ pub extern "system" fn dgx_oxygen_set_levels(
     let Ok(old) = read_levels(&mut c) else {
         return 0;
     };
-    let (a,b)=headphone_dac_pair(mode,balance);
-    let pga=mic_pga_register(mic);
-    let wanted=[a,b,pga,pga];
-    // Playback transaction is independently committed; capture writes must
-    // not be able to leave the DAC frozen. Roll back the old pair on failure.
-    if !c.commit_dac_pair(a,b){return 0;}
-    let mut capture_ok=true;
-    for (i,reg) in LEVEL_REGS.iter().copied().enumerate().skip(2) {
-        if old[i]!=wanted[i] && c.write_cs4245_register(reg,wanted[i]).is_err(){capture_ok=false;break;}
+    let [old_a, old_b, old_pga_a, old_pga_b] = old;
+    let (a, b) = headphone_dac_pair(mode, balance);
+    let pga = mic_pga_register(mic);
+    // Keep this no_std kernel path scalar and statically bounded. In
+    // particular, avoid Iterator::skip/advance_by and indexed rollback:
+    // pulling host core helpers into the WDK link can require the user-mode
+    // exception/float runtime. The WDK link must pass without stub symbols.
+    if !c.commit_dac_pair(a, b) {
+        return 0;
     }
-    if capture_ok && read_levels(&mut c)==Ok(wanted){return 1;}
-    for (i,reg) in LEVEL_REGS.iter().copied().enumerate().skip(2) {
-        let _=c.write_cs4245_register(reg,old[i]);
+    let capture_ok = (old_pga_a == pga
+        || c.write_cs4245_register(Cs4245Register::PgaAControl, pga).is_ok())
+        && (old_pga_b == pga
+            || c.write_cs4245_register(Cs4245Register::PgaBControl, pga).is_ok());
+    if capture_ok && read_levels(&mut c) == Ok([a, b, pga, pga]) {
+        return 1;
     }
-    let _=c.commit_dac_pair(old[0],old[1]);
+    // Both previous capture bytes and the exact stereo pair are restored
+    // best-effort; do not report success when the bus or readback failed.
+    let _ = c.write_cs4245_register(Cs4245Register::PgaAControl, old_pga_a);
+    let _ = c.write_cs4245_register(Cs4245Register::PgaBControl, old_pga_b);
+    let _ = c.commit_dac_pair(old_a, old_b);
     0
 }
 
