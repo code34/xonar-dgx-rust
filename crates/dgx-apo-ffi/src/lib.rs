@@ -44,6 +44,7 @@ pub struct DgxContext {
     legacy_expansion: bool,
     room: Room,
     directional_room: Option<(EarlyReflections, Vec<f32>)>,
+    live_room_choice: Option<u32>,
     meter_scene: bool,
     scene_peaks: [f32; 8],
     scene_channels: u32,
@@ -531,6 +532,7 @@ pub unsafe extern "C" fn dgx_apo_create(
         legacy_expansion: false,
         room,
         directional_room: None,
+        live_room_choice: None,
         meter_scene: false,
         scene_peaks: [0.0; 8],
         scene_channels: 0,
@@ -734,6 +736,33 @@ pub unsafe extern "C" fn dgx_apo_set_room_character_v1(context:*mut DgxContext,l
     0
 }
 
+/// Preallocated room depth control, called only by the audio owner.
+#[no_mangle]
+pub unsafe extern "C" fn dgx_apo_set_room_depth_v1(context:*mut DgxContext,choice:u32)->i32 {
+    if !aligned(context) || choice>3 {return -1;}
+    let ctx=unsafe {&mut *context};
+    if ctx.directional_room.is_none(){return -1;}
+    ctx.live_room_choice=Some(choice);
+    ctx.room.set_legacy_large(choice==3);
+    0
+}
+
+/// Return effective settled correction strength and room depth, including
+/// the explicit Direct bypass. No claim about physical analog output.
+#[no_mangle]
+pub unsafe extern "C" fn dgx_apo_casque_settled_v1(context:*const DgxContext)->u32 {
+    if !aligned(context){return u32::MAX;}
+    let ctx=unsafe {&*context};
+    let direct=ctx.live.as_ref().is_some_and(|l|l.packed&(1<<55)!=0);
+    let target=if direct{0}else{ctx.headphone_target};
+    if ctx.headphone_mix!=target || !ctx.room.settled() ||
+        ctx.directional_room.as_ref().is_some_and(|(m,_)|!m.settled()) {return u32::MAX;}
+    // Round to the nearest percent after integer conversion to samples.
+    let total=TRANSITION_FRAMES*(ctx.rate/48000);
+    let strength=if direct{0}else{(target*100+total/2)/total};
+    strength | (ctx.live_room_choice.unwrap_or(0)<<8)
+}
+
 /// Configure expansion policy before streaming. 0 = strict native stereo
 /// with bass protection; 1 = original full-band adaptive 0.1.25 policy.
 /// # Safety
@@ -932,11 +961,19 @@ pub unsafe extern "C" fn dgx_apo_process(
         // At zero HRTF strength, the upstream directional path is entirely
         // inaudible. Do not remove the audible post-HRTF room arrivals.
         let spatial_strength=ctx.live.as_ref().map_or(0.0,|l|1.0-l.target_direct_mix);
-        let directional = room_mode != 0 && spatial_strength>0.0 && ctx.directional_room.is_some();
+        let amount=if room_mode==0 || spatial_strength==0.0 {0.0} else {
+            match ctx.live_room_choice {
+                Some(1)=>0.30,
+                Some(2)=>0.60,
+                Some(_)=>0.0,
+                None=>1.0, // keep existing explicit preparation ABI behavior
+            }
+        };
+        let directional = amount>0.0 && ctx.directional_room.is_some();
         let spatial_input = if let Some((early,buffer)) = &mut ctx.directional_room {
             let buffer = &mut buffer[..spatial_input.len()];
             buffer.copy_from_slice(spatial_input);
-            early.set_enabled(directional);
+            early.set_amount(if directional {amount}else{0.0});
             if !early.process(buffer) {return -1;}
             &buffer[..]
         } else {spatial_input};
@@ -980,7 +1017,7 @@ pub unsafe extern "C" fn dgx_apo_process(
             live.mix_direct(input, output, ctx.channels);
         }
         ctx.room.select(room_mode);
-        ctx.room.replace_early_amount(if directional {spatial_strength} else {0.0});
+        ctx.room.replace_early_amount(if directional {spatial_strength*amount} else {0.0});
         ctx.room.set_precision(!direct && ctx.scene_word & (1 << 61) != 0);
         ctx.room.process(output);
         overloads
@@ -1239,6 +1276,44 @@ mod tests {
             assert_eq!(dgx_apo_update_scene(ctx,0),0);
             for _ in 0..3{assert!(dgx_apo_process(ctx,input.as_ptr(),output.as_mut_ptr(),n)>=0);}
             assert!(output.chunks_exact(2).all(|f| f==[0.1,-0.05]));
+            dgx_apo_destroy(ctx);
+        }
+    }
+
+    #[test]
+    fn room_depth_and_headphone_ack_follow_live_processed_samples() {
+        let n=2048;
+        let mut profile=vec![0u8;PROFILE_BYTES];
+        for kernel in 0..16 {profile[kernel*4096..kernel*4096+8].copy_from_slice(&0.2_f64.to_le_bytes());}
+        let gains=[0.0;10];
+        let band=[DgxHeadphoneBand{kind:0,hz:733.,gain_db:4.,q:1.}];
+        let input:Vec<f32>=(0..n).flat_map(|i| {
+            let v=0.1*(i as f32*core::f32::consts::TAU*733./48000.).sin();
+            [v,v*0.5]
+        }).collect();
+        unsafe {
+            let ctx=dgx_apo_create(48000,2,3,n as u32,profile.as_ptr(),profile.len(),gains.as_ptr(),0.);
+            assert!(!ctx.is_null());
+            assert_eq!(dgx_apo_prepare_directional_room_v1(ctx,2.),0);
+            assert_eq!(dgx_apo_prepare_headphone_eq_v1(ctx,band.as_ptr(),1,band.as_ptr(),1,100),0);
+            let word=packed([0;10],0,false);
+            assert_eq!(dgx_apo_enable_live(ctx,word),0);
+            assert_eq!(dgx_apo_update_scene(ctx,3<<58),0);
+            let mut snapshots=Vec::new();
+            for choice in [0,1,2,3] {
+                assert_eq!(dgx_apo_set_room_depth_v1(ctx,choice),0);
+                assert_eq!(dgx_apo_set_headphone_strength_v1(ctx,choice*25),0);
+                let mut out=vec![0.0;n*2];
+                for _ in 0..6{assert!(dgx_apo_process(ctx,input.as_ptr(),out.as_mut_ptr(),n as u32)>=0);}
+                assert_eq!(dgx_apo_casque_settled_v1(ctx),choice*25 | (choice<<8));
+                snapshots.push(out);
+            }
+            assert!(snapshots.windows(2).all(|s|s[0]!=s[1]));
+            assert_eq!(dgx_apo_update_live(ctx,word|(1<<55)),0);
+            let mut out=vec![0.;n*2];
+            for _ in 0..6{assert!(dgx_apo_process(ctx,input.as_ptr(),out.as_mut_ptr(),n as u32)>=0);}
+            assert_eq!(dgx_apo_casque_settled_v1(ctx),3<<8);
+            assert_eq!(out,input);
             dgx_apo_destroy(ctx);
         }
     }

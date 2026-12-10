@@ -41,7 +41,10 @@ impl EarlyReflections {
     }
 
     pub fn set_enabled(&mut self, enabled: bool) {
-        let target = if enabled {1.} else {0.};
+        self.set_amount(if enabled {1.} else {0.});
+    }
+    pub fn set_amount(&mut self, amount:f32) {
+        let target=if amount.is_finite(){amount.clamp(0.,1.)}else{0.};
         if target != self.target {
             self.target = target;
             self.left = RAMP*self.scale as u16;

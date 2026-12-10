@@ -1193,7 +1193,7 @@ $correctionAbout = if ($script:uiEnglish) {
     'Correction tonale douce du Cloud Alpha filaire. Ne change pas la spatialisation. Sans effet en mode Direct.'
 }
 [void](Add-Label $correctionAbout 32 206 655 62 11 $muted)
-$saveCorrection = Add-Button 'Valider correction / Save' 32 278 215
+$saveCorrection = Add-Button 'Appliquer DSP / Apply DSP' 32 278 215
 $correctionNotice = Add-Label '' 32 329 655 88 11 $accent
 function Publish-HeadphoneCorrection {
     try {
@@ -1208,11 +1208,11 @@ function Publish-HeadphoneCorrection {
         else {'Publié vers l''APO actif. Écouter pour comparer.'}
     } catch { $correctionNotice.Text = $_.Exception.Message; throw }
 }
-$saveCorrection.Add_Click({ try { Publish-HeadphoneCorrection } catch { } })
+$saveCorrection.Add_Click({ [void](Publish-DgxDsp); Update-Notice })
 # DGX_DIRECTIONAL_ROOM_BEGIN
 function Get-DirectionalRoomOptions {
-    if ($script:uiEnglish) { 'Widened room (0.1.26)'; 'Directional · subtle'; 'Directional · stronger'; 'Original room (0.1.25)' }
-    else { 'Pièce élargie (0.1.26)'; 'Directionnelle · discrète'; 'Directionnelle · renforcée'; 'Pièce d''origine (0.1.25)' }
+    if ($script:uiEnglish) { 'Wide room'; 'Directional · subtle'; 'Directional · stronger'; 'Balanced room' }
+    else { 'Pièce élargie'; 'Directionnelle · discrète'; 'Directionnelle · renforcée'; 'Pièce équilibrée' }
 }
 function Set-DirectionalRoomPreference($registryRoot,$path,[int]$value) {
     if ($value -lt 0 -or $value -gt 3) { throw 'Invalid directional room selection' }
@@ -1232,18 +1232,12 @@ $directionalAbout = if ($script:uiEnglish) {
     'Utilise la pièce choisie dans Scène. N''active pas le 7.1. Sans effet en mode Direct.'
 }
 [void](Add-Label $directionalAbout 32 483 655 42 10 $muted)
-$roomSaveText = if ($script:uiEnglish) { 'Save room depth' } else { 'Enregistrer la profondeur' }
+$roomSaveText = if ($script:uiEnglish) { 'Apply DSP' } else { 'Appliquer le DSP' }
 $roomSave = Add-Button $roomSaveText 32 530 240
 $roomNotice = Add-Label '' 32 569 655 52 10 $accent
 $roomSave.Add_Click({
-    try {
-        Set-DirectionalRoomPreference $root $keyName $directionalChoice.SelectedIndex
-        $roomNotice.Text = if ($script:uiEnglish) {
-            'Saved. Applies the next time Windows creates the audio effects chain.'
-        } else {
-            'Enregistré. Pris en compte à la prochaine création de la chaîne audio par Windows.'
-        }
-    } catch { $roomNotice.Text = $_.Exception.Message }
+    [void](Publish-DgxDsp)
+    Update-Notice
 })
 $page = $pages['Système']
 [void](Add-Label 'Système' 30 23 650 38 25)
@@ -1373,6 +1367,10 @@ function Publish-DgxDsp {
             if ($ackAvailable) { [Buffer]::BlockCopy($token,0,$liveBytes,52,16) }
             [Buffer]::BlockCopy([BitConverter]::GetBytes([int]$spatial.Value),0,$liveBytes,68,4)
             [Buffer]::BlockCopy([BitConverter]::GetBytes([uint64](Get-SceneWord)),0,$liveBytes,72,8)
+            # Publish the casque controls before the fresh confirmation token.
+            $hpWord = if ($headphoneModel.SelectedIndex -eq 1) {[int](1 -bor ([int]$correctionAmount.Value -shl 8))} else {0}
+            $write.SetValue('HeadphoneCorrectionV1',$hpWord,[Microsoft.Win32.RegistryValueKind]::DWord)
+            $write.SetValue('DirectionalRoomV1',[int]$directionalChoice.SelectedIndex,[Microsoft.Win32.RegistryValueKind]::DWord)
             $write.SetValue('LiveDspSettings',$liveBytes,[Microsoft.Win32.RegistryValueKind]::Binary)
             $script:current = $slider.Value
             $script:currentDirect = $processing.SelectedIndex
@@ -1419,7 +1417,6 @@ function Apply-HardwareLevels {
 }
 $apply.Add_Click({
     if ((Publish-DgxDsp) -eq 'invalid') { return }
-    try { Publish-HeadphoneCorrection } catch { $script:dspStatus += ' / ' + $_.Exception.Message }
     Apply-HardwareLevels
     # Capture failures cannot roll back the already confirmed headphone DAC.
     try {

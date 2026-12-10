@@ -41,7 +41,9 @@ pub struct Room {
     clarity: f32,
     clarity_target: f32,
     clarity_remaining: u32,
-    legacy_large: bool,
+    balanced_mix: f32,
+    balanced_target: f32,
+    balanced_remaining: u32,
     replace_early: f32,
     replace_target: f32,
     replace_remaining: u32,
@@ -58,12 +60,19 @@ impl Room {
         Some(Self { history, rate_scale, cursor: 0, mode: 0,
             weights: [1.0, 0.0, 0.0, 0.0], remaining: 0,
             clarity: 0.0, clarity_target: 0.0, clarity_remaining: 0,
-            legacy_large: false,
+            balanced_mix:0.0, balanced_target:0.0, balanced_remaining:0,
             replace_early: 0.0, replace_target: 0.0, replace_remaining: 0 })
     }
 
-    /// Restore the exact 0.1.25 large-room side coefficient, before streaming.
-    pub fn set_legacy_large(&mut self, legacy:bool) {self.legacy_large=legacy;}
+    /// Retain the original lateral coefficient, with corrected centered
+    /// reflections. Smoothly switch between balanced and widened character.
+    pub fn set_legacy_large(&mut self, legacy:bool) {
+        let target=if legacy {1.0}else{0.0};
+        if self.balanced_target!=target {
+            self.balanced_target=target;
+            self.balanced_remaining=RAMP*self.rate_scale as u32;
+        }
+    }
 
     pub fn select(&mut self, mode: usize) {
         if mode < 4 && mode != self.mode {
@@ -96,13 +105,15 @@ impl Room {
     }
 
     pub fn settled(&self) -> bool {
-        self.remaining == 0 && self.clarity_remaining == 0 && self.replace_remaining == 0
+        self.remaining == 0 && self.clarity_remaining == 0 && self.replace_remaining == 0 && self.balanced_remaining == 0
     }
 
     pub fn reset(&mut self) {
         self.history.fill([0.0; 2]);
         self.cursor = 0;
         self.remaining = 0;
+        self.balanced_mix=self.balanced_target;
+        self.balanced_remaining=0;
         self.clarity = self.clarity_target;
         self.clarity_remaining = 0;
         self.replace_early = self.replace_target;
@@ -147,7 +158,7 @@ impl Room {
                 // Strengthen lateral early energy independently of the
                 // common-mode voice tail. Continuous taper, no EQ or AGC.
                 let side_t=((delay as f32-1440.0)/1440.0).clamp(0.0,1.0);
-                let side=if self.legacy_large {same-cross} else {(same-cross)*(2.1-1.1*side_t*side_t*(3.0-2.0*side_t))};
+                let side=(same-cross)*(1.0+(1.0-self.balanced_mix)*1.1*(1.0-side_t*side_t*(3.0-2.0*side_t)));
                 ((mid+side)*0.5,(mid-side)*0.5)
             } else { (same,cross) };
             wet[0] += reflection_gain * (same * l[0] + cross * l[1]);
@@ -164,6 +175,10 @@ impl Room {
         for frame in frames {
             let dry = frame.map(|v| if v.is_finite() { v } else { 0.0 });
             self.history[self.cursor] = dry;
+            if self.balanced_remaining != 0 {
+                self.balanced_mix+=(self.balanced_target-self.balanced_mix)/self.balanced_remaining as f32;
+                self.balanced_remaining-=1;
+            }
             if self.clarity_remaining != 0 {
                 self.clarity += (self.clarity_target - self.clarity) / self.clarity_remaining as f32;
                 self.clarity_remaining -= 1;
