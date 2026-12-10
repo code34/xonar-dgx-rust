@@ -9,7 +9,13 @@ const RAMP: u32 = 480; // 10 ms at 48 kHz
 type Matrix = [[f32; 8]; 8];
 const ANGLES_51: [(usize, i32); 5] = [(2, 0), (0, 30), (4, 110), (5, 250), (1, 330)];
 const ANGLES_71: [(usize, i32); 7] = [
-    (2, 0), (0, 30), (6, 90), (4, 150), (5, 210), (7, 270), (1, 330),
+    (2, 0),
+    (0, 30),
+    (6, 90),
+    (4, 150),
+    (5, 210),
+    (7, 270),
+    (1, 330),
 ];
 const DISTANCE: [f32; 4] = [1.0, 0.707_945_76, 0.501_187_2, 0.354_813_4];
 
@@ -63,11 +69,20 @@ fn matrix(channels: usize, word: u64) -> Option<Matrix> {
     }
     if word & ENABLE == 0 {
         let mut m = expansion(channels, word);
-        let bound = m.iter().map(|row| row.iter().map(|x| x.abs()).sum::<f32>()).fold(1.0, f32::max);
-        for value in m.iter_mut().flatten() { *value /= bound; }
+        let bound = m
+            .iter()
+            .map(|row| row.iter().map(|x| x.abs()).sum::<f32>())
+            .fold(1.0, f32::max);
+        for value in m.iter_mut().flatten() {
+            *value /= bound;
+        }
         return Some(m);
     }
-    let anchors: &[(usize, i32)] = if channels == 6 { &ANGLES_51 } else { &ANGLES_71 };
+    let anchors: &[(usize, i32)] = if channels == 6 {
+        &ANGLES_51
+    } else {
+        &ANGLES_71
+    };
     let mut shifted = [[0.0; 8]; 8];
     for &(source, angle) in anchors {
         let code = ((word >> (7 * source)) & 127) as usize;
@@ -120,7 +135,13 @@ pub struct SpeakerShifter {
 impl SpeakerShifter {
     pub fn new(channels: usize) -> Option<Self> {
         let current = matrix(channels, 0)?;
-        Some(Self { channels, word: 0, current, target: current, remaining: 0 })
+        Some(Self {
+            channels,
+            word: 0,
+            current,
+            target: current,
+            remaining: 0,
+        })
     }
 
     /// Processing-owner only. Bounded scalar work, no allocation or I/O.
@@ -128,7 +149,9 @@ impl SpeakerShifter {
         if self.word == word {
             return true;
         }
-        let Some(next) = matrix(self.channels, word) else { return false };
+        let Some(next) = matrix(self.channels, word) else {
+            return false;
+        };
         self.word = word;
         self.target = next;
         self.remaining = if self.current == self.target { 0 } else { RAMP };
@@ -152,11 +175,15 @@ impl SpeakerShifter {
         if input.len() != output.len() || input.len() % self.channels != 0 {
             return false;
         }
-        for (source, dest) in input.chunks_exact(self.channels)
+        for (source, dest) in input
+            .chunks_exact(self.channels)
             .zip(output.chunks_exact_mut(self.channels))
         {
             if self.remaining != 0 {
-                for (value, target) in self.current.iter_mut().flatten()
+                for (value, target) in self
+                    .current
+                    .iter_mut()
+                    .flatten()
                     .zip(self.target.iter().flatten())
                 {
                     *value += (*target - *value) / self.remaining as f32;
@@ -167,9 +194,19 @@ impl SpeakerShifter {
                 }
             }
             for (row, value) in dest.iter_mut().enumerate() {
-                *value = source.iter().zip(self.current[row].iter())
-                    .map(|(&x, &w)| if x.is_finite() { f64::from(x) * f64::from(w) } else { 0.0 })
-                    .sum::<f64>().clamp(-f64::from(f32::MAX), f64::from(f32::MAX)) as f32;
+                *value = source
+                    .iter()
+                    .zip(self.current[row].iter())
+                    .map(|(&x, &w)| {
+                        if x.is_finite() {
+                            f64::from(x) * f64::from(w)
+                        } else {
+                            0.0
+                        }
+                    })
+                    .sum::<f64>()
+                    .clamp(-f64::from(f32::MAX), f64::from(f32::MAX))
+                    as f32;
             }
         }
         true
@@ -206,7 +243,9 @@ mod tests {
         assert!(!valid_scene(1 << 63));
         for n in 0..24 {
             let m = matrix(8, ENABLE | EXPAND | n | (n << 7)).unwrap();
-            assert!(m.iter().all(|row| row.iter().map(|v| v.abs()).sum::<f32>() <= 1.000001));
+            assert!(m
+                .iter()
+                .all(|row| row.iter().map(|v| v.abs()).sum::<f32>() <= 1.000001));
         }
     }
 
@@ -232,12 +271,12 @@ mod tests {
 
     #[test]
     fn intermediate_matrix_preserves_float_headroom() {
-        let mut shifter=SpeakerShifter::new(8).unwrap();
+        let mut shifter = SpeakerShifter::new(8).unwrap();
         assert!(shifter.update(EXPAND));
         shifter.reset();
-        let mut out=[0.0;8];
-        assert!(shifter.process(&[1.25,-1.5,0.0,0.0,0.0,0.0,0.0,0.0],&mut out));
-        assert_eq!(&out[..2], &[1.25,-1.5]);
+        let mut out = [0.0; 8];
+        assert!(shifter.process(&[1.25, -1.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], &mut out));
+        assert_eq!(&out[..2], &[1.25, -1.5]);
     }
 
     #[test]
@@ -248,9 +287,11 @@ mod tests {
         assert!(!shifter.bypass());
         let mut out = [0.0; 8];
         assert!(shifter.process(&[0.6, -0.2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], &mut out));
-        for ch in [0,1,2,4,5,6,7] { assert!(out[ch].abs() > 0.001); }
+        for ch in [0, 1, 2, 4, 5, 6, 7] {
+            assert!(out[ch].abs() > 0.001);
+        }
         assert_eq!(out[3], 0.0);
-        assert!((out[0]-0.6).abs()<1e-6 && (out[1]+0.2).abs()<1e-6);
+        assert!((out[0] - 0.6).abs() < 1e-6 && (out[1] + 0.2).abs() < 1e-6);
     }
 
     #[test]

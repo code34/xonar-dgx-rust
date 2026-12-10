@@ -78,7 +78,9 @@ pub extern "system" fn dgx_oxygen_initialize(
     mic_gain: u32,
     mic_source: u32,
 ) -> u32 {
-    if mic_source > 1 { return 0; }
+    if mic_source > 1 {
+        return 0;
+    }
     let mut controller = OxygenController::new(CallbackRegisterIo { callbacks });
     match controller.initialize_dgx_with_input(mode, balance, mic_gain, mic_source == 1) {
         Ok(_) => 1,
@@ -280,8 +282,13 @@ pub extern "system" fn dgx_oxygen_read_mic_source(callbacks: DgxRegisterIoCallba
 
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
-pub extern "system" fn dgx_oxygen_select_mic(callbacks: DgxRegisterIoCallbacks, source: u32) -> u32 {
-    if source > 1 { return 0; }
+pub extern "system" fn dgx_oxygen_select_mic(
+    callbacks: DgxRegisterIoCallbacks,
+    source: u32,
+) -> u32 {
+    if source > 1 {
+        return 0;
+    }
     let mut c = OxygenController::new(CallbackRegisterIo { callbacks });
     u32::from(c.select_microphone(source == 1))
 }
