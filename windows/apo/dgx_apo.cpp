@@ -175,10 +175,7 @@ class LiveSettings {
             (correction>>8)<=100 ? static_cast<LONG>(correction>>8) : 0;
         DWORD room=0, roomSize=sizeof(room), roomType=0;
         if (RegQueryValueExW(key_, L"DirectionalRoomV1", nullptr, &roomType, reinterpret_cast<BYTE*>(&room), &roomSize)!=ERROR_SUCCESS || roomType!=REG_DWORD || roomSize!=sizeof(room) || room>3) room=0;
-        InterlockedIncrement64(&published_seq_);
-        InterlockedExchange(&headphone_strength_,correctionStrength);
-        InterlockedExchange(&room_depth_,static_cast<LONG>(room));
-        InterlockedIncrement64(&published_seq_);
+
         LONG settings[20]{};
         DWORD size = sizeof(settings), type = 0;
         if (RegQueryValueExW(key_, L"LiveDspSettings", nullptr, &type,
@@ -204,6 +201,8 @@ class LiveSettings {
         // One nonblocking read attempt on the audio owner: mixed snapshots
         // are rejected and retried on its next buffer. Writers are serialized.
         InterlockedIncrement64(&published_seq_);
+        InterlockedExchange(&headphone_strength_,correctionStrength);
+        InterlockedExchange(&room_depth_,static_cast<LONG>(room));
         const auto old = InterlockedExchange64(&published_, static_cast<LONG64>(value));
         InterlockedExchange64(&published_scene_, static_cast<LONG64>(scene));
         InterlockedIncrement64(&published_seq_);

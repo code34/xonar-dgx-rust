@@ -46,6 +46,11 @@ $hrtfProfile=[pscustomobject]@{SelectedIndex=2}
 $processing=[pscustomobject]@{SelectedIndex=0}
 $slider=[pscustomobject]@{Value=5}
 $spatial=[pscustomobject]@{Value=64}
+$headphoneModel=[pscustomobject]@{SelectedIndex=1}
+$correctionAmount=[pscustomobject]@{Value=67}
+$directionalChoice=[pscustomobject]@{SelectedIndex=2}
+$correctionNotice=[pscustomobject]@{Text=''}
+$roomNotice=[pscustomobject]@{Text=''}
 $script:sceneAngles=[int[]]::new(8)
 $script:sceneAngles[0]=23
 $script:sceneDistances=[int[]]::new(8)
@@ -66,11 +71,18 @@ for($i=1;$i -le 3;$i++) {
     for($j=0;$j -lt 10;$j++) {
         if ([BitConverter]::ToInt32($blob,12+$j*4) -ne $band[$j]) { throw 'Encoded EQ is wrong' }
     }
-    if (@($script:captured.Keys | Where-Object {$_ -notin @('LiveDspSettings','MakeupGainDb','DirectStereo','EqBands')}).Count) {
+    if ($script:captured['HeadphoneCorrectionV1'] -ne (1 -bor (67 -shl 8)) -or $script:captured['DirectionalRoomV1'] -ne 2) { throw 'Casque DSP settings not encoded' }
+    if (@($script:captured.Keys | Where-Object {$_ -notin @('LiveDspSettings','MakeupGainDb','DirectStereo','EqBands','HeadphoneCorrectionV1','DirectionalRoomV1')}).Count) {
         throw 'DSP-only path wrote a hardware setting'
     }
 }
 $custom=[int[]]@(2,-1,2,-1,2,-1,2,-1,2,-1)
 if ((Get-ListeningProfileIndex $custom (Get-SceneWord)) -ne 0) { throw 'Custom profile mislabeled' }
 if ($source -notmatch '\$applyDsp\.Add_Click\(\{ \[void\]\(Publish-DgxDsp\); Update-Notice \}\)') {throw 'Separate button not wired'}
-Write-Host 'Listening profiles: stage, restore and publish without hardware or 7.1 changes passed.'
+$headphoneModel.SelectedIndex=0
+$directionalChoice.SelectedIndex=3
+if (-not (Publish-DgxDsp)) { throw "DSP publish failed: $script:dspStatus" }
+if ($script:captured['HeadphoneCorrectionV1'] -ne 0 -or $script:captured['DirectionalRoomV1'] -ne 3) {throw 'Disable / balanced settings not encoded'}
+$pub = $ast.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Publish-DgxDsp'},$true)
+if ($pub.Extent.Text -match '\[DgxCodecControl\]|Apply-HardwareLevels') {throw 'DSP path calls codec'}
+Write-Host 'Listening profiles and casque settings: stage, restore and publish without hardware changes passed.'

@@ -1302,13 +1302,18 @@ mod tests {
             let mut snapshots=Vec::new();
             for choice in [0,1,2,3] {
                 assert_eq!(dgx_apo_set_room_depth_v1(ctx,choice),0);
-                assert_eq!(dgx_apo_set_headphone_strength_v1(ctx,choice*25),0);
+                assert_eq!(dgx_apo_set_headphone_strength_v1(ctx,50),0);
                 let mut out=vec![0.0;n*2];
                 for _ in 0..6{assert!(dgx_apo_process(ctx,input.as_ptr(),out.as_mut_ptr(),n as u32)>=0);}
-                assert_eq!(dgx_apo_casque_settled_v1(ctx),choice*25 | (choice<<8));
+                assert_eq!(dgx_apo_casque_settled_v1(ctx),50 | (choice<<8));
                 snapshots.push(out);
             }
             assert!(snapshots.windows(2).all(|s|s[0]!=s[1]));
+            assert_eq!(dgx_apo_set_headphone_strength_v1(ctx,100),0);
+            let mut wet=vec![0.;n*2];
+            for _ in 0..6{assert!(dgx_apo_process(ctx,input.as_ptr(),wet.as_mut_ptr(),n as u32)>=0);}
+            assert_eq!(dgx_apo_casque_settled_v1(ctx),100|(3<<8));
+            assert_ne!(wet,snapshots[3]);
             assert_eq!(dgx_apo_update_live(ctx,word|(1<<55)),0);
             let mut out=vec![0.;n*2];
             for _ in 0..6{assert!(dgx_apo_process(ctx,input.as_ptr(),out.as_mut_ptr(),n as u32)>=0);}
@@ -2057,7 +2062,12 @@ mod tests {
                 let ctx=dgx_apo_create(rate,channels as u32,if channels==2 {3} else {0x63f},frames as u32,primary.as_ptr(),primary.len(),gains.as_ptr(),0.0);
                 assert!(!ctx.is_null());
                 assert_eq!(dgx_apo_prepare_alternate(ctx,alternate.as_ptr(),alternate.len()),0);
+                assert_eq!(dgx_apo_prepare_directional_room_v1(ctx,2.),0);
+                let hp=[DgxHeadphoneBand{kind:0,hz:733.,gain_db:4.,q:1.}];
+                assert_eq!(dgx_apo_prepare_headphone_eq_v1(ctx,hp.as_ptr(),1,hp.as_ptr(),1,100),0);
                 assert_eq!(dgx_apo_enable_live(ctx,packed([0;10],0,false)),0);
+                assert_eq!(dgx_apo_set_room_depth_v1(ctx,2),0);
+                assert_eq!(dgx_apo_set_headphone_strength_v1(ctx,100),0);
                 dgx_apo_set_scene_metering(ctx,1);
                 let scene=(3<<58)|(1<<61);
                 assert_eq!(dgx_apo_update_scene(ctx,scene),0);

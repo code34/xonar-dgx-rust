@@ -1188,26 +1188,13 @@ if ($currentHeadphoneCorrection -ne 0) { $correctionAmount.Value = ($currentHead
 $correctionLabel = Add-Label ($correctionAmount.Value.ToString() + ' %') 646 149 60 30 12
 $correctionAmount.Add_ValueChanged({ $correctionLabel.Text = $correctionAmount.Value.ToString() + ' %' })
 $correctionAbout = if ($script:uiEnglish) {
-    'Gentle tonal correction for the wired Cloud Alpha. Does not change spatial mode. Direct bypasses it.'
+    'Tonal correction for wired Cloud Alpha only. At 0% or in Direct it is bypassed. Apply DSP and play audio for confirmation.'
 } else {
-    'Correction tonale douce du Cloud Alpha filaire. Ne change pas la spatialisation. Sans effet en mode Direct.'
+    'Correction tonale du Cloud Alpha filaire uniquement. Inactive à 0 % ou en Direct. Appliquer le DSP puis lire un son pour confirmation.'
 }
 [void](Add-Label $correctionAbout 32 206 655 62 11 $muted)
 $saveCorrection = Add-Button 'Appliquer DSP / Apply DSP' 32 278 215
 $correctionNotice = Add-Label '' 32 329 655 88 11 $accent
-function Publish-HeadphoneCorrection {
-    try {
-        $word = [int]($headphoneModel.SelectedIndex -bor ([int]$correctionAmount.Value -shl 8))
-        if ($headphoneModel.SelectedIndex -eq 0) { $word = 0 }
-        $saveKey = $root.CreateSubKey($keyName)
-        try { $saveKey.SetValue('HeadphoneCorrectionV1',$word,[Microsoft.Win32.RegistryValueKind]::DWord) }
-        finally { $saveKey.Dispose() }
-        $correctionNotice.Text = if ($processing.SelectedIndex -eq 1) {
-            if ($script:uiEnglish) {'Saved. Direct bypasses correction.'} else {'Enregistré. Le mode Direct désactive la correction.'}
-        } elseif ($script:uiEnglish) { 'Published to the active APO. Play audio to hear the change.' }
-        else {'Publié vers l''APO actif. Écouter pour comparer.'}
-    } catch { $correctionNotice.Text = $_.Exception.Message; throw }
-}
 $saveCorrection.Add_Click({ [void](Publish-DgxDsp); Update-Notice })
 # DGX_DIRECTIONAL_ROOM_BEGIN
 function Get-DirectionalRoomOptions {
@@ -1227,9 +1214,9 @@ $directionalChoice = Add-Combo 32 446 655
 [void]$directionalChoice.Items.AddRange([object[]]@(Get-DirectionalRoomOptions))
 $directionalChoice.SelectedIndex = $currentDirectionalRoom
 $directionalAbout = if ($script:uiEnglish) {
-    'Works when a room is selected in Scene. Does not enable 7.1. Direct bypasses it.'
+    'Select a room in Scene. Directional options require spatial strength above 0%. Direct bypasses all room effects.'
 } else {
-    'Utilise la pièce choisie dans Scène. N''active pas le 7.1. Sans effet en mode Direct.'
+    'Choisir une pièce dans Scène. Les options directionnelles exigent une spatialisation non nulle. Direct désactive les pièces.'
 }
 [void](Add-Label $directionalAbout 32 483 655 42 10 $muted)
 $roomSaveText = if ($script:uiEnglish) { 'Apply DSP' } else { 'Appliquer le DSP' }
@@ -1243,7 +1230,7 @@ $page = $pages['Système']
 [void](Add-Label 'Système' 30 23 650 38 25)
 [void](Add-Label 'Options avancées et état de validation.' 32 67 650 25 10 $muted)
 [void](Add-Label 'Formats / configuration Windows' 32 114 650 26 12)
-[void](Add-Label $(if ($script:uiEnglish) {'Stereo / virtual 7.1: 48 or 96 kHz, 16 or 24 valid bits. Select the Windows endpoint format. 96 kHz HRTFs derived from 48 kHz measurements.'} else {'Stéréo / 7.1 virtuel : 48 ou 96 kHz, 16 ou 24 bits utiles. Choisir le format Windows. HRTF 96 kHz dérivées des mesures 48 kHz.'}) 32 147 654 62 10 $muted)
+[void](Add-Label $(if ($script:uiEnglish) {'Recommended: 48 kHz / 24-bit. 96 kHz is optional, with no guaranteed audible improvement. Select the Windows endpoint format.'} else {'Conseillé : 48 kHz / 24 bits. 96 kHz en option, sans amélioration audible garantie. Choisir le format du périphérique Windows.'}) 32 147 654 62 10 $muted)
 $sound = Add-Button 'Périphériques audio' 32 226 208
 $sound.Add_Click({ Start-Process -FilePath "$env:SystemRoot\System32\control.exe" -ArgumentList 'mmsys.cpl' })
 [void](Add-Label 'Temps réel' 32 286 650 26 12)
@@ -1299,6 +1286,8 @@ $script:codecStatus = (T 'Codec : non vérifié.')
 $script:dspStatus = (T 'DSP : non vérifié.')
 $script:dspAck = $null
 $script:dspDeadline = [datetime]::MinValue
+$script:pendingCorrectionText = ''
+$script:pendingRoomText = ''
 $ackTimer = New-Object Windows.Forms.Timer
 $ackTimer.Interval = 100
 function Update-Notice {
@@ -1312,9 +1301,13 @@ $ackTimer.Add_Tick({
     if ($null -eq $script:dspAck) { Close-DspAck; return }
     if ($script:dspAck.WaitOne(0)) {
         $script:dspStatus = (T 'DSP : confirmé par un flux traité, transition terminée.')
+        $correctionNotice.Text = $script:pendingCorrectionText
+        $roomNotice.Text = $script:pendingRoomText
         Close-DspAck
     } elseif ([datetime]::UtcNow -ge $script:dspDeadline) {
         $script:dspStatus = (T 'DSP : publié, non confirmé (jouer un son puis réappliquer).')
+        $correctionNotice.Text = $script:dspStatus
+        $roomNotice.Text = $script:dspStatus
         Close-DspAck
     }
     Update-Notice
@@ -1339,6 +1332,8 @@ function Publish-DgxDsp {
     }
     Close-DspAck
     $script:dspStatus = (T 'DSP : publication en cours.')
+    $correctionNotice.Text = $script:dspStatus
+    $roomNotice.Text = $script:dspStatus
     Update-Notice
     $notice.Refresh()
     $bandValues = [int[]]@($script:eqSliders | ForEach-Object { $_.Value })
@@ -1371,13 +1366,29 @@ function Publish-DgxDsp {
             $hpWord = if ($headphoneModel.SelectedIndex -eq 1) {[int](1 -bor ([int]$correctionAmount.Value -shl 8))} else {0}
             $write.SetValue('HeadphoneCorrectionV1',$hpWord,[Microsoft.Win32.RegistryValueKind]::DWord)
             $write.SetValue('DirectionalRoomV1',[int]$directionalChoice.SelectedIndex,[Microsoft.Win32.RegistryValueKind]::DWord)
+            $script:pendingCorrectionText = if ($processing.SelectedIndex -eq 1 -or $hpWord -eq 0 -or $correctionAmount.Value -eq 0) {
+                if ($script:uiEnglish) {'Confirmed: correction bypassed.'} else {'Confirmé : correction inactive.'}
+            } else {
+                if ($script:uiEnglish) {"Confirmed: correction $($correctionAmount.Value)%."} else {"Confirmé : correction $($correctionAmount.Value) %."}
+            }
+            $script:pendingRoomText = if ($processing.SelectedIndex -eq 1 -or $roomBox.SelectedIndex -eq 0) {
+                if ($script:uiEnglish) {'Confirmed: room bypassed.'} else {'Confirmé : pièce inactive.'}
+            } elseif ($directionalChoice.SelectedIndex -in @(1,2) -and $spatial.Value -eq 0) {
+                if ($script:uiEnglish) {'Confirmed: directional reflection inactive at 0% spatial strength.'} else {'Confirmé : directionnel inactif à 0 % de spatialisation.'}
+            } else {
+                if ($script:uiEnglish) {"Confirmed: $($roomBox.SelectedItem) / $($directionalChoice.SelectedItem)."} else {"Confirmé : $($roomBox.SelectedItem) / $($directionalChoice.SelectedItem)."}
+            }
             $write.SetValue('LiveDspSettings',$liveBytes,[Microsoft.Win32.RegistryValueKind]::Binary)
             $script:current = $slider.Value
             $script:currentDirect = $processing.SelectedIndex
             $script:currentBands = $bandValues
             $script:dspStatus = (T 'DSP : publié, confirmation indisponible.')
+            $correctionNotice.Text = $script:dspStatus
+            $roomNotice.Text = $script:dspStatus
             if ($ackAvailable) {
                 $script:dspStatus = (T 'DSP : publié, en attente d''un flux traité.')
+                $correctionNotice.Text = $script:dspStatus
+                $roomNotice.Text = $script:dspStatus
                 $script:dspDeadline = [datetime]::UtcNow.AddSeconds(10)
                 $ackTimer.Start()
             }
@@ -1391,6 +1402,8 @@ function Publish-DgxDsp {
         if ($script:dspStatus -eq (T 'DSP : publication en cours.')) {
             Close-DspAck
             $script:dspStatus = (T 'DSP : échec de publication : ') + $_.Exception.Message
+            $correctionNotice.Text = $script:dspStatus
+            $roomNotice.Text = $script:dspStatus
             return $false
         } else {
             $script:dspStatus += (T ' Sauvegarde legacy incomplète.')
