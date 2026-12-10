@@ -519,7 +519,7 @@ $script:en = @{
     'Personnalisé' = 'Custom'
     'Profil musical' = 'Music preset'
     'Réinitialiser' = 'Reset'
-    '±12 dB · marge fixe seulement sans limiteur ; Direct contourne l’EQ.' = '±12 dB · fixed reserve only without limiter; Direct bypasses EQ.'
+    '±12 dB · marge fixe seulement sans limiteur ; Direct contourne l''EQ.' = '±12 dB · fixed reserve only without limiter; Direct bypasses EQ.'
     'Profil EQ invalide.' = 'Invalid EQ preset.'
     'Profil EQ non chargé.' = 'EQ preset not loaded.'
     'Entrée physique' = 'Physical input'
@@ -888,7 +888,7 @@ $flat.Add_Click({
     Set-EqPreset 0
     $script:listeningSelect.SelectedIndex = 0
 })
-[void](Add-Label '±12 dB · marge fixe seulement sans limiteur ; Direct contourne l’EQ.' 190 452 496 35 10 $muted)
+[void](Add-Label '±12 dB · marge fixe seulement sans limiteur ; Direct contourne l''EQ.' 190 452 496 35 10 $muted)
 
 # Listening profiles stage a bounded EQ and reflection preference.
 # Never set DirectStereo, HRTF strength/type, Room, adaptation, or channel routing.
