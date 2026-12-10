@@ -2,26 +2,18 @@
 
 Rust-first research project for an independent ASUS Xonar DGX audio driver and audio stack targeting Windows 10 22H2 x64.
 
-**0.1.27 · Windows 10 22H2 x64 · test-signed laboratory candidate.**
+## Download and status — 2026-12-10
 
-Earlier builds were tried on a physical ASUS Xonar DGX in Windows Test Mode.
-Stereo and virtual 7.1, live DSP and manual EQ were reported working in
-0.1.14. A return to the ASUS driver was also observed. This is partial
-hardware evidence for older builds, not a claim that 0.1.27 has passed on
-hardware. The new candidate has no Microsoft production signature.
-See the [physical test record](docs/PHYSICAL-TEST-PLAN.md).
+**0.1.29 corrected — functional headphone playback through the ASUS Xonar DGX front-panel connector in Windows 10 22H2 x64 Test Mode, as confirmed by the operator on physical hardware.** This is a laboratory build, not a Microsoft-signed production release. The rear-panel output, capture, S/PDIF, every negotiated format, sustained stability and OEM Exciter voltage parity have not been fully qualified.
 
-| Area | 0.1.27 |
-|---|---|
-| Stereo and virtual 7.1 at 48 kHz | A stereo stream can be expanded; native 7.1 is not expanded again. |
-| Direct and 5.1/7.1 downmix | Stereo Direct returns the settled dry signal. The dry surround mixer keeps the front pair at unity and limits actual overload. |
-| Music DSP | Three listening profiles, independent headphone correction, optional directional reflections and four HRTFs with an offline blind test. |
-| Headphone amplification | ASUS Exciter output parity is not established. DSP fixes are not hardware gain measurements. |
-| Windows status | Lab/Test Mode only. Do not install unsigned artifacts. The modern WHQL gate has a known INF 2661 issue. |
+- [Download the signed 0.1.29 laboratory ZIP](https://github.com/code34/xonar-dgx-rust/actions/runs/48495546742/artifacts/16377053382) ([build and signing logs](https://github.com/code34/xonar-dgx-rust/actions/runs/48495546742)).
+- Artifact: `dgx-virtual-headphone-test-signed-isolated-lab-only`, ID `16377053382`.
+- Build commit: `22e61e4afd21d0814c787ab1659bb9c2785ddf46` (driver source identical to `016f1240018d7fd0be4345bcc9076e8062ac97db`; only the one-off artifact publication gate differs).
+- GitHub-reported archive SHA-256: `9c710084e72f10d0da7233a906c904dfc33ad38cdcf78f1ac2091963ae3538cf`.
+- Certificate thumbprint: `73101A36CA8B156B06CB8DCEFBCA77802FAB3117` (specific to this ZIP; laboratory certificates are time-limited).
+- 155 Rust tests, native APO checks, Windows 10 historical INF checks, kernel build and lab signature verification passed. Modern WHQL still fails INF error 2661. Do not install unsigned artifacts.
 
-**Want to try it?** Start with the [installation and uninstallation guide](docs/INSTALLATION-WINDOWS.md) ([français](docs/INSTALLATION-WINDOWS.md#français)).
-Keep the matching ASUS backup and the laboratory package for rollback.
-See also the [DSP notes](docs/DSP-MUSIQUE.md) and [changelog](CHANGELOG.md).
+**Quick start:** [Installation, upgrade, control panel, uninstallation and recovery (English/French)](docs/INSTALLATION-WINDOWS.md). Keep the exact ZIP and ASUS backup for rollback.
 
 ## Confirmed target identity
 
@@ -60,18 +52,41 @@ Proprietary Dolby Headphone, GX/EAX and other licensed technology must not be co
 
 ## Current engineering focus
 
-1. Verify 0.1.27 on recoverable Windows 10 22H2 x64: PnP, APO activation, stereo and native/expanded 7.1.
-2. Check the music controls against the live Windows audio graph, then test removal and an ASUS rollback.
-3. Measure real Exciter output and investigate PCM negotiation, glitches and latency separately.
+1. Preserve the operator-confirmed front-panel playback path while qualifying the corrected 0.1.29 controls.
+2. Verify rear output, capture, S/PDIF, all formats, repeated PnP/power transitions and sustained playback.
+3. Measure physical Exciter voltage, distortion and latency against ASUS; subjective listening is not a voltage measurement.
 4. Keep production signing and WHQL separate from laboratory testing.
 
 ## Lab installation and removal
 
-Use only the matching test-signed GitHub Actions artifact, after verifying
-its integrity and certificate. Start on a recoverable test OS with working
-ASUS audio. Follow the [step-by-step Windows guide](docs/INSTALLATION-WINDOWS.md)
-for installation, a restart-required result, full removal and return to ASUS.
-[LAB-TEST.md](docs/LAB-TEST.md) contains historical evidence and engineering details.
+Use the [complete Windows guide](docs/INSTALLATION-WINDOWS.md) before running these commands. On the independent recoverable test OS, from the matching extracted signed ZIP in elevated PowerShell, with Test Mode enabled and a healthy ASUS binding:
+
+```powershell
+$thumb = '73101A36CA8B156B06CB8DCEFBCA77802FAB3117' # corrected artifact 16377053382 only
+.\XonarDgxInstaller.exe lab-check
+.\XonarDgxInstaller.exe backup
+# Copy the recovery backup to external media before continuing.
+.\install_lab_cert.ps1 -ExpectedThumbprint $thumb -IsolatedTestSystem
+.\XonarDgxInstaller.exe install-lab . --isolated-test-system
+```
+
+Stop on any error. Restart when required (3010), then verify the APO and open the control panel:
+
+```powershell
+.\XonarDgxInstaller.exe activate-apo-lab
+.\XonarDgxInstaller.exe apo-status
+.\XonarDgxInstaller.exe control
+```
+
+Remove using the exact installed package and its own thumbprint:
+
+```powershell
+.\uninstall_lab.ps1 -ExpectedThumbprint $thumb
+# Alternative: also disable Test Mode after verified ASUS restoration.
+# .\uninstall_lab.ps1 -ExpectedThumbprint $thumb -ExitTestMode
+```
+
+On 3010, restart and repeat removal. Confirm ASUS playback before another installation. [LAB-TEST.md](docs/LAB-TEST.md) contains historical evidence; [INSTALLER-RECOVERY.md](docs/INSTALLER-RECOVERY.md) covers WinRE.
 
 ## Build
 

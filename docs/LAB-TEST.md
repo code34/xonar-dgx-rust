@@ -1,6 +1,9 @@
 # Start here
 
-Use the [current 0.1.27 installation and removal guide](INSTALLATION-WINDOWS.md).
+Use the [current 0.1.29 installation and removal guide](INSTALLATION-WINDOWS.md).
+
+2026-12-10: the operator confirms functional front-panel headphone playback on the physical ASUS Xonar DGX in Windows 10 22H2 x64 Test Mode. The corrected signed artifact is [16377053382](https://github.com/code34/xonar-dgx-rust/actions/runs/48495546742/artifacts/16377053382); see the guide for exact installation, removal, certificate and recovery commands. This is partial hardware evidence, not full format, rear-panel, capture, long-duration or WHQL qualification.
+
 The sections below are historical engineering notes, not the current install sequence.
 
 # 0.1.18 audio quality and metering (development)

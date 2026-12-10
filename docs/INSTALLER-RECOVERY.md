@@ -10,7 +10,7 @@ The Rust recovery utility is built as `XonarDgxInstaller.exe` by Windows CI. It 
 A kernel driver can still cause a bugcheck even when signed. No installer can guarantee zero blue screens. The safeguards here are package backup, strict device/provider checks, a recorded staged-package identifier, an online restore command and an offline WinRE rollback script.
 
 For the current package and exact commands, start with the
-[Windows 0.1.27 installation and uninstall guide](INSTALLATION-WINDOWS.md).
+[Windows 0.1.29 installation and uninstall guide](INSTALLATION-WINDOWS.md).
 
 ## Utility commands
 
@@ -40,7 +40,7 @@ The previous implementation selected only the newest recovery manifest. The obse
 
 The 0.1.16 cleanup checks healthy ASUS binding and a verified recovery backup, identifies all recorded DGX parent/APO packages by exact identity, SHA-256 of preserved INF bytes and pinned catalog signer, and removes verified component nodes and packages through PnP without force. Known global APO registry keys are removed only if they match verified local registration and signed DLL; ambiguous remnants stop cleanup. It checks for remaining packages, component nodes, global registrations and the kernel service, clears project audio settings, and removes known unused laboratory certificates on explicit uninstall. Recovery backups and manifests are intentionally preserved. A pending removal returns 3010: reboot and rerun. No blanket registry deletion or boot-policy changes.
 
-From the matching signed package, use `uninstall_lab.ps1 -ExpectedThumbprint <CI thumbprint>`. If ASUS is already healthy, the 0.1.16 executable's `cleanup-residues` command cleans previous builds while preserving the incoming signer. Certificate preparation invokes it automatically. Physical end-to-end cleanup is not yet validated.
+From the matching signed package, use `uninstall_lab.ps1 -ExpectedThumbprint <CI thumbprint>`. If ASUS is already healthy, the 0.1.16 executable's `cleanup-residues` command cleans previous builds while preserving the incoming signer. Certificate preparation invokes it automatically. The operator has reported successful ASUS recovery on earlier builds. Complete end-to-end cleanup for corrected 0.1.29 is not yet independently verified.
 
 ## Recovery if Windows will not boot
 

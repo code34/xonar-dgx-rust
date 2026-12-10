@@ -1,92 +1,161 @@
-# Xonar DGX Rust 0.1.27: Windows lab installation and removal
+# Xonar DGX Rust 0.1.29 — Windows installation and removal
 
-[Français](#français). **Windows 10 22H2 x64, ASUS Xonar DGX, an independent,
-recoverable test installation only.** Earlier builds played stereo and
-virtual 7.1 on a physical DGX in Test Mode. This is not a hardware result
-for 0.1.27. The driver is not Microsoft-signed and no test guarantees
-that a kernel driver cannot cause a blue screen.
+[Français](#français) | [Recovery details](INSTALLER-RECOVERY.md)
 
-## Before you start
+## Download and status — 2026-12-10
 
-- Confirm the ASUS DGX is working with its original driver (service
-  `cmudaxp`). Have a restorable Windows image, external backup and WinRE
-  media. Keep any drive recovery keys available.
-- Use only the artifact named **dgx-virtual-headphone-test-signed-isolated-lab-only**
-  from the matching [Windows native APO run](https://github.com/code34/xonar-dgx-rust/actions/workflows/apo.yml).
-  Confirm the run commit, archive integrity and certificate thumbprint.
-  The extracted package has `README.txt` (commit and thumbprint),
-  `SHA256SUMS.txt` (file hashes), and `DGX-LAB.cer` (public certificate).
-  If only an unsigned or attestation candidate exists, **stop**.
-- Test signing must already be enabled on this test installation, with a
-  restart completed. See [Microsoft's Test Mode documentation](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/the-testsigning-boot-configuration-option).
-  If your policy blocks it, stop. Do not alter Secure Boot, BitLocker, or
-  signing policy on your everyday Windows installation. Close audio
-  applications and start at low volume.
+**0.1.29 corrected — functional headphone playback through the ASUS Xonar DGX front-panel connector in Windows 10 22H2 x64 Test Mode, as confirmed by the operator on physical hardware.** This is a laboratory build, not a Microsoft-signed production release. The rear-panel output, capture, S/PDIF, every negotiated format, sustained stability and OEM Exciter voltage parity have not been fully qualified.
 
-## Installation
+- [Download the signed 0.1.29 laboratory ZIP](https://github.com/code34/xonar-dgx-rust/actions/runs/48495546742/artifacts/16377053382) ([build and signing logs](https://github.com/code34/xonar-dgx-rust/actions/runs/48495546742)).
+- Artifact: `dgx-virtual-headphone-test-signed-isolated-lab-only`, ID `16377053382`.
+- Build commit: `22e61e4afd21d0814c787ab1659bb9c2785ddf46` (driver source identical to `016f1240018d7fd0be4345bcc9076e8062ac97db`; only the one-off artifact publication gate differs).
+- GitHub-reported archive SHA-256: `9c710084e72f10d0da7233a906c904dfc33ad38cdcf78f1ac2091963ae3538cf`.
+- Certificate thumbprint: `73101A36CA8B156B06CB8DCEFBCA77802FAB3117` (specific to this ZIP; laboratory certificates are time-limited).
+- 155 Rust tests, native APO checks, Windows 10 historical INF checks, kernel build and lab signature verification passed. Modern WHQL still fails INF error 2661. Do not install unsigned artifacts.
 
-In an elevated PowerShell, from the extracted signed package:
+
+## Before installation
+
+Use an independent, recoverable Windows 10 22H2 x64 test installation with the physical DGX and healthy ASUS driver (service `cmudaxp`). Have a restorable Windows image, external backup, WinRE media and recovery keys available. Keep the exact old and new signed ZIPs in separate folders, with their own certificates. Close audio applications and reduce headphone volume. A signed kernel driver may still cause a blue screen.
+
+Verify the downloaded ZIP against the GitHub-reported SHA-256 above (for example `Get-FileHash -Algorithm SHA256 -LiteralPath 'C:\Downloads\dgx-virtual-headphone-test-signed-isolated-lab-only.zip'`). Check `README.txt` for the build commit, certificate thumbprint and validity period; independently compare the thumbprint with the build signing log. Verify extracted files against `SHA256SUMS.txt` before executing them. Never use an expired or unverified package to install a new driver. Do not import a certificate from an unsigned artifact.
+
+## Enable Test Mode (only if not already enabled)
+
+On the isolated test OS, open PowerShell as Administrator:
 
 ```powershell
-$thumb = 'REPLACE_WITH_THE_VERIFIED_40_CHARACTER_THUMBPRINT'
+bcdedit.exe /set testsigning on
+```
+
+Only after success, restart Windows. If the command is blocked by policy, stop. Do not change Secure Boot, BitLocker, code integrity or signing policy on the everyday OS. See [Microsoft Test Mode instructions](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/the-testsigning-boot-configuration-option).
+
+## Replace an earlier build
+
+**First uninstall the currently installed package using its own extracted folder and its own verified certificate thumbprint**, as in [Uninstall](#uninstall-and-return-to-asus) below. Builds with the same version number may have different certificates. Do not pass the new thumbprint to the old uninstaller. For the earlier 0.1.29 artifact 16352775141, the thumbprint was `D16A9D4FECF5C2B0D57FE7FF14C9297337E5B137`. Keep Test Mode enabled during an upgrade. Restart if requested, rerun uninstall after code 3010, and confirm ASUS playback before continuing.
+
+## Install corrected 0.1.29
+
+Run each command separately in **elevated PowerShell**, from the new extracted signed ZIP. Stop on any error; do not paste all steps blindly. The following thumbprint applies only to artifact 16377053382:
+
+```powershell
+$thumb = '73101A36CA8B156B06CB8DCEFBCA77802FAB3117'
 .\XonarDgxInstaller.exe lab-check
 .\XonarDgxInstaller.exe backup
+```
+
+Copy the ASUS export, manifest and `restore-from-winre.cmd` from `%ProgramData%\XonarDgxRust\Recovery` to an external disk before proceeding. Check the original ASUS device is still healthy. Then:
+
+```powershell
 .\install_lab_cert.ps1 -ExpectedThumbprint $thumb -IsolatedTestSystem
 .\XonarDgxInstaller.exe install-lab . --isolated-test-system
 ```
 
-Stop at any error. Copy the ASUS export, manifest and
-`restore-from-winre.cmd` from `%ProgramData%\XonarDgxRust\Recovery` to an
-external disk before installing. The certificate script verifies the signer,
-checks the lab OS, handles verified residues and runs preflight; it does not
-install the new driver. If upgrading from another active lab package, first
-uninstall it using that exact old package.
+The first command verifies the signer and preflight, imports the matching public certificate and handles verified residues; it does not install the new driver. Ordinary `install` and `install-integrated` routes remain disabled. A return code of 3010 means a restart is required, not completed installation. After a successful install or requested restart, run:
 
-A restart-required installer result (code 3010) is not success yet. Restart
-the test OS, then run `.\XonarDgxInstaller.exe activate-apo-lab` and
-`.\XonarDgxInstaller.exe apo-status`. Do the same read-only APO status check
-after a successful ordinary lab installation. Start with stereo at low
-volume, then check native 7.1 and stereo expansion separately at 48 kHz.
-The control panel opens with `.\XonarDgxInstaller.exe control`.
+```powershell
+.\XonarDgxInstaller.exe activate-apo-lab
+.\XonarDgxInstaller.exe apo-status
+.\XonarDgxInstaller.exe status
+```
+
+If activation or status verification fails, stop and use the recovery procedure. Start playback at low volume on the **front-panel headphone jack**, using 48 kHz first (24-bit where offered); 96 kHz is optional, not an audible-quality guarantee. Native 7.1 and stereo expansion are distinct modes. Do not assume every mode is hardware-validated.
+
+## Control panel and diagnostics
+
+```powershell
+.\XonarDgxInstaller.exe control
+```
+
+Choose Front Panel / front headphone output. If changing connector routing, restart at low volume as prompted. Start with neutral EQ and limiter enabled. Use **Apply hardware levels** for headphone mode/balance, **Apply DSP** for DSP-only settings, or **Apply all** for both. The corrected build separates microphone PGA from the headphone transaction. DSP confirmation requires a processed stream; play audio to confirm changes. Hardware register readback is not an output-voltage measurement.
+
+```powershell
+mmsys.cpl
+.\diagnostics\DgxLive.exe --list
+```
 
 ## Uninstall and return to ASUS
 
-Close audio apps. From the **same signed package**, in elevated PowerShell:
+Close audio apps. From the **same signed package that is currently installed**, in elevated PowerShell:
 
 ```powershell
+$thumb = '73101A36CA8B156B06CB8DCEFBCA77802FAB3117' # only for corrected artifact 16377053382
 .\uninstall_lab.ps1 -ExpectedThumbprint $thumb
 ```
 
-If it returns 3010, restart and rerun the same command with the same
-thumbprint. Do not force package removal. Confirm that the ASUS binding
-(`cmudaxp`) and sound are back. To have the successful uninstall also turn
-off Test Mode for the next boot, add `-ExitTestMode`; the script does not
-remove trust or change boot policy if restoration cannot be verified.
-Restart after changing boot mode. If Windows cannot boot, use WinRE,
-the backed-up `restore-from-winre.cmd`, or your system image. See
-[recovery details](INSTALLER-RECOVERY.md).
+This invokes the installer rollback, verifies healthy ASUS binding, removes verified experimental settings and removes the matching lab certificate only when unused. On code 3010, restart and rerun the same command with the same certificate. If any step fails, stop: do not force package removal, delete arbitrary INF files or remove certificate trust manually. Verify ASUS audio and the `cmudaxp` service. Keep Test Mode enabled for another lab build.
+
+To restore ASUS **and** disable Test Mode, use this alternative instead of the preceding uninstall command, while the matching package is still installed:
+
+```powershell
+.\uninstall_lab.ps1 -ExpectedThumbprint $thumb -ExitTestMode
+```
+
+Only after successful restoration, restart. If ASUS has already been restored and the uninstall completed without `-ExitTestMode`, the separate command is `bcdedit.exe /set testsigning off`, followed by restart. Never disable Test Mode while the lab driver is still bound. If Windows cannot boot, use WinRE and the backed-up `restore-from-winre.cmd` or restore the system image. See [recovery details](INSTALLER-RECOVERY.md).
 
 ## Français
 
-**Pour essayer :** Windows 10 22H2 x64 de test, DGX physique, pilote ASUS
-fonctionnel, image restaurable et support WinRE. Des versions antérieures
-ont fait fonctionner la stéréo et le 7.1 virtuel en mode Test. Cela ne
-valide pas la 0.1.27 sur une carte. Il n’y a pas de version signée par
-Microsoft.
+**Pilote 0.1.29 corrigé : fonctionnement du casque sur la prise Front Panel confirmé par l'utilisateur sur une ASUS Xonar DGX physique, sous Windows 10 22H2 x64 en mode Test.** Ce n'est pas une certification complète du matériel ni une signature Microsoft.
 
-1. Télécharge uniquement l’artefact de labo **test-signed** du bon run GitHub.
-   Vérifie le commit, les sommes SHA-256 et l’empreinte du certificat.
-   N’installe ni le ZIP non signé ni le candidat à l’attestation.
-2. Sur le Windows de test en mode Test, ouvre PowerShell en administrateur.
-   Lance `lab-check`, puis `backup`. Copie la sauvegarde ASUS, le manifeste
-   et le script WinRE sur un autre disque. Suis ensuite les deux dernières
-   commandes de la section Installation, avec l’empreinte vérifiée.
-3. Si l’installation demande un redémarrage (3010), redémarre, lance
-   `activate-apo-lab` puis vérifie `apo-status`. Teste la stéréo à faible
-   volume avant le 7.1. Si le son est instable, arrête l’essai.
-4. Pour désinstaller, utilise `uninstall_lab.ps1 -ExpectedThumbprint $thumb`
-   **du même paquet**. Sur 3010, redémarre puis relance le script. Vérifie
-   que le son et le pilote ASUS sont revenus. L’option `-ExitTestMode`
-   désactive le mode Test pour le démarrage suivant après une restauration
-   vérifiée. En cas d’échec, ne force pas la suppression : passe par WinRE
-   ou restaure l’image.
+[Télécharger le ZIP signé](https://github.com/code34/xonar-dgx-rust/actions/runs/48495546742/artifacts/16377053382) · [Journal de compilation](https://github.com/code34/xonar-dgx-rust/actions/runs/48495546742). Vérifier le SHA-256 et l'empreinte du certificat indiqués ci-dessus. L'empreinte est propre à ce ZIP. Ne jamais installer les artefacts non signés. Utiliser uniquement un Windows de test indépendant, restaurable, avec sauvegarde externe, pilote ASUS fonctionnel, support WinRE et clés de récupération disponibles.
+
+### Désinstaller l'ancienne version avant la mise à jour
+
+Ouvrir PowerShell administrateur dans le dossier de **l'ancien package**. Pour l'ancienne 0.1.29 (artefact 16352775141) uniquement :
+
+```powershell
+.\uninstall_lab.ps1 -ExpectedThumbprint D16A9D4FECF5C2B0D57FE7FF14C9297337E5B137
+```
+
+Pour tout autre build, employer l'empreinte vérifiée de son propre certificat. Sur code 3010, redémarrer puis relancer la même désinstallation. Vérifier le retour du pilote ASUS et du son. Conserver le mode Test pour installer le nouveau package.
+
+### Installer la 0.1.29 corrigée
+
+Dans PowerShell administrateur, activer le mode Test uniquement s'il ne l'est pas déjà, sur le Windows de test :
+
+```powershell
+bcdedit.exe /set testsigning on
+```
+
+Redémarrer après succès. Si Windows refuse, ne pas contourner les protections de démarrage. Décompresser le ZIP corrigé dans un nouveau dossier, vérifier son intégrité et exécuter les commandes une par une :
+
+```powershell
+$thumb = '73101A36CA8B156B06CB8DCEFBCA77802FAB3117'
+.\XonarDgxInstaller.exe lab-check
+.\XonarDgxInstaller.exe backup
+```
+
+Copier la sauvegarde ASUS, le manifeste et le script WinRE depuis `%ProgramData%\XonarDgxRust\Recovery` vers un support externe. Puis :
+
+```powershell
+.\install_lab_cert.ps1 -ExpectedThumbprint $thumb -IsolatedTestSystem
+.\XonarDgxInstaller.exe install-lab . --isolated-test-system
+```
+
+Arrêter à la moindre erreur. En cas de redémarrage demandé (3010), redémarrer avant de poursuivre. Une fois l'installation réussie :
+
+```powershell
+.\XonarDgxInstaller.exe activate-apo-lab
+.\XonarDgxInstaller.exe apo-status
+.\XonarDgxInstaller.exe status
+.\XonarDgxInstaller.exe control
+```
+
+Tester la prise casque Front Panel à faible volume. Commencer en 48 kHz / 24 bits si proposé. Le 96 kHz reste facultatif. Le bouton « Appliquer les niveaux matériels » pilote le casque ; « Appliquer DSP » ne modifie pas les registres du codec ; « Tout appliquer » combine les deux. La confirmation DSP nécessite un flux audio traité. Pour modifier la configuration audio Windows : `mmsys.cpl`.
+
+### Désinstaller la 0.1.29 corrigée
+
+Dans le dossier du ZIP corrigé installé, PowerShell administrateur :
+
+```powershell
+$thumb = '73101A36CA8B156B06CB8DCEFBCA77802FAB3117'
+.\uninstall_lab.ps1 -ExpectedThumbprint $thumb
+```
+
+Pour désinstaller **et** quitter le mode Test, utiliser à la place :
+
+```powershell
+.\uninstall_lab.ps1 -ExpectedThumbprint $thumb -ExitTestMode
+```
+
+Sur 3010, redémarrer et relancer la même commande. Si la restauration ASUS échoue, ne pas forcer : conserver le certificat et utiliser la sauvegarde WinRE. Une fois la restauration ASUS vérifiée, redémarrer si nécessaire. Pour quitter le mode Test après une désinstallation déjà réussie, exécuter `bcdedit.exe /set testsigning off` puis redémarrer. Ne jamais désactiver le mode Test tant que le pilote expérimental est lié à la carte.

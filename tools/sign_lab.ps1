@@ -88,6 +88,31 @@ An independent Windows 10 22H2 x64 test installation with physical DGX,
 recoverable disk image and functioning recovery media is required.
 No automatic trust or boot policy changes on extraction. Optional operator-invoked scripts are documented in INSTALLATION-WINDOWS.md.
 Normal install commands stay disabled. Read INSTALLATION-WINDOWS.md first.
+
+Quick reference (elevated PowerShell on isolated test Windows only):
+  bcdedit.exe /set testsigning on
+  Restart if Test Mode was just enabled; stop if policy refuses.
+  Uninstall any previous build from its own package and certificate first.
+  .\XonarDgxInstaller.exe lab-check
+  .\XonarDgxInstaller.exe backup
+  Copy the ASUS recovery backup and WinRE script to external media.
+  .\install_lab_cert.ps1 -ExpectedThumbprint $thumb -IsolatedTestSystem
+  .\XonarDgxInstaller.exe install-lab . --isolated-test-system
+  Stop on error. Restart on code 3010, then:
+  .\XonarDgxInstaller.exe activate-apo-lab
+  .\XonarDgxInstaller.exe apo-status
+  .\XonarDgxInstaller.exe control
+  Start with Front Panel headphone playback at low volume, 48 kHz.
+
+Uninstall from this exact installed package:
+  .\uninstall_lab.ps1 -ExpectedThumbprint $thumb
+  Alternative (also exit Test Mode after ASUS is restored):
+  .\uninstall_lab.ps1 -ExpectedThumbprint $thumb -ExitTestMode
+  On 3010 restart and repeat; on failure use recovery, never force removal.
+
+Verify the ZIP hash and this certificate against the GitHub build log.
+Physical Front Panel playback was operator-confirmed for corrected 0.1.29;
+this statement does not independently qualify subsequent packages or other outputs.
 "@ | Set-Content -Encoding utf8 (Join-Path $root 'README.txt')
     Copy-Item docs/LAB-TEST.md,docs/INSTALLATION-WINDOWS.md,docs/INSTALLER-RECOVERY.md $root
     Copy-Item tools/install_lab_cert.ps1,tools/uninstall_lab.ps1,tools/cleanup_012_global.ps1 $root

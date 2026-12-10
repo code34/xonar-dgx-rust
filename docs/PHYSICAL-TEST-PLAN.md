@@ -42,6 +42,13 @@ A test passes only when the expected audio result and stability result are both 
 
 ## Current status
 
+### 2026-12-10 — 0.1.29 Front Panel functional (operator report)
+
+- Corrected laboratory artifact [16377053382](https://github.com/code34/xonar-dgx-rust/actions/runs/48495546742/artifacts/16377053382), run [48495546742](https://github.com/code34/xonar-dgx-rust/actions/runs/48495546742), build `22e61e4afd21d0814c787ab1659bb9c2785ddf46`, SHA-256 `9c710084e72f10d0da7233a906c904dfc33ad38cdcf78f1ac2091963ae3538cf`.
+- The operator confirms the driver is functional through the front-panel headphone output on the physical Xonar DGX in Windows Test Mode. Target: Windows 10 22H2 x64. This is a reported playback result, not a recording or a complete P01–P13 pass.
+- Previous 0.1.29 feedback: improved gain; audible headphone-mode changes using the dedicated hardware-level button; no audible improvement when selecting 96 kHz. The corrected build separates headphone and microphone transactions. These reports do not measure analog voltage, prove actual negotiated rate, or establish OEM Exciter parity.
+- CI: 155 Rust tests and APO, kernel build, catalog signature and historical INF validation passed. Modern WHQL validation failed with INF error 2661. Rear-panel routing, capture, S/PDIF, format matrix, repeated power transitions, long-duration stability and corrected-build rollback are still open. Follow [installation and recovery](INSTALLATION-WINDOWS.md).
+
 ### 2026-12-06 — first physical DGX trials
 
 Operator reports from Windows 10 22H2 x64, PCI VEN_13F6 DEV_8788 SUBSYS_85211043:
