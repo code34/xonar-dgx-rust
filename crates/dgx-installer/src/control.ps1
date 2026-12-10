@@ -494,7 +494,7 @@ $script:en = @{
     'Droite : {0} dB' = 'Right: {0} dB'
     'Gauche : -{0} dB' = 'Left: -{0} dB'
     'Limiteur dynamique (désactiver pour comparaison à faible gain)' = 'Dynamic limiter (disable for low-gain comparison)'
-    '10 bandes · presets modérés · marge EQ automatique.' = '10 bands · restrained presets · automatic EQ headroom.'
+    '10 bandes · presets modérés · niveau préservé avec limiteur.' = '10 bands · restrained presets · level preserved with limiter.'
     'Neutre' = 'Flat'
     'Précision' = 'Precision'
     'Naturel' = 'Natural'
@@ -508,7 +508,7 @@ $script:en = @{
     'Personnalisé' = 'Custom'
     'Profil musical' = 'Music preset'
     'Réinitialiser' = 'Reset'
-    '±12 dB · marge EQ automatique ; ignoré en mode Direct.' = '±12 dB · automatic EQ headroom; bypassed in Direct mode.'
+    '±12 dB · marge fixe seulement sans limiteur ; Direct contourne l’EQ.' = '±12 dB · fixed reserve only without limiter; Direct bypasses EQ.'
     'Profil EQ invalide.' = 'Invalid EQ preset.'
     'Profil EQ non chargé.' = 'EQ preset not loaded.'
     'Entrée physique' = 'Physical input'
@@ -626,7 +626,6 @@ $script:en = @{
 }
 function T([string]$text) {
     if ($script:uiEnglish -and $script:en.ContainsKey($text)) { return [string]$script:en[$text] }
-    if ($script:uiEnglish -and $text.EndsWith(' [0.1.25]')) { return (T $text.Substring(0,$text.Length-9)) + ' [0.1.25]' }
     return $text
 }
 # DGX_LOCALIZATION_END
@@ -799,7 +798,7 @@ Update-DirectUi
 
 $page = $pages['Égaliseur']
 [void](Add-Label 'Égaliseur' 30 23 650 38 25)
-[void](Add-Label '10 bandes · presets modérés · marge EQ automatique.' 32 67 650 25 10 $muted)
+[void](Add-Label '10 bandes · presets modérés · niveau préservé avec limiteur.' 32 67 650 25 10 $muted)
 # Independent octave-band listening profiles; see docs/EQ-PROFILES.md.
 $script:eqProfiles = [ordered]@{
     'Neutre' = @(0,0,0,0,0,0,0,0,0,0)
@@ -818,19 +817,6 @@ $script:eqProfiles = [ordered]@{
     'Acoustique' = @(0,1,0,-1,-1,0,1,2,1,0)
     'Douceur' = @(1,1,0,0,0,0,-1,-2,-2,-1)
     'Écoute en V' = @(3,2,0,-1,-2,-1,0,1,2,1)
-    'Rock [0.1.25]' = @(5,4,0,-4,-3,1,4,6,5,3)
-    'Jazz [0.1.25]' = @(4,4,1,-3,-2,1,3,4,2,1)
-    'Techno [0.1.25]' = @(7,6,2,-3,-4,-1,2,4,5,3)
-    'Rap / Hip-hop [0.1.25]' = @(7,6,3,-2,-3,0,3,3,1,0)
-    'Drum and Bass [0.1.25]' = @(8,6,1,-3,-4,-2,2,5,4,2)
-    'Pop [0.1.25]' = @(-2,1,3,4,3,0,-1,-2,-1,-2)
-    'Classique [0.1.25]' = @(0,0,0,0,0,-1,-3,-4,-4,-5)
-    'Voix [0.1.25]' = @(-6,-5,-3,-1,2,4,5,4,1,-2)
-    'Jeux [0.1.25]' = @(-4,-3,-2,-2,0,2,5,6,3,0)
-    'Basses profondes [0.1.25]' = @(8,7,3,0,-2,-2,-1,0,0,0)
-    'Acoustique [0.1.25]' = @(1,2,2,-2,-1,1,3,4,2,0)
-    'Douceur [0.1.25]' = @(2,2,1,0,0,-1,-3,-5,-5,-4)
-    'Écoute en V [0.1.25]' = @(6,5,1,-4,-5,-2,2,5,6,4)
 }
 
 [void](Add-Label 'Profil musical' 32 114 200 27 12)
@@ -891,7 +877,7 @@ $flat.Add_Click({
     Set-EqPreset 0
     $script:listeningSelect.SelectedIndex = 0
 })
-[void](Add-Label '±12 dB · marge EQ automatique ; ignoré en mode Direct.' 190 452 496 35 10 $muted)
+[void](Add-Label '±12 dB · marge fixe seulement sans limiteur ; Direct contourne l’EQ.' 190 452 496 35 10 $muted)
 
 # Listening profiles stage a bounded EQ and reflection preference.
 # Never set DirectStereo, HRTF strength/type, Room, adaptation, or channel routing.

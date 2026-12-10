@@ -203,7 +203,10 @@ impl LiveDsp {
         let active = config.db != 0
             || config.bands != [0; 10]
             || (packed & (1 << 55) == 0 && front_reference_gain > 1.0);
-        let headroom = bank.headroom_db(config.bands)?;
+        // Keep the user's established gain when peak protection is enabled.
+        // Reserve the conservative EQ worst-case bound only if the user
+        // explicitly disables the limiter, to avoid gratuitous hard clipping.
+        let headroom = if packed >> 63 == 0 { 0 } else { bank.headroom_db(config.bands)? };
         let gain = gain_table[120 + config.db - headroom];
         let ceiling = if active { StereoMakeup::CEILING } else { 1.0 };
         Some(Self {
@@ -257,8 +260,11 @@ impl LiveDsp {
         self.active = config.db != 0
             || config.bands != [0; 10]
             || (packed & (1 << 55) == 0 && self.front_reference_gain > 1.0);
-        let Some(headroom) = self.bank.headroom_db(config.bands) else {
-            return false;
+        let headroom = if packed >> 63 == 0 {
+            0
+        } else {
+            let Some(bound) = self.bank.headroom_db(config.bands) else { return false; };
+            bound
         };
         self.eq_headroom_db=headroom as u32;
         self.target_gain = self.gain_table[120 + config.db - headroom];
@@ -1388,6 +1394,40 @@ mod tests {
         assert!(live.update(2, base));
         live.process(&mut loud);
         assert!(loud[479].iter().all(|v| v.abs() <= 0.990001));
+    }
+
+    #[test]
+    fn moderate_eq_keeps_reference_gain_with_limiter_and_protects_actual_peaks() {
+        for rate in [48000, 96000] {
+            let mut bands = [0; 10];
+            bands[1] = 4;
+            let flat = packed([0; 10], 0, false);
+            let boosted = packed(bands, 0, false);
+            let mut live = LiveDsp::at_rate(2, flat, 1.0, rate).unwrap();
+            assert!(live.update(2, boosted));
+            assert_eq!(live.target_gain, 1.0);
+            assert_eq!(live.eq_headroom_db, 0);
+            // 1 kHz lies outside the 63 Hz boost; its level must remain
+            // within a small fraction of a dB of neutral, not lose 5 dB.
+            let mut block = vec![[0.0; 2]; (rate / 10) as usize];
+            for i in 0..block.len() {
+                let v = 0.1 * (core::f32::consts::TAU * 1000.0 * i as f32 / rate as f32).sin();
+                block[i] = [v, -v];
+            }
+            live.process(&mut block);
+            let peak = block[block.len()/2..].iter().map(|f| f[0].abs()).fold(0.0_f32, f32::max);
+            assert!((0.098..0.103).contains(&peak), "{rate} Hz reference peak {peak}");
+            for i in 0..block.len() {
+                let v = 0.95 * (core::f32::consts::TAU * 63.0 * i as f32 / rate as f32).sin();
+                block[i] = [v, -v * 0.5];
+            }
+            live.process(&mut block);
+            assert!(block.iter().flatten().all(|v| v.is_finite() && v.abs() <= 0.990001));
+            assert!(live.limited_frames > 0);
+            assert!(live.update(2, boosted | (1 << 63)));
+            assert!(live.eq_headroom_db >= 4);
+            assert!(live.target_gain < 0.7);
+        }
     }
 
     #[test]
