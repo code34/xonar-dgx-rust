@@ -269,7 +269,7 @@ BOOLEAN DgxWaveRtStream::ValidateFormat(
     const ULONG channels = waveFormat->nChannels;
 #ifdef DGX_VIRTUAL_HEADPHONE
     const bool renderSupported = (channels == 2 || channels == 8) &&
-        waveFormat->nSamplesPerSec == 48000;
+        (waveFormat->nSamplesPerSec == 48000 || waveFormat->nSamplesPerSec == 96000);
 #else
     const bool renderSupported = channels == 2 || channels == 6;
 #endif

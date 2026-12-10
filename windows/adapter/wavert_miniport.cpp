@@ -116,7 +116,19 @@ static KSDATARANGE_AUDIO g_DgxModeRanges[] = {
         STATICGUIDOF(KSDATAFORMAT_SPECIFIER_WAVEFORMATEX)}, 2, 24, 24, 48000, 48000},
     {{sizeof(KSDATARANGE_AUDIO), KSDATARANGE_ATTRIBUTES, 0, 0,
         STATICGUIDOF(KSDATAFORMAT_TYPE_AUDIO), STATICGUIDOF(KSDATAFORMAT_SUBTYPE_PCM),
-        STATICGUIDOF(KSDATAFORMAT_SPECIFIER_WAVEFORMATEX)}, 2, 16, 16, 48000, 48000}
+        STATICGUIDOF(KSDATAFORMAT_SPECIFIER_WAVEFORMATEX)}, 2, 16, 16, 48000, 48000}, 
+    {{sizeof(KSDATARANGE_AUDIO), KSDATARANGE_ATTRIBUTES, 0, 0,
+        STATICGUIDOF(KSDATAFORMAT_TYPE_AUDIO), STATICGUIDOF(KSDATAFORMAT_SUBTYPE_PCM),
+        STATICGUIDOF(KSDATAFORMAT_SPECIFIER_WAVEFORMATEX)}, 8, 24, 24, 96000, 96000},
+    {{sizeof(KSDATARANGE_AUDIO), KSDATARANGE_ATTRIBUTES, 0, 0,
+        STATICGUIDOF(KSDATAFORMAT_TYPE_AUDIO), STATICGUIDOF(KSDATAFORMAT_SUBTYPE_PCM),
+        STATICGUIDOF(KSDATAFORMAT_SPECIFIER_WAVEFORMATEX)}, 8, 16, 16, 96000, 96000},
+    {{sizeof(KSDATARANGE_AUDIO), KSDATARANGE_ATTRIBUTES, 0, 0,
+        STATICGUIDOF(KSDATAFORMAT_TYPE_AUDIO), STATICGUIDOF(KSDATAFORMAT_SUBTYPE_PCM),
+        STATICGUIDOF(KSDATAFORMAT_SPECIFIER_WAVEFORMATEX)}, 2, 24, 24, 96000, 96000},
+    {{sizeof(KSDATARANGE_AUDIO), KSDATARANGE_ATTRIBUTES, 0, 0,
+        STATICGUIDOF(KSDATAFORMAT_TYPE_AUDIO), STATICGUIDOF(KSDATAFORMAT_SUBTYPE_PCM),
+        STATICGUIDOF(KSDATAFORMAT_SPECIFIER_WAVEFORMATEX)}, 2, 16, 16, 96000, 96000}
 };
 static KSATTRIBUTE g_DgxModeAttribute = {
     sizeof(KSATTRIBUTE), 0, STATICGUIDOF(KSATTRIBUTEID_AUDIOSIGNALPROCESSING_MODE)
@@ -133,6 +145,14 @@ static PKSDATARANGE g_DgxPcmRangePointers[] = {
     reinterpret_cast<PKSDATARANGE>(&g_DgxModeRanges[2]),
     reinterpret_cast<PKSDATARANGE>(&g_DgxModeAttributeList),
     reinterpret_cast<PKSDATARANGE>(&g_DgxModeRanges[3]),
+    reinterpret_cast<PKSDATARANGE>(&g_DgxModeAttributeList),
+    reinterpret_cast<PKSDATARANGE>(&g_DgxModeRanges[4]),
+    reinterpret_cast<PKSDATARANGE>(&g_DgxModeAttributeList),
+    reinterpret_cast<PKSDATARANGE>(&g_DgxModeRanges[5]),
+    reinterpret_cast<PKSDATARANGE>(&g_DgxModeAttributeList),
+    reinterpret_cast<PKSDATARANGE>(&g_DgxModeRanges[6]),
+    reinterpret_cast<PKSDATARANGE>(&g_DgxModeAttributeList),
+    reinterpret_cast<PKSDATARANGE>(&g_DgxModeRanges[7]),
     reinterpret_cast<PKSDATARANGE>(&g_DgxModeAttributeList)
 };
 #else
@@ -297,6 +317,10 @@ static PCPROPERTY_ITEM g_DgxLevelProperties[] = {
     { &kDgxLevelsProperty, 2, PCPROPERTY_ITEM_FLAG_GET | PCPROPERTY_ITEM_FLAG_SET |
         PCPROPERTY_ITEM_FLAG_BASICSUPPORT, DgxLevelsProperty },
     { &kDgxLevelsProperty, 3, PCPROPERTY_ITEM_FLAG_GET | PCPROPERTY_ITEM_FLAG_SET |
+        PCPROPERTY_ITEM_FLAG_BASICSUPPORT, DgxLevelsProperty },
+    { &kDgxLevelsProperty, 4, PCPROPERTY_ITEM_FLAG_GET | PCPROPERTY_ITEM_FLAG_SET |
+        PCPROPERTY_ITEM_FLAG_BASICSUPPORT, DgxLevelsProperty },
+    { &kDgxLevelsProperty, 5, PCPROPERTY_ITEM_FLAG_GET | PCPROPERTY_ITEM_FLAG_SET |
         PCPROPERTY_ITEM_FLAG_BASICSUPPORT, DgxLevelsProperty }
 };
 DEFINE_PCAUTOMATION_TABLE_PROP(g_DgxLevelsAutomation, g_DgxLevelProperties);
@@ -417,11 +441,13 @@ public:
     {
         if (KeGetCurrentIrql() != PASSIVE_LEVEL || !m_Context)
             return STATUS_INVALID_DEVICE_STATE;
-        if (!request->PropertyItem || request->PropertyItem->Id > 3)
+        if (!request->PropertyItem || request->PropertyItem->Id > 5)
             return STATUS_INVALID_PARAMETER;
         const bool snapshot = request->PropertyItem->Id == 1;
         const bool micSource = request->PropertyItem->Id == 2;
         const bool hpOutput = request->PropertyItem->Id == 3;
+        const bool hpLevel = request->PropertyItem->Id == 4;
+        const bool micGain = request->PropertyItem->Id == 5;
         if (request->Verb & KSPROPERTY_TYPE_BASICSUPPORT) {
             if (request->ValueSize == 0) {
                 request->ValueSize = sizeof(ULONG);
@@ -439,13 +465,14 @@ public:
         const bool get = (request->Verb & KSPROPERTY_TYPE_GET) != 0;
         if (set == get || (snapshot && set)) return STATUS_INVALID_DEVICE_REQUEST;
         const ULONG needed = snapshot ? 8 * sizeof(ULONG) :
-            (set && !micSource && !hpOutput ? 3 * sizeof(ULONG) : sizeof(ULONG));
+            (hpLevel && set ? 2 * sizeof(ULONG) :
+            (set && !micSource && !hpOutput && !micGain ? 3 * sizeof(ULONG) : sizeof(ULONG)));
         if (!request->ValueSize) { request->ValueSize = needed; return STATUS_BUFFER_OVERFLOW; }
         if (!request->Value || request->ValueSize < needed) return STATUS_BUFFER_TOO_SMALL;
         ULONG values[3] = {};
         if (set) {
             RtlCopyMemory(values, request->Value, needed);
-            if ((micSource || hpOutput) ? values[0] > 1 : (values[0] > 3 || values[1] > 48 || values[2] > 48))
+            if ((micSource || hpOutput) ? values[0] > 1 : micGain ? values[0] > 48 : (values[0] > 3 || values[1] > 48 || (!hpLevel && values[2] > 48)))
                 return STATUS_INVALID_PARAMETER;
         }
         auto* context = m_Context;
@@ -453,7 +480,33 @@ public:
         NTSTATUS status = STATUS_DEVICE_NOT_READY;
         if (context->ResourcesValidated && context->HardwareReady &&
             context->PowerState == PowerDeviceD0 && context->InterruptState.HardwareAccessible) {
-            if (hpOutput) {
+            if (hpLevel) {
+                if (set) {
+                    if (dgx_oxygen_set_headphone_levels(DgxBuildRegisterIo(context),values[0],values[1])==1) {
+                        context->HeadphoneMode=values[0]; context->DacBalance=values[1]; status=STATUS_SUCCESS;
+                    } else status=STATUS_IO_DEVICE_ERROR;
+                } else {
+                    const ULONG levels=dgx_oxygen_read_levels(DgxBuildRegisterIo(context));
+                    if (levels!=MAXULONG) {
+                        RtlCopyMemory(request->Value,&levels,sizeof(levels));
+                        request->ValueSize=sizeof(levels);status=STATUS_SUCCESS;
+                    } else status=STATUS_IO_DEVICE_ERROR;
+                }
+            } else if (micGain) {
+                if (set) {
+                    if (dgx_oxygen_set_mic_gain(DgxBuildRegisterIo(context), values[0]) == 1) {
+                        context->MicGain = values[0];
+                        status = STATUS_SUCCESS;
+                    } else status = STATUS_IO_DEVICE_ERROR;
+                } else {
+                    const ULONG levels = dgx_oxygen_read_levels(DgxBuildRegisterIo(context));
+                    if (levels != MAXULONG) {
+                        RtlCopyMemory(request->Value, &levels, sizeof(levels));
+                        request->ValueSize = sizeof(levels);
+                        status = STATUS_SUCCESS;
+                    } else status = STATUS_IO_DEVICE_ERROR;
+                }
+            } else if (hpOutput) {
                 // A preference only. Relay and codec output selection occur
                 // at stopped-stream format configuration, never here.
                 if (set) context->HeadphoneOutput = values[0];

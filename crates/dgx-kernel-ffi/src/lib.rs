@@ -78,9 +78,7 @@ pub extern "system" fn dgx_oxygen_initialize(
     mic_gain: u32,
     mic_source: u32,
 ) -> u32 {
-    if mic_source > 1 {
-        return 0;
-    }
+    if mic_source > 1 { return 0; }
     let mut controller = OxygenController::new(CallbackRegisterIo { callbacks });
     match controller.initialize_dgx_with_input(mode, balance, mic_gain, mic_source == 1) {
         Ok(_) => 1,
@@ -176,23 +174,56 @@ pub extern "system" fn dgx_oxygen_set_levels(
     let Ok(old) = read_levels(&mut c) else {
         return 0;
     };
+    let [old_a, old_b, old_pga_a, old_pga_b] = old;
     let (a, b) = headphone_dac_pair(mode, balance);
     let pga = mic_pga_register(mic);
-    let wanted = [a, b, pga, pga];
-    for (i, reg) in LEVEL_REGS.iter().copied().enumerate() {
-        if old[i] != wanted[i] && c.write_cs4245_register(reg, wanted[i]).is_err() {
-            for (j, restore) in LEVEL_REGS.iter().copied().enumerate() {
-                let _ = c.write_cs4245_register(restore, old[j]);
-            }
-            return 0;
-        }
+    // Keep this no_std kernel path scalar and statically bounded. In
+    // particular, avoid Iterator::skip/advance_by and indexed rollback:
+    // pulling host core helpers into the WDK link can require the user-mode
+    // exception/float runtime. The WDK link must pass without stub symbols.
+    if !c.commit_dac_pair(a, b) {
+        return 0;
     }
-    if read_levels(&mut c) == Ok(wanted) {
+    let capture_ok = (old_pga_a == pga
+        || c.write_cs4245_register(Cs4245Register::PgaAControl, pga).is_ok())
+        && (old_pga_b == pga
+            || c.write_cs4245_register(Cs4245Register::PgaBControl, pga).is_ok());
+    if capture_ok && read_levels(&mut c) == Ok([a, b, pga, pga]) {
         return 1;
     }
-    for (i, reg) in LEVEL_REGS.iter().copied().enumerate() {
-        let _ = c.write_cs4245_register(reg, old[i]);
-    }
+    // Both previous capture bytes and the exact stereo pair are restored
+    // best-effort; do not report success when the bus or readback failed.
+    let _ = c.write_cs4245_register(Cs4245Register::PgaAControl, old_pga_a);
+    let _ = c.write_cs4245_register(Cs4245Register::PgaBControl, old_pga_b);
+    let _ = c.commit_dac_pair(old_a, old_b);
+    0
+}
+
+/// Apply playback only. No capture PGA, GPIO, DSP, DMA or clock writes.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "system" fn dgx_oxygen_set_headphone_levels(callbacks:DgxRegisterIoCallbacks,mode:u32,balance:u32)->u32 {
+    let mut c=OxygenController::new(CallbackRegisterIo {callbacks});
+    u32::from(c.commit_headphone_dac(mode,balance))
+}
+
+/// Capture-only PGA transaction. Never touches the headphone DAC or freeze latch.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "system" fn dgx_oxygen_set_mic_gain(callbacks: DgxRegisterIoCallbacks, mic: u32) -> u32 {
+    if mic > 48 { return 0; }
+    use Cs4245Register::{PgaAControl, PgaBControl};
+    let mut c = OxygenController::new(CallbackRegisterIo { callbacks });
+    let Ok(a) = c.read_cs4245_register(PgaAControl) else { return 0; };
+    let Ok(b) = c.read_cs4245_register(PgaBControl) else { return 0; };
+    let pga = mic_pga_register(mic);
+    let ok = (a == pga || c.write_cs4245_register(PgaAControl, pga).is_ok())
+        && (b == pga || c.write_cs4245_register(PgaBControl, pga).is_ok())
+        && c.read_cs4245_register(PgaAControl) == Ok(pga)
+        && c.read_cs4245_register(PgaBControl) == Ok(pga);
+    if ok { return 1; }
+    let _ = c.write_cs4245_register(PgaAControl, a);
+    let _ = c.write_cs4245_register(PgaBControl, b);
     0
 }
 
@@ -223,7 +254,8 @@ pub extern "system" fn dgx_oxygen_configure_dac_rate(
     {
         return 0;
     }
-    1
+    u32::from(controller.read_cs4245_register(Cs4245Register::DacControl1)==Ok(next_dac_control)
+        && controller.read_cs4245_register(Cs4245Register::MclkFrequency)==Ok(next_mclk))
 }
 
 /// Select front-panel AUX DAC output or rear output, preserving unrelated bits.
@@ -251,7 +283,7 @@ pub extern "system" fn dgx_oxygen_select_output(
     {
         return 0;
     }
-    1
+    u32::from(controller.read_cs4245_register(Cs4245Register::SignalSelect)==Ok(next))
 }
 
 /// Reapply the configured headphone attenuation with analog output disabled.
@@ -264,7 +296,7 @@ pub extern "system" fn dgx_oxygen_reapply_headphone(
     balance: u32,
 ) -> u32 {
     let mut controller = OxygenController::new(CallbackRegisterIo { callbacks });
-    u32::from(controller.reapply_headphone_dac(mode, balance))
+    u32::from(controller.commit_headphone_dac(mode, balance))
 }
 
 /// Return the physical microphone mux selection, not the cached setting.
@@ -282,13 +314,8 @@ pub extern "system" fn dgx_oxygen_read_mic_source(callbacks: DgxRegisterIoCallba
 
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
-pub extern "system" fn dgx_oxygen_select_mic(
-    callbacks: DgxRegisterIoCallbacks,
-    source: u32,
-) -> u32 {
-    if source > 1 {
-        return 0;
-    }
+pub extern "system" fn dgx_oxygen_select_mic(callbacks: DgxRegisterIoCallbacks, source: u32) -> u32 {
+    if source > 1 { return 0; }
     let mut c = OxygenController::new(CallbackRegisterIo { callbacks });
     u32::from(c.select_microphone(source == 1))
 }
@@ -402,6 +429,126 @@ mod tests {
     use super::*;
     use dgx_hw::interrupt::status;
     use std::prelude::v1::*;
+
+    // Exercise the real exported ABI without hardware, through a stateful
+    // SPI register model. This is separate from the portable controller test.
+    use dgx_hw::oxygen::{reg, CS4245_SPI_ADDRESS_READ, CS4245_SPI_ADDRESS_WRITE, SPI_DATA_LENGTH_3};
+    use std::cell::RefCell;
+
+    struct TestCodec {
+        io: [u8; 256],
+        codec: [u8; 17],
+        address: usize,
+        stuck: Option<usize>,
+    }
+
+    impl TestCodec {
+        fn new() -> Self {
+            let mut codec = [0; 17];
+            codec[1] = 0xc3;
+            codec[7] = 0x11;
+            codec[8] = 0x12;
+            codec[10] = 0x20;
+            codec[11] = 0x20;
+            codec[12] = 0xe0;
+            Self { io: [0; 256], codec, address: 0, stuck: None }
+        }
+
+        fn write(&mut self, r: u8, value: u8) {
+            self.io[usize::from(r)] = value;
+            if r != reg::SPI_CONTROL {
+                return;
+            }
+            let d1 = self.io[usize::from(reg::SPI_DATA1)];
+            let d2 = self.io[usize::from(reg::SPI_DATA2)];
+            if value & SPI_DATA_LENGTH_3 != 0 {
+                let address = usize::from(d2);
+                if address > 0 && address < self.codec.len() &&
+                    self.io[usize::from(reg::SPI_DATA3)] == CS4245_SPI_ADDRESS_WRITE &&
+                    self.stuck != Some(address) {
+                    self.codec[address] = d1;
+                }
+            } else if d2 == CS4245_SPI_ADDRESS_WRITE {
+                self.address = usize::from(d1);
+            } else if d2 == CS4245_SPI_ADDRESS_READ {
+                self.io[usize::from(reg::SPI_DATA1)] = self.codec.get(self.address).copied().unwrap_or(0xff);
+            }
+            // The mock bus completes immediately; no real I/O or sleep.
+            self.io[usize::from(reg::SPI_CONTROL)] = 0;
+        }
+    }
+
+    std::thread_local! {
+        static CODEC: RefCell<TestCodec> = RefCell::new(TestCodec::new());
+    }
+
+    extern "system" fn read8(_: *mut c_void, r: u8) -> u8 {
+        CODEC.with(|m| m.borrow().io[usize::from(r)])
+    }
+    extern "system" fn write8(_: *mut c_void, r: u8, v: u8) {
+        CODEC.with(|m| m.borrow_mut().write(r, v));
+    }
+    extern "system" fn read32(_: *mut c_void, _: u8) -> u32 { 0 }
+    extern "system" fn write16(_: *mut c_void, _: u8, _: u16) {}
+    extern "system" fn write32(_: *mut c_void, _: u8, _: u32) {}
+    extern "system" fn delay(_: *mut c_void, _: u32) {}
+
+    fn callbacks() -> DgxRegisterIoCallbacks {
+        DgxRegisterIoCallbacks {
+            context: core::ptr::null_mut(),
+            read8, read32, write8, write16, write32,
+            delay_us: delay, delay_ms: delay,
+        }
+    }
+
+    #[test]
+    fn headphone_only_abi_keeps_capture_and_commits_all_three_modes() {
+        CODEC.with(|m| *m.borrow_mut() = TestCodec::new());
+        for (mode, wanted) in [(1, 0x20u8), (2, 0x0e), (3, 0), (1, 0x20)] {
+            assert_eq!(dgx_oxygen_set_headphone_levels(callbacks(), mode, 24), 1);
+            assert_eq!(dgx_oxygen_read_levels(callbacks()).to_le_bytes(), [wanted, wanted, 0x12, 0x11]);
+            CODEC.with(|m| assert_eq!(m.borrow().codec[2], 0));
+        }
+    }
+
+    #[test]
+    fn combined_abi_restores_original_dac_pair_on_capture_failure() {
+        for stuck in [7, 8] {
+            CODEC.with(|m| {
+                let mut codec = TestCodec::new();
+                // Preserve unequal old DAC levels, including balance.
+                codec.codec[10] = 0x24;
+                codec.stuck = Some(stuck);
+                *m.borrow_mut() = codec;
+            });
+            assert_eq!(dgx_oxygen_set_levels(callbacks(), 3, 24, 24), 0);
+            assert_eq!(dgx_oxygen_read_levels(callbacks()).to_le_bytes(), [0x24, 0x20, 0x12, 0x11]);
+            CODEC.with(|m| assert_eq!(m.borrow().codec[2], 0));
+        }
+    }
+
+    #[test]
+    fn separate_capture_failure_does_not_undo_successful_exciter() {
+        for stuck in [7, 8] {
+            CODEC.with(|m| *m.borrow_mut() = TestCodec::new());
+            assert_eq!(dgx_oxygen_set_headphone_levels(callbacks(), 3, 24), 1);
+            CODEC.with(|m| m.borrow_mut().stuck = Some(stuck));
+            assert_eq!(dgx_oxygen_set_mic_gain(callbacks(), 24), 0);
+            assert_eq!(dgx_oxygen_read_levels(callbacks()).to_le_bytes(), [0, 0, 0x12, 0x11]);
+            CODEC.with(|m| m.borrow_mut().stuck = None);
+            assert_eq!(dgx_oxygen_set_mic_gain(callbacks(), 24), 1);
+            assert_eq!(dgx_oxygen_read_levels(callbacks()).to_le_bytes(), [0, 0, 0, 0]);
+        }
+    }
+
+    #[test]
+    fn combined_abi_updates_capture_and_playback_on_success() {
+        CODEC.with(|m| *m.borrow_mut() = TestCodec::new());
+        assert_eq!(dgx_oxygen_set_levels(callbacks(), 2, 30, 24), 1);
+        assert_eq!(dgx_oxygen_read_levels(callbacks()).to_le_bytes(), [0x14, 0x0e, 0, 0]);
+        assert_eq!(dgx_oxygen_set_levels(callbacks(), 4, 24, 24), 0);
+        assert_eq!(dgx_oxygen_read_levels(callbacks()).to_le_bytes(), [0x14, 0x0e, 0, 0]);
+    }
 
     #[test]
     fn packs_shared_interrupt_and_acknowledgement_plan() {

@@ -11,11 +11,11 @@ $b = $source.IndexOf('# DGX_DIRECTIONAL_ROOM_END')
 if ($a -lt 0 -or $b -le $a) { throw 'Directional room settings block missing' }
 . ([scriptblock]::Create($source.Substring($a,$b-$a)))
 $script:uiEnglish = $true
-if ((@(Get-DirectionalRoomOptions)).Count -ne 4 -or (@(Get-DirectionalRoomOptions))[3] -ne 'Original room (0.1.25)') {
+if ((@(Get-DirectionalRoomOptions)).Count -ne 4 -or (@(Get-DirectionalRoomOptions))[3] -ne 'Balanced room') {
     throw 'English options are out of order'
 }
 $script:uiEnglish = $false
-if ((@(Get-DirectionalRoomOptions)).Count -ne 4 -or (@(Get-DirectionalRoomOptions))[3] -notlike 'Pi*origine*') {
+if ((@(Get-DirectionalRoomOptions)).Count -ne 4 -or (@(Get-DirectionalRoomOptions))[3] -notlike 'Pi*quilibr*') {
     throw 'French options are out of order'
 }
 $script:writes = @()

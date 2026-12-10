@@ -116,9 +116,9 @@ public:
     // Wall-clock elapsed time of the callback (including preemption).
     // Compare with the duration represented by its frame count, not a
     // measured engine deadline. No kernel event, I/O or allocation.
-    void timing(double elapsed_us, UINT32 frames, bool error) noexcept {
-        if (!enabled() || !frames || !std::isfinite(elapsed_us) || elapsed_us < 0.0) return;
-        const double budget_us = static_cast<double>(frames) * (1000000.0 / 48000.0);
+    void timing(double elapsed_us, UINT32 frames, UINT32 rate, bool error) noexcept {
+        if (!enabled() || !frames || (rate!=48000 && rate!=96000) || !std::isfinite(elapsed_us) || elapsed_us < 0.0) return;
+        const double budget_us = static_cast<double>(frames) * (1000000.0 / static_cast<double>(rate));
         const double permille = elapsed_us * 1000.0 / budget_us;
         maximum(&values_[19],static_cast<LONG>((std::min)(2147483647.0,elapsed_us+0.5)));
         maximum(&values_[20],static_cast<LONG>((std::min)(2147483647.0,permille+0.5)));

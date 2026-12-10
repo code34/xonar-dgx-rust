@@ -108,9 +108,34 @@ DWORD mask(const WAVEFORMATEX& f) {
     if (f.wFormatTag == WAVE_FORMAT_IEEE_FLOAT && f.nChannels == 2) return 3;
     return 0;
 }
+bool native_rate(UINT32 rate) {
+    return rate == 48000 || rate == 96000;
+}
+bool float_native(const WAVEFORMATEX& f) {
+    return native_rate(f.nSamplesPerSec) && f.wBitsPerSample == 32
+        && f.nBlockAlign == f.nChannels * 4
+        && f.nAvgBytesPerSec == f.nSamplesPerSec * f.nBlockAlign && mask(f);
+}
 bool float48(const WAVEFORMATEX& f) {
-    return f.nSamplesPerSec == Rate && f.wBitsPerSample == 32
-        && f.nBlockAlign == f.nChannels * 4 && f.nAvgBytesPerSec == Rate * f.nBlockAlign && mask(f);
+    return f.nSamplesPerSec == Rate && float_native(f);
+}
+WAVEFORMATEXTENSIBLE native_pcm(UINT32 rate, UINT channels, UINT valid) {
+    if (!native_rate(rate) || (channels != 2 && channels != 8) || (valid != 16 && valid != 24))
+        throw std::runtime_error("PCM probe requires 48/96 kHz, 2/8 channels and 16/24 valid bits.");
+    const UINT bits = valid == 24 ? 32 : 16;
+    WAVEFORMATEXTENSIBLE f{};
+    f.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+    f.Format.nChannels = static_cast<WORD>(channels);
+    f.Format.nSamplesPerSec = rate;
+    f.Format.wBitsPerSample = static_cast<WORD>(bits);
+    f.Format.nBlockAlign = static_cast<WORD>(channels * (bits / 8));
+    f.Format.nAvgBytesPerSec = rate * f.Format.nBlockAlign;
+    f.Format.cbSize = 22;
+    f.Samples.wValidBitsPerSample = static_cast<WORD>(valid);
+    f.dwChannelMask = channels == 8 ? 0x63f : 3;
+    const GUID pcm = {1,0,0x0010,{0x80,0,0xaa,0,0x38,0x9b,0x71}};
+    f.SubFormat = pcm;
+    return f;
 }
 ComPtr<IMMDevice> device(IMMDeviceCollection* devices, UINT index) {
     ComPtr<IMMDevice> d;
@@ -207,31 +232,22 @@ void report_formats(IMMDevice* d, IAudioClient* c) {
     if (SUCCEEDED(c->GetDevicePeriod(&nominal, &minimum)))
         std::wprintf(L"   Engine period %.3f ms; minimum %.3f ms (not measured latency)\n",
             nominal/10000.0, minimum/10000.0);
-    const GUID pcm = {1,0,0x0010,{0x80,0,0,0xaa,0,0x38,0x9b,0x71}};
-    for (UINT16 channels : {UINT16(2),UINT16(8)}) {
-        for (UINT16 bits : {UINT16(16),UINT16(32)}) {
-            WAVEFORMATEXTENSIBLE candidate{};
-            candidate.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
-            candidate.Format.nChannels = channels;
-            candidate.Format.nSamplesPerSec = Rate;
-            candidate.Format.wBitsPerSample = bits;
-            candidate.Format.nBlockAlign = static_cast<WORD>(channels * (bits / 8));
-            candidate.Format.nAvgBytesPerSec = Rate * candidate.Format.nBlockAlign;
-            candidate.Format.cbSize = 22;
-            candidate.Samples.wValidBitsPerSample = bits == 32 ? 24 : 16;
-            candidate.dwChannelMask = channels == 8 ? 0x63f : 3;
-            candidate.SubFormat = pcm;
-            WAVEFORMATEX* alternative = nullptr;
-            const HRESULT shared = c->IsFormatSupported(AUDCLNT_SHAREMODE_SHARED,
-                &candidate.Format, &alternative);
-            if (alternative) print_format(L"Closest shared format", *alternative,
-                sizeof(WAVEFORMATEX) + alternative->cbSize);
-            CoTaskMemFree(alternative);
-            const HRESULT exclusive = c->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE,
-                &candidate.Format, nullptr);
-            std::wprintf(L"   PCM %u ch %u/%u bits: shared=0x%08lx exclusive=0x%08lx\n",
-                channels, candidate.Samples.wValidBitsPerSample, bits,
-                static_cast<unsigned long>(shared), static_cast<unsigned long>(exclusive));
+    for (UINT32 rate : {48000u, 96000u}) {
+        for (UINT channels : {2u, 8u}) {
+            for (UINT valid : {16u, 24u}) {
+                auto candidate = native_pcm(rate, channels, valid);
+                WAVEFORMATEX* alternative = nullptr;
+                const HRESULT shared = c->IsFormatSupported(AUDCLNT_SHAREMODE_SHARED,
+                    &candidate.Format, &alternative);
+                if (alternative) print_format(L"Closest shared format", *alternative,
+                    sizeof(WAVEFORMATEX) + alternative->cbSize);
+                CoTaskMemFree(alternative);
+                const HRESULT exclusive = c->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE,
+                    &candidate.Format, nullptr);
+                std::wprintf(L"   PCM %u Hz %u ch %u/%u bits: shared=0x%08lx exclusive=0x%08lx\n",
+                    rate, channels, valid, candidate.Format.wBitsPerSample,
+                    static_cast<unsigned long>(shared), static_cast<unsigned long>(exclusive));
+            }
         }
     }
 }
@@ -269,8 +285,9 @@ int test_shared_layout(IMMDevice* d, bool stereo) {
     auto f = mix(c.Get());
     std::wprintf(L"Endpoint: %ls | mix %u channels %lu Hz mask 0x%lx\n",
         friendly.c_str(), f->nChannels, f->nSamplesPerSec, mask(*f));
-    if (!float48(*f) || f->nChannels != 8 || mask(*f) != 0x63f)
-        throw std::runtime_error("Configure Windows for 7.1, 48 kHz first; the mix format must be float32 7.1.");
+    if (!float_native(*f) || f->nChannels != 8 || mask(*f) != 0x63f)
+        throw std::runtime_error("Configure Windows for float32 7.1 at 48 or 96 kHz first.");
+    const UINT32 rate = f->nSamplesPerSec;
     const UINT32 channels = stereo ? 2 : 8;
     WAVEFORMATEXTENSIBLE stereoFormat{};
     const WAVEFORMATEX* request = f.get();
@@ -279,7 +296,7 @@ int test_shared_layout(IMMDevice* d, bool stereo) {
         stereoFormat.Format.nChannels = 2;
         stereoFormat.Format.nBlockAlign = static_cast<WORD>(2 * sizeof(float));
         stereoFormat.Format.cbSize = 22;
-        stereoFormat.Format.nAvgBytesPerSec = Rate * stereoFormat.Format.nBlockAlign;
+        stereoFormat.Format.nAvgBytesPerSec = rate * stereoFormat.Format.nBlockAlign;
         stereoFormat.Samples.wValidBitsPerSample = 32;
         stereoFormat.dwChannelMask = 0x3;
         stereoFormat.SubFormat = ieeeFloat;
@@ -310,9 +327,9 @@ int test_shared_layout(IMMDevice* d, bool stereo) {
     BYTE* initial = nullptr;
     require(render->GetBuffer(size, &initial), "Initial buffer");
     require(render->ReleaseBuffer(size, AUDCLNT_BUFFERFLAGS_SILENT), "Initial silence");
-    constexpr UINT32 slot = Rate * 2;
-    constexpr UINT32 tone = Rate;
-    constexpr UINT32 ramp = Rate / 100;
+    const UINT32 slot = rate * 2;
+    const UINT32 tone = rate;
+    const UINT32 ramp = rate / 100;
     const UINT32 total = channels * slot;
     const wchar_t* labels[] = {L"Front left",L"Front right",L"Center",L"LFE",
         L"Back left",L"Back right",L"Side left",L"Side right"};
@@ -343,7 +360,7 @@ int test_shared_layout(IMMDevice* d, bool stereo) {
             if (p < tone) {
                 const double envelope = (std::min)(1.0, static_cast<double>((std::min)(p,tone-1-p))/ramp);
                 const double hz = ch == 3 ? 80.0 : 440.0;
-                sample = static_cast<float>(0.015 * envelope * std::sin(6.283185307179586 * hz * p / Rate));
+                sample = static_cast<float>(0.015 * envelope * std::sin(6.283185307179586 * hz * p / rate));
             }
             for (UINT32 j=0; j<channels; ++j) samples[channels*i+j] = j == ch ? sample : 0.0f;
         }
@@ -357,7 +374,7 @@ int test_shared_layout(IMMDevice* d, bool stereo) {
         if (!padding) break;
         Sleep(20);
     }
-    std::wprintf(L"Submitted %u frames. Report which of the eight tones were audible.\n",written);
+    std::wprintf(L"Submitted %u frames at %u Hz. Report which of the %u tones were audible.\n",written,rate,channels);
     return written == total ? 0 : 3;
 }
 
@@ -823,22 +840,9 @@ int run(IMMDevice* source, IMMDevice* sink, UINT seconds) {
 }
 // Deliberate, silent exclusive-mode format trial. Not a measurement of
 // effective analog bit depth, and no endpoint settings are changed.
-int probe_pcm(IMMDevice* d, UINT channels, UINT valid) {
-    if ((channels != 2 && channels != 8) || (valid != 16 && valid != 24))
-        throw std::runtime_error("Probe requires 2/8 channels and 16/24 valid bits.");
-    const UINT bits = valid == 24 ? 32 : 16;
-    WAVEFORMATEXTENSIBLE f{};
-    f.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
-    f.Format.nChannels = static_cast<WORD>(channels);
-    f.Format.nSamplesPerSec = Rate;
-    f.Format.wBitsPerSample = static_cast<WORD>(bits);
-    f.Format.nBlockAlign = static_cast<WORD>(channels * (bits / 8));
-    f.Format.nAvgBytesPerSec = Rate * f.Format.nBlockAlign;
-    f.Format.cbSize = 22;
-    f.Samples.wValidBitsPerSample = static_cast<WORD>(valid);
-    f.dwChannelMask = channels == 8 ? 0x63f : 3;
-    const GUID pcm = {1,0,0x0010,{0x80,0,0xaa,0,0x38,0x9b,0x71}};
-    f.SubFormat = pcm;
+int probe_pcm(IMMDevice* d, UINT channels, UINT valid, UINT32 rate) {
+    auto f = native_pcm(rate, channels, valid);
+    const UINT bits = f.Format.wBitsPerSample;
     auto c = client(d);
     const HRESULT support = c->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &f.Format, nullptr);
     if (support != S_OK) {
@@ -849,7 +853,7 @@ int probe_pcm(IMMDevice* d, UINT channels, UINT valid) {
         "Initialize exclusive PCM");
     UINT32 frames = 0;
     require(c->GetBufferSize(&frames), "PCM buffer size");
-    if (!frames || frames > Rate) throw std::runtime_error("Unexpected probe buffer size.");
+    if (!frames || frames > rate) throw std::runtime_error("Unexpected probe buffer size.");
     REFERENCE_TIME reported = 0;
     const HRESULT latency = c->GetStreamLatency(&reported);
     ComPtr<IAudioRenderClient> render;
@@ -862,8 +866,8 @@ int probe_pcm(IMMDevice* d, UINT channels, UINT valid) {
     Sleep(20);
     require(c->Stop(), "Stop silent PCM trial");
     stop.client = nullptr;
-    std::printf("PCM trial: %u ch, %u valid / %u container bits, %u frames; opened and started with silence\n",
-        channels, valid, bits, frames);
+    std::printf("PCM trial: %u Hz, %u ch, %u valid / %u container bits, %u frames; opened and started with silence\n",
+        rate, channels, valid, bits, frames);
     if (SUCCEEDED(latency)) std::printf("Reported maximum stream latency %.3f ms (not measured)\n", reported / 10000.0);
     return 0;
 }
@@ -877,7 +881,25 @@ int wmain(int argc, wchar_t** argv) {
             for (UINT i=0;i<Capacity;++i) if (!q.pop(f)||f[0]!=float(i)||f[1]!=-float(i)) return 1;
             if (q.pop(f)||f!=Frame{}||!q.push({1,2})||!q.pop(f)||f!=Frame{1,2}) return 1;
             const auto format = stereo_float_format(48000);
-            if (format.Format.nAvgBytesPerSec != 384000 || mask(format.Format) != 3) return 1;
+            if (format.Format.nAvgBytesPerSec != 384000 || mask(format.Format) != 3 || !float48(format.Format)) return 1;
+            const auto format96 = stereo_float_format(96000);
+            if (!float_native(format96.Format) || float48(format96.Format) ||
+                format96.Format.nAvgBytesPerSec != 768000) return 1;
+            for (UINT32 rate : {48000u,96000u}) {
+                for (UINT channels : {2u,8u}) {
+                    for (UINT valid : {16u,24u}) {
+                        const auto pcm = native_pcm(rate,channels,valid);
+                        const UINT bytes = valid == 24 ? 4 : 2;
+                        if (pcm.Format.nSamplesPerSec != rate || pcm.Format.nChannels != channels ||
+                            pcm.Samples.wValidBitsPerSample != valid || pcm.Format.wBitsPerSample != bytes*8 ||
+                            pcm.Format.nBlockAlign != channels*bytes || pcm.Format.nAvgBytesPerSec != rate*channels*bytes ||
+                            pcm.dwChannelMask != (channels==8 ? 0x63f : 3)) return 1;
+                    }
+                }
+            }
+            bool badRateRejected = false;
+            try { (void)native_pcm(44100,2,24); } catch (const std::runtime_error&) { badRateRejected = true; }
+            if (!badRateRejected) return 1;
             const float mono[] = {0.5f};
             const float stereo[] = {2.0f, -2.0f};
             if (capture_frame(mono,1) != Frame{0.5f,0.5f} ||
@@ -911,10 +933,10 @@ int wmain(int argc, wchar_t** argv) {
         require(enumerator->EnumAudioEndpoints(eRender,DEVICE_STATE_ACTIVE,&devices),"Enumerate outputs");
         UINT count=0; require(devices->GetCount(&count),"Endpoint count");
         if (argc==1 || (argc==2&&!std::wcscmp(argv[1],L"--list"))) { list(devices.Get(),count); return 0; }
-        if (argc==5 && !std::wcscmp(argv[1],L"--probe-pcm")) {
+        if ((argc==5 || argc==6) && !std::wcscmp(argv[1],L"--probe-pcm")) {
             if (!count) throw std::runtime_error("No active endpoints");
             return probe_pcm(device(devices.Get(),number(argv[2],count-1)).Get(),
-                number(argv[3],8),number(argv[4],24));
+                number(argv[3],8),number(argv[4],24),argc==6 ? number(argv[5],96000) : Rate);
         }
         if (argc==3 && (!std::wcscmp(argv[1],L"--test-71") || !std::wcscmp(argv[1],L"--test-stereo-on-71"))) {
             if (!count) throw std::runtime_error("No active endpoints");
@@ -922,7 +944,7 @@ int wmain(int argc, wchar_t** argv) {
             return test_shared_layout(device(devices.Get(),number(argv[2],count-1)).Get(),
                 !std::wcscmp(argv[1],L"--test-stereo-on-71"));
         }
-        if (argc!=4 || count<2) { std::puts("Usage: DgxLive.exe SOURCE_INDEX OUTPUT_INDEX SECONDS (1..120). Use --list first; --test-71 INDEX plays quiet 7.1 tones; --test-stereo-on-71 INDEX requests stereo on the 7.1 endpoint; --test-mic measures capture; --replay-mic LEVEL replays five seconds from RAM; --monitor-mic LEVEL PARENT_PID returns audio for at most 30 seconds; --meters PARENT_PID reads endpoint peaks."); return 2; }
+        if (argc!=4 || count<2) { std::puts("Usage: DgxLive.exe SOURCE_INDEX OUTPUT_INDEX SECONDS (1..120). Use --list first; --probe-pcm INDEX CHANNELS VALID_BITS [48000|96000] is a silent exclusive trial; --test-71 INDEX plays quiet 7.1 tones at the configured 48/96 kHz; --test-stereo-on-71 INDEX requests stereo on the 7.1 endpoint; --test-mic measures capture; --replay-mic LEVEL replays five seconds from RAM; --monitor-mic LEVEL PARENT_PID returns audio for at most 30 seconds; --meters PARENT_PID reads endpoint peaks."); return 2; }
         UINT a=number(argv[1],count-1),b=number(argv[2],count-1),seconds=number(argv[3],120);
         if (a==b||!seconds) throw std::runtime_error("Distinct source and output required.");
         SetConsoleCtrlHandler(stop_handler,TRUE);

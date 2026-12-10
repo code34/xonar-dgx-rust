@@ -106,6 +106,31 @@ public static class DgxCodecControl {
             if(BitConverter.ToInt32(actual,0)!=route) throw new InvalidOperationException("Headphone output preference not confirmed.");
         }
     }
+    public static byte[] ApplyHeadphone(string id,int mode,int balance) {
+        if(mode<0 || mode>3 || balance<0 || balance>48) throw new ArgumentOutOfRangeException();
+        using(SafeFileHandle h=Open(id)) {
+            byte[] value=new byte[8];
+            Buffer.BlockCopy(new int[]{mode,balance},0,value,0,8);
+            Property(h,2,value,4);
+            byte[] actual=new byte[4];
+            Property(h,1,actual,4);
+            int gain=new int[]{8,32,14,0}[mode];
+            int a=gain+Math.Max(0,balance-24), b=gain+Math.Max(0,24-balance);
+            if(actual[0]!=a || actual[1]!=b) throw new InvalidOperationException("DAC readback differs from requested levels.");
+            return actual;
+        }
+    }
+    public static void ApplyMicGain(string id, int mic) {
+        if (mic < 0 || mic > 48) throw new ArgumentOutOfRangeException();
+        using (SafeFileHandle h = Open(id)) {
+            Property(h, 2, BitConverter.GetBytes(mic), 5);
+            byte[] actual = new byte[4];
+            Property(h, 1, actual, 5);
+            int pga = (mic-24)&63;
+            if (actual[2]!=pga || actual[3]!=pga)
+                throw new InvalidOperationException("Microphone PGA readback differs.");
+        }
+    }
     public static byte[] Apply(string id, int mode, int balance, int mic) {
         if (mode < 0 || mode > 3 || balance < 0 || balance > 48 || mic < 0 || mic > 48)
             throw new ArgumentOutOfRangeException();
@@ -480,7 +505,7 @@ $script:en = @{
     'Droite : {0} dB' = 'Right: {0} dB'
     'Gauche : -{0} dB' = 'Left: -{0} dB'
     'Limiteur dynamique (désactiver pour comparaison à faible gain)' = 'Dynamic limiter (disable for low-gain comparison)'
-    '10 bandes · presets modérés · marge EQ automatique.' = '10 bands · restrained presets · automatic EQ headroom.'
+    '10 bandes · presets modérés · niveau préservé avec limiteur.' = '10 bands · restrained presets · level preserved with limiter.'
     'Neutre' = 'Flat'
     'Précision' = 'Precision'
     'Naturel' = 'Natural'
@@ -494,7 +519,7 @@ $script:en = @{
     'Personnalisé' = 'Custom'
     'Profil musical' = 'Music preset'
     'Réinitialiser' = 'Reset'
-    '±12 dB · marge EQ automatique ; ignoré en mode Direct.' = '±12 dB · automatic EQ headroom; bypassed in Direct mode.'
+    '±12 dB · marge fixe seulement sans limiteur ; Direct contourne l''EQ.' = '±12 dB · fixed reserve only without limiter; Direct bypasses EQ.'
     'Profil EQ invalide.' = 'Invalid EQ preset.'
     'Profil EQ non chargé.' = 'EQ preset not loaded.'
     'Entrée physique' = 'Physical input'
@@ -612,7 +637,6 @@ $script:en = @{
 }
 function T([string]$text) {
     if ($script:uiEnglish -and $script:en.ContainsKey($text)) { return [string]$script:en[$text] }
-    if ($script:uiEnglish -and $text.EndsWith(' [0.1.25]')) { return (T $text.Substring(0,$text.Length-9)) + ' [0.1.25]' }
     return $text
 }
 # DGX_LOCALIZATION_END
@@ -785,7 +809,7 @@ Update-DirectUi
 
 $page = $pages['Égaliseur']
 [void](Add-Label 'Égaliseur' 30 23 650 38 25)
-[void](Add-Label '10 bandes · presets modérés · marge EQ automatique.' 32 67 650 25 10 $muted)
+[void](Add-Label '10 bandes · presets modérés · niveau préservé avec limiteur.' 32 67 650 25 10 $muted)
 # Independent octave-band listening profiles; see docs/EQ-PROFILES.md.
 $script:eqProfiles = [ordered]@{
     'Neutre' = @(0,0,0,0,0,0,0,0,0,0)
@@ -804,19 +828,6 @@ $script:eqProfiles = [ordered]@{
     'Acoustique' = @(0,1,0,-1,-1,0,1,2,1,0)
     'Douceur' = @(1,1,0,0,0,0,-1,-2,-2,-1)
     'Écoute en V' = @(3,2,0,-1,-2,-1,0,1,2,1)
-    'Rock [0.1.25]' = @(5,4,0,-4,-3,1,4,6,5,3)
-    'Jazz [0.1.25]' = @(4,4,1,-3,-2,1,3,4,2,1)
-    'Techno [0.1.25]' = @(7,6,2,-3,-4,-1,2,4,5,3)
-    'Rap / Hip-hop [0.1.25]' = @(7,6,3,-2,-3,0,3,3,1,0)
-    'Drum and Bass [0.1.25]' = @(8,6,1,-3,-4,-2,2,5,4,2)
-    'Pop [0.1.25]' = @(-2,1,3,4,3,0,-1,-2,-1,-2)
-    'Classique [0.1.25]' = @(0,0,0,0,0,-1,-3,-4,-4,-5)
-    'Voix [0.1.25]' = @(-6,-5,-3,-1,2,4,5,4,1,-2)
-    'Jeux [0.1.25]' = @(-4,-3,-2,-2,0,2,5,6,3,0)
-    'Basses profondes [0.1.25]' = @(8,7,3,0,-2,-2,-1,0,0,0)
-    'Acoustique [0.1.25]' = @(1,2,2,-2,-1,1,3,4,2,0)
-    'Douceur [0.1.25]' = @(2,2,1,0,0,-1,-3,-5,-5,-4)
-    'Écoute en V [0.1.25]' = @(6,5,1,-4,-5,-2,2,5,6,4)
 }
 
 [void](Add-Label 'Profil musical' 32 114 200 27 12)
@@ -877,7 +888,7 @@ $flat.Add_Click({
     Set-EqPreset 0
     $script:listeningSelect.SelectedIndex = 0
 })
-[void](Add-Label '±12 dB · marge EQ automatique ; ignoré en mode Direct.' 190 452 496 35 10 $muted)
+[void](Add-Label '±12 dB · marge fixe seulement sans limiteur ; Direct contourne l''EQ.' 190 452 496 35 10 $muted)
 
 # Listening profiles stage a bounded EQ and reflection preference.
 # Never set DirectStereo, HRTF strength/type, Room, adaptation, or channel routing.
@@ -1177,31 +1188,18 @@ if ($currentHeadphoneCorrection -ne 0) { $correctionAmount.Value = ($currentHead
 $correctionLabel = Add-Label ($correctionAmount.Value.ToString() + ' %') 646 149 60 30 12
 $correctionAmount.Add_ValueChanged({ $correctionLabel.Text = $correctionAmount.Value.ToString() + ' %' })
 $correctionAbout = if ($script:uiEnglish) {
-    'Gentle tonal correction for the wired Cloud Alpha. Does not change spatial mode. Direct bypasses it.'
+    'Tonal correction for wired Cloud Alpha only. At 0% or in Direct it is bypassed. Apply DSP and play audio for confirmation.'
 } else {
-    'Correction tonale douce du Cloud Alpha filaire. Ne change pas la spatialisation. Sans effet en mode Direct.'
+    'Correction tonale du Cloud Alpha filaire uniquement. Inactive à 0 % ou en Direct. Appliquer le DSP puis lire un son pour confirmation.'
 }
 [void](Add-Label $correctionAbout 32 206 655 62 11 $muted)
-$saveCorrection = Add-Button 'Valider correction / Save' 32 278 215
+$saveCorrection = Add-Button 'Appliquer DSP / Apply DSP' 32 278 215
 $correctionNotice = Add-Label '' 32 329 655 88 11 $accent
-function Publish-HeadphoneCorrection {
-    try {
-        $word = [int]($headphoneModel.SelectedIndex -bor ([int]$correctionAmount.Value -shl 8))
-        if ($headphoneModel.SelectedIndex -eq 0) { $word = 0 }
-        $saveKey = $root.CreateSubKey($keyName)
-        try { $saveKey.SetValue('HeadphoneCorrectionV1',$word,[Microsoft.Win32.RegistryValueKind]::DWord) }
-        finally { $saveKey.Dispose() }
-        $correctionNotice.Text = if ($processing.SelectedIndex -eq 1) {
-            if ($script:uiEnglish) {'Saved. Direct bypasses correction.'} else {'Enregistré. Le mode Direct désactive la correction.'}
-        } elseif ($script:uiEnglish) { 'Published to the active APO. Play audio to hear the change.' }
-        else {'Publié vers l''APO actif. Écouter pour comparer.'}
-    } catch { $correctionNotice.Text = $_.Exception.Message; throw }
-}
-$saveCorrection.Add_Click({ try { Publish-HeadphoneCorrection } catch { } })
+$saveCorrection.Add_Click({ [void](Publish-DgxDsp); Update-Notice })
 # DGX_DIRECTIONAL_ROOM_BEGIN
 function Get-DirectionalRoomOptions {
-    if ($script:uiEnglish) { 'Widened room (0.1.26)'; 'Directional · subtle'; 'Directional · stronger'; 'Original room (0.1.25)' }
-    else { 'Pièce élargie (0.1.26)'; 'Directionnelle · discrète'; 'Directionnelle · renforcée'; 'Pièce d''origine (0.1.25)' }
+    if ($script:uiEnglish) { 'Wide room'; 'Directional · subtle'; 'Directional · stronger'; 'Balanced room' }
+    else { 'Pièce élargie'; 'Directionnelle · discrète'; 'Directionnelle · renforcée'; 'Pièce équilibrée' }
 }
 function Set-DirectionalRoomPreference($registryRoot,$path,[int]$value) {
     if ($value -lt 0 -or $value -gt 3) { throw 'Invalid directional room selection' }
@@ -1216,29 +1214,23 @@ $directionalChoice = Add-Combo 32 446 655
 [void]$directionalChoice.Items.AddRange([object[]]@(Get-DirectionalRoomOptions))
 $directionalChoice.SelectedIndex = $currentDirectionalRoom
 $directionalAbout = if ($script:uiEnglish) {
-    'Works when a room is selected in Scene. Does not enable 7.1. Direct bypasses it.'
+    'Select a room in Scene. Directional options require spatial strength above 0%. Direct bypasses all room effects.'
 } else {
-    'Utilise la pièce choisie dans Scène. N''active pas le 7.1. Sans effet en mode Direct.'
+    'Choisir une pièce dans Scène. Les options directionnelles exigent une spatialisation non nulle. Direct désactive les pièces.'
 }
 [void](Add-Label $directionalAbout 32 483 655 42 10 $muted)
-$roomSaveText = if ($script:uiEnglish) { 'Save room depth' } else { 'Enregistrer la profondeur' }
+$roomSaveText = if ($script:uiEnglish) { 'Apply DSP' } else { 'Appliquer le DSP' }
 $roomSave = Add-Button $roomSaveText 32 530 240
 $roomNotice = Add-Label '' 32 569 655 52 10 $accent
 $roomSave.Add_Click({
-    try {
-        Set-DirectionalRoomPreference $root $keyName $directionalChoice.SelectedIndex
-        $roomNotice.Text = if ($script:uiEnglish) {
-            'Saved. Applies the next time Windows creates the audio effects chain.'
-        } else {
-            'Enregistré. Pris en compte à la prochaine création de la chaîne audio par Windows.'
-        }
-    } catch { $roomNotice.Text = $_.Exception.Message }
+    [void](Publish-DgxDsp)
+    Update-Notice
 })
 $page = $pages['Système']
 [void](Add-Label 'Système' 30 23 650 38 25)
 [void](Add-Label 'Options avancées et état de validation.' 32 67 650 25 10 $muted)
 [void](Add-Label 'Formats / configuration Windows' 32 114 650 26 12)
-[void](Add-Label 'Le pilote négocie les formats pris en charge. 7.1 virtuel : 48 kHz. Le 24 bits et les autres fréquences dépendent du mode et du format accepté par Windows.' 32 147 654 62 10 $muted)
+[void](Add-Label $(if ($script:uiEnglish) {'Recommended: 48 kHz / 24-bit. 96 kHz is optional, with no guaranteed audible improvement. Select the Windows endpoint format.'} else {'Conseillé : 48 kHz / 24 bits. 96 kHz en option, sans amélioration audible garantie. Choisir le format du périphérique Windows.'}) 32 147 654 62 10 $muted)
 $sound = Add-Button 'Périphériques audio' 32 226 208
 $sound.Add_Click({ Start-Process -FilePath "$env:SystemRoot\System32\control.exe" -ArgumentList 'mmsys.cpl' })
 [void](Add-Label 'Temps réel' 32 286 650 26 12)
@@ -1294,6 +1286,8 @@ $script:codecStatus = (T 'Codec : non vérifié.')
 $script:dspStatus = (T 'DSP : non vérifié.')
 $script:dspAck = $null
 $script:dspDeadline = [datetime]::MinValue
+$script:pendingCorrectionText = ''
+$script:pendingRoomText = ''
 $ackTimer = New-Object Windows.Forms.Timer
 $ackTimer.Interval = 100
 function Update-Notice {
@@ -1307,9 +1301,13 @@ $ackTimer.Add_Tick({
     if ($null -eq $script:dspAck) { Close-DspAck; return }
     if ($script:dspAck.WaitOne(0)) {
         $script:dspStatus = (T 'DSP : confirmé par un flux traité, transition terminée.')
+        $correctionNotice.Text = $script:pendingCorrectionText
+        $roomNotice.Text = $script:pendingRoomText
         Close-DspAck
     } elseif ([datetime]::UtcNow -ge $script:dspDeadline) {
         $script:dspStatus = (T 'DSP : publié, non confirmé (jouer un son puis réappliquer).')
+        $correctionNotice.Text = $script:dspStatus
+        $roomNotice.Text = $script:dspStatus
         Close-DspAck
     }
     Update-Notice
@@ -1334,6 +1332,8 @@ function Publish-DgxDsp {
     }
     Close-DspAck
     $script:dspStatus = (T 'DSP : publication en cours.')
+    $correctionNotice.Text = $script:dspStatus
+    $roomNotice.Text = $script:dspStatus
     Update-Notice
     $notice.Refresh()
     $bandValues = [int[]]@($script:eqSliders | ForEach-Object { $_.Value })
@@ -1362,13 +1362,33 @@ function Publish-DgxDsp {
             if ($ackAvailable) { [Buffer]::BlockCopy($token,0,$liveBytes,52,16) }
             [Buffer]::BlockCopy([BitConverter]::GetBytes([int]$spatial.Value),0,$liveBytes,68,4)
             [Buffer]::BlockCopy([BitConverter]::GetBytes([uint64](Get-SceneWord)),0,$liveBytes,72,8)
+            # Publish the casque controls before the fresh confirmation token.
+            $hpWord = if ($headphoneModel.SelectedIndex -eq 1) {[int](1 -bor ([int]$correctionAmount.Value -shl 8))} else {0}
+            $write.SetValue('HeadphoneCorrectionV1',$hpWord,[Microsoft.Win32.RegistryValueKind]::DWord)
+            $write.SetValue('DirectionalRoomV1',[int]$directionalChoice.SelectedIndex,[Microsoft.Win32.RegistryValueKind]::DWord)
+            $script:pendingCorrectionText = if ($processing.SelectedIndex -eq 1 -or $hpWord -eq 0 -or $correctionAmount.Value -eq 0) {
+                if ($script:uiEnglish) {'Confirmed: correction bypassed.'} else {'Confirmé : correction inactive.'}
+            } else {
+                if ($script:uiEnglish) {"Confirmed: correction $($correctionAmount.Value)%."} else {"Confirmé : correction $($correctionAmount.Value) %."}
+            }
+            $script:pendingRoomText = if ($processing.SelectedIndex -eq 1 -or $roomBox.SelectedIndex -eq 0) {
+                if ($script:uiEnglish) {'Confirmed: room bypassed.'} else {'Confirmé : pièce inactive.'}
+            } elseif ($directionalChoice.SelectedIndex -in @(1,2) -and $spatial.Value -eq 0) {
+                if ($script:uiEnglish) {'Confirmed: directional reflection inactive at 0% spatial strength.'} else {'Confirmé : directionnel inactif à 0 % de spatialisation.'}
+            } else {
+                if ($script:uiEnglish) {"Confirmed: $($roomBox.SelectedItem) / $($directionalChoice.SelectedItem)."} else {"Confirmé : $($roomBox.SelectedItem) / $($directionalChoice.SelectedItem)."}
+            }
             $write.SetValue('LiveDspSettings',$liveBytes,[Microsoft.Win32.RegistryValueKind]::Binary)
             $script:current = $slider.Value
             $script:currentDirect = $processing.SelectedIndex
             $script:currentBands = $bandValues
             $script:dspStatus = (T 'DSP : publié, confirmation indisponible.')
+            $correctionNotice.Text = $script:dspStatus
+            $roomNotice.Text = $script:dspStatus
             if ($ackAvailable) {
                 $script:dspStatus = (T 'DSP : publié, en attente d''un flux traité.')
+                $correctionNotice.Text = $script:dspStatus
+                $roomNotice.Text = $script:dspStatus
                 $script:dspDeadline = [datetime]::UtcNow.AddSeconds(10)
                 $ackTimer.Start()
             }
@@ -1382,6 +1402,8 @@ function Publish-DgxDsp {
         if ($script:dspStatus -eq (T 'DSP : publication en cours.')) {
             Close-DspAck
             $script:dspStatus = (T 'DSP : échec de publication : ') + $_.Exception.Message
+            $correctionNotice.Text = $script:dspStatus
+            $roomNotice.Text = $script:dspStatus
             return $false
         } else {
             $script:dspStatus += (T ' Sauvegarde legacy incomplète.')
@@ -1393,25 +1415,30 @@ function Apply-HardwareLevels {
     $script:codecStatus = (T 'Codec : commande en cours.')
     Update-Notice
     try {
-        $codec = [DgxCodecControl]::Apply($devices[0].InstanceId,$modeBox.SelectedIndex,$balance.Value,$mic.Value)
+        $codec = [DgxCodecControl]::ApplyHeadphone($devices[0].InstanceId,$modeBox.SelectedIndex,$balance.Value)
         $script:currentMode = $modeBox.SelectedIndex
-        $script:currentMic = $mic.Value
         $script:currentBalance = $balance.Value
-        $script:codecStatus = ((T 'Codec confirmé : DAC A/B {0:X2}/{1:X2}, PGA A/B {2:X2}/{3:X2}.') -f $codec[0],$codec[1],$codec[2],$codec[3])
+        $script:codecStatus = if ($script:uiEnglish) { 'DAC commanded/read back: L {0:0.0} dB / R {1:0.0} dB (voltage unmeasured)' -f (-0.5*$codec[0]),(-0.5*$codec[1]) } else { 'DAC commandé/relu : G {0:0.0} dB / D {1:0.0} dB (tension non mesurée)' -f (-0.5*$codec[0]),(-0.5*$codec[1]) }
         try {
             $write = $root.CreateSubKey($keyName)
             try {
                 $write.SetValue('HeadphoneMode',[int]$currentMode,[Microsoft.Win32.RegistryValueKind]::DWord)
                 $write.SetValue('DacBalanceCode',[int]$currentBalance,[Microsoft.Win32.RegistryValueKind]::DWord)
-                $write.SetValue('MicGainCode',[int]$currentMic,[Microsoft.Win32.RegistryValueKind]::DWord)
             } finally { $write.Dispose() }
         } catch { $script:codecStatus += (T ' Sauvegarde incomplète.') }
     } catch { $script:codecStatus = (T 'Codec : non confirmé : ') + $_.Exception.Message }
 }
 $apply.Add_Click({
     if ((Publish-DgxDsp) -eq 'invalid') { return }
-    try { Publish-HeadphoneCorrection } catch { $script:dspStatus += ' / ' + $_.Exception.Message }
     Apply-HardwareLevels
+    # Capture failures cannot roll back the already confirmed headphone DAC.
+    try {
+        [DgxCodecControl]::ApplyMicGain($devices[0].InstanceId,$mic.Value)
+        $script:currentMic = $mic.Value
+        $write = $root.CreateSubKey($keyName)
+        try { $write.SetValue('MicGainCode',[int]$currentMic,[Microsoft.Win32.RegistryValueKind]::DWord) }
+        finally { $write.Dispose() }
+    } catch { $script:codecStatus += ' / Mic PGA: ' + $_.Exception.Message }
     try {
         $requestedSource = $micSource.SelectedIndex
         $actualSource = [DgxCodecControl]::ReadMicSource($devices[0].InstanceId)

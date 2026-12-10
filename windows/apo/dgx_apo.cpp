@@ -97,6 +97,8 @@ class LiveSettings {
     alignas(8) volatile LONG64 published_scene_ = 0;
     alignas(8) volatile LONG64 published_seq_ = 0;
     volatile LONG headphone_strength_ = 0;
+    volatile LONG room_depth_ = 0;
+    volatile LONG settled_casque_ = -1;
     SRWLOCK lock_ = SRWLOCK_INIT;
     HKEY key_ = nullptr;
     HANDLE event_ = nullptr;
@@ -109,6 +111,7 @@ class LiveSettings {
     HANDLE ack_event_ = nullptr;
     uint64_t ack_target_ = 0;
     uint64_t ack_scene_ = 0;
+    uint32_t ack_casque_ = 0;
     LONG64 ack_baseline_ = 0;
     ULONGLONG ack_deadline_ = 0;
 
@@ -124,9 +127,10 @@ class LiveSettings {
             const auto first = InterlockedCompareExchange64(&self->completed_, 0, 0);
             const auto actual = static_cast<uint64_t>(InterlockedCompareExchange64(&self->settled_, 0, 0));
             const auto scene = static_cast<uint64_t>(InterlockedCompareExchange64(&self->settled_scene_, 0, 0));
+            const auto casque = static_cast<uint32_t>(InterlockedCompareExchange(&self->settled_casque_,0,0));
             const auto last = InterlockedCompareExchange64(&self->completed_, 0, 0);
             const bool fresh = !(first & 1) && first == last && first != self->ack_baseline_;
-            if (fresh && actual == self->ack_target_ && scene == self->ack_scene_) {
+            if (fresh && actual == self->ack_target_ && scene == self->ack_scene_ && casque == self->ack_casque_) {
                 SetEvent(self->ack_event_);
                 self->cancel_ack();
             } else if (GetTickCount64() >= self->ack_deadline_) {
@@ -135,7 +139,7 @@ class LiveSettings {
         }
         ReleaseSRWLockExclusive(&self->lock_);
     }
-    void request_ack(const BYTE* token, uint64_t target, uint64_t scene) noexcept {
+    void request_ack(const BYTE* token, uint64_t target, uint64_t scene, uint32_t casque) noexcept {
         cancel_ack();
         if (!ack_timer_) return;
         wchar_t name[64] = L"Global\\DgxDspAck-";
@@ -150,6 +154,7 @@ class LiveSettings {
         if (!ack_event_) return;
         ack_target_ = target;
         ack_scene_ = scene;
+        ack_casque_ = casque;
         ack_baseline_ = InterlockedCompareExchange64(&completed_, 0, 0);
         ack_deadline_ = GetTickCount64() + 10000;
         FILETIME due{};
@@ -168,7 +173,9 @@ class LiveSettings {
         const LONG correctionStrength=status==ERROR_SUCCESS && correctionType==REG_DWORD &&
             correctionSize==sizeof(correction) && (correction&255u)==1 &&
             (correction>>8)<=100 ? static_cast<LONG>(correction>>8) : 0;
-        InterlockedExchange(&headphone_strength_,correctionStrength);
+        DWORD room=0, roomSize=sizeof(room), roomType=0;
+        if (RegQueryValueExW(key_, L"DirectionalRoomV1", nullptr, &roomType, reinterpret_cast<BYTE*>(&room), &roomSize)!=ERROR_SUCCESS || roomType!=REG_DWORD || roomSize!=sizeof(room) || room>3) room=0;
+
         LONG settings[20]{};
         DWORD size = sizeof(settings), type = 0;
         if (RegQueryValueExW(key_, L"LiveDspSettings", nullptr, &type,
@@ -189,11 +196,13 @@ class LiveSettings {
         if (!valid_scene(scene)) return;
         const auto value = pack_settings(settings[1] != 0, static_cast<DWORD>(settings[2]), gains, strength) |
             ((scene & (1ull << 60)) ? (1ull << 63) : 0ull);
-        if (settings[0] >= 2) request_ack(reinterpret_cast<const BYTE*>(&settings[13]), value, scene);
+        if (settings[0] >= 2) request_ack(reinterpret_cast<const BYTE*>(&settings[13]), value, scene, (settings[1]?0u:static_cast<uint32_t>(correctionStrength)) | (room<<8));
         else cancel_ack();
         // One nonblocking read attempt on the audio owner: mixed snapshots
         // are rejected and retried on its next buffer. Writers are serialized.
         InterlockedIncrement64(&published_seq_);
+        InterlockedExchange(&headphone_strength_,correctionStrength);
+        InterlockedExchange(&room_depth_,static_cast<LONG>(room));
         const auto old = InterlockedExchange64(&published_, static_cast<LONG64>(value));
         InterlockedExchange64(&published_scene_, static_cast<LONG64>(scene));
         InterlockedIncrement64(&published_seq_);
@@ -218,6 +227,8 @@ public:
     bool start(uint64_t initial) noexcept {
         stop();
         InterlockedExchange(&headphone_strength_,0);
+        InterlockedExchange(&room_depth_,0);
+        InterlockedExchange(&settled_casque_,-1);
         InterlockedExchange64(&published_, static_cast<LONG64>(initial));
         InterlockedExchange64(&published_scene_, 0);
         InterlockedExchange64(&published_seq_, 0);
@@ -236,19 +247,21 @@ public:
         SetThreadpoolWait(wait_, event_, nullptr);
         return true;
     }
-    bool snapshot(uint64_t& value, uint64_t& scene) noexcept {
+    bool snapshot(uint64_t& value, uint64_t& scene, uint32_t& hp, uint32_t& room) noexcept {
         const auto first = InterlockedCompareExchange64(&published_seq_, 0, 0);
         if (first & 1) return false;
         const auto a = static_cast<uint64_t>(InterlockedCompareExchange64(&published_, 0, 0));
         const auto b = static_cast<uint64_t>(InterlockedCompareExchange64(&published_scene_, 0, 0));
+        const auto h=static_cast<uint32_t>(InterlockedCompareExchange(&headphone_strength_,0,0));
+        const auto r=static_cast<uint32_t>(InterlockedCompareExchange(&room_depth_,0,0));
         if (InterlockedCompareExchange64(&published_seq_, 0, 0) != first) return false;
+        hp=h;room=r;
         value = a;
         scene = b;
         return true;
     }
-    uint32_t headphone_strength() noexcept {return static_cast<uint32_t>(InterlockedCompareExchange(&headphone_strength_,0,0));}
     bool metering() noexcept { return meters_.enabled(); }
-    void measure_timing(double us, UINT32 frames, bool error) noexcept { meters_.timing(us, frames, error); }
+    void measure_timing(double us, UINT32 frames, UINT32 rate, bool error) noexcept { meters_.timing(us, frames, rate, error); }
     void measure(const float* input, const float* output, UINT32 n, UINT32 ch, UINT32 limited, DgxContext* context) noexcept {
         float virtual_peaks[8]{};
         const UINT32 virtual_channels = dgx_apo_scene_peaks(context, virtual_peaks);
@@ -256,10 +269,11 @@ public:
         dgx_apo_quality_metrics(context, quality);
         meters_.sample(input, output, n, ch, limited, virtual_peaks, virtual_channels, quality);
     }
-    void mark_processed(uint64_t settled, uint64_t scene) noexcept {
+    void mark_processed(uint64_t settled, uint64_t scene, uint32_t casque) noexcept {
         InterlockedIncrement64(&completed_);
         InterlockedExchange64(&settled_, static_cast<LONG64>(settled));
         InterlockedExchange64(&settled_scene_, static_cast<LONG64>(scene));
+        InterlockedExchange(&settled_casque_,static_cast<LONG>(casque));
         InterlockedIncrement64(&completed_);
     }
     void stop() noexcept {
@@ -287,7 +301,7 @@ public:
 bool format(IAudioMediaType* type, UNCOMPRESSEDAUDIOFORMAT& f, bool input) noexcept {
     if (!type || FAILED(type->GetUncompressedAudioFormat(&f)) ||
         f.guidFormatType != kFloat || f.dwBytesPerSampleContainer != 4 ||
-        f.dwValidBitsPerSample != 32 || f.fFramesPerSecond != 48000.0f)
+        f.dwValidBitsPerSample != 32 || (f.fFramesPerSecond != 48000.0f && f.fFramesPerSecond != 96000.0f))
         return false;
     if (f.dwSamplesPerFrame == 2) return f.dwChannelMask == 3;
     return (input && f.dwSamplesPerFrame == 6 && (f.dwChannelMask == 0x3f || f.dwChannelMask == 0x60f)) ||
@@ -320,6 +334,7 @@ class DgxApo final : public IAudioProcessingObject,
     UINT32 channels_ = 0;
     UINT32 output_channels_ = 0;
     UINT32 capacity_ = 0;
+    UINT32 sample_rate_ = 48000;
     bool initialized_ = false;
     bool locked_ = false;
     bool discovery_only_ = false;
@@ -365,6 +380,10 @@ class DgxApo final : public IAudioProcessingObject,
             }
             return diagnostic(stage, APOERR_FORMAT_NOT_SUPPORTED, a.dwSamplesPerFrame, b.dwSamplesPerFrame);
         }
+        // APO is not a sample-rate converter. Both negotiated connections
+        // must agree on rate; do not silently halve the sample rate.
+        if (opposite && a.fFramesPerSecond != b.fFramesPerSecond)
+            return diagnostic(stage, APOERR_FORMAT_NOT_SUPPORTED, a.dwSamplesPerFrame, b.dwSamplesPerFrame);
         if (supported) {
             requested->AddRef();
             *supported = requested;
@@ -510,7 +529,7 @@ public:
         const bool inputOk = format(in[0]->pFormat, a, true);
         diagnostic(L"Lock input format", inputOk ? S_OK : APOERR_FORMAT_NOT_SUPPORTED, a.dwSamplesPerFrame, a.dwChannelMask);
         diagnostic(L"Lock output format enter", S_OK);
-        if (!inputOk || !format(out[0]->pFormat, b, false))
+        if (!inputOk || !format(out[0]->pFormat, b, false) || a.fFramesPerSecond != b.fFramesPerSecond)
             return diagnostic(L"Lock format", APOERR_FORMAT_NOT_SUPPORTED, a.dwSamplesPerFrame, b.dwSamplesPerFrame);
         diagnostic(L"Lock output format", S_OK, b.dwSamplesPerFrame, b.dwChannelMask);
         UINT32 cap = in[0]->u32MaxFrameCount;
@@ -528,33 +547,30 @@ public:
         if (!stereo) return diagnostic(L"Lock stereo allocation", E_OUTOFMEMORY);
         std::unique_ptr<float[]> zero(new (std::nothrow) float[cap * ch]{});
         if (!zero) return diagnostic(L"Lock silence allocation", E_OUTOFMEMORY);
-        const auto* profile = ch == 6 ? kProfile51 : kProfile71;
-        const size_t size = ch == 6 ? sizeof(kProfile51) : sizeof(kProfile71);
+        const UINT32 rate=static_cast<UINT32>(a.fFramesPerSecond);
+        const bool hi=rate==96000;
+        const auto* profile = hi ? (ch==6 ? kProfile51R96 : kProfile71R96) : (ch==6 ? kProfile51 : kProfile71);
+        const size_t size=hi?sizeof(kProfile71R96):sizeof(kProfile71);
         diagnostic(L"Lock DSP create enter", S_OK, ch, cap);
-        context_ = dgx_apo_create(48000, ch, a.dwChannelMask, cap, profile, size, flat, 0.0f);
+        context_ = dgx_apo_create(rate, ch, a.dwChannelMask, cap, profile, size, flat, 0.0f);
         diagnostic(L"Lock DSP create return", context_ ? S_OK : E_FAIL, ch, cap);
         if (!context_) return diagnostic(L"Lock DSP creation", E_FAIL, ch, outputCh);
-        const auto* alternate = ch == 6 ? kProfile51D2 : kProfile71D2;
-        const size_t alternateSize = ch == 6 ? sizeof(kProfile51D2) : sizeof(kProfile71D2);
+        const auto* alternate=hi?(ch==6?kProfile51D2R96:kProfile71D2R96):(ch==6?kProfile51D2:kProfile71D2);
+        const size_t alternateSize=size;
         if (dgx_apo_prepare_alternate(context_, alternate, alternateSize) != 0) {
             clear(); return diagnostic(L"Lock alternate HRTF preparation", E_FAIL);
         }
-        const auto* human3=ch==6 ? kProfile51H3 : kProfile71H3;
-        const auto* human4=ch==6 ? kProfile51H4 : kProfile71H4;
-        const size_t human3Size=ch==6 ? sizeof(kProfile51H3) : sizeof(kProfile71H3);
-        const size_t human4Size=ch==6 ? sizeof(kProfile51H4) : sizeof(kProfile71H4);
+        const auto* human3=hi?(ch==6?kProfile51H3R96:kProfile71H3R96):(ch==6?kProfile51H3:kProfile71H3);
+        const auto* human4=hi?(ch==6?kProfile51H4R96:kProfile71H4R96):(ch==6?kProfile51H4:kProfile71H4);
+        const size_t human3Size=size, human4Size=size;
         if (dgx_apo_prepare_profile(context_,2,human3,human3Size)!=0 ||
             dgx_apo_prepare_profile(context_,3,human4,human4Size)!=0) {
             clear(); return diagnostic(L"Lock human HRTF preparation", E_FAIL);
         }
-        DWORD directionalRoom = 0, directionalSize = sizeof(directionalRoom);
-        const auto readRoom = RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\code34\\XonarDgxRust",
-            L"DirectionalRoomV1", RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6464KEY,
-            nullptr, &directionalRoom, &directionalSize);
-        if (readRoom == ERROR_SUCCESS && directionalSize == sizeof(directionalRoom)) {
-            const auto outcome = setup_room(context_, static_cast<uint32_t>(directionalRoom));
-            if (outcome == RoomSetup::enabled) diagnostic(L"Directional room prepared", S_OK, directionalRoom);
-            if (outcome == RoomSetup::invalid) diagnostic(L"Directional room ignored", E_INVALIDARG, directionalRoom);
+        // Preallocate once for every graph. The audio owner ramps depth
+        // changes without allocations, registry operations or graph rebuilds.
+        if (dgx_apo_prepare_directional_room_v1(context_,2.0f)!=0) {
+            clear(); return diagnostic(L"Lock room preparation",E_FAIL);
         }
         // Recover 0.1.25 behavior by default. Some Windows graphs deliver
         // stereo padded to 7.1, so channel count alone is not sufficient.
@@ -571,7 +587,8 @@ public:
         diagnostic(L"Expansion policy", S_OK, expansionPolicy);
         const bool watching = settings_.start(initial);
         uint64_t control = initial, scene = 0;
-        (void)settings_.snapshot(control, scene);
+        uint32_t hp=0, room=0;
+        (void)settings_.snapshot(control, scene, hp, room);
         if (dgx_apo_enable_live(context_, control) != 0 || dgx_apo_update_scene(context_, scene) != 0) {
             clear();
             return diagnostic(L"Lock live control preparation", E_FAIL);
@@ -582,10 +599,13 @@ public:
         if (correctionSetup!=HeadphoneSetup::enabled) {
             clear(); return diagnostic(L"Lock headphone correction preparation",E_FAIL);
         }
-        (void)dgx_apo_set_headphone_strength_v1(context_,settings_.headphone_strength());
+        if (dgx_apo_set_headphone_strength_v1(context_,hp)!=0 || dgx_apo_set_room_depth_v1(context_,room)!=0) {
+            clear(); return diagnostic(L"Lock casque controls",E_FAIL);
+        }
         diagnostic(L"Live settings watch", watching ? S_OK : S_FALSE);
         silence_ = std::move(zero);
         stereo_ = std::move(stereo);
+        sample_rate_=rate;
         channels_ = ch;
         output_channels_ = outputCh;
         capacity_ = cap;
@@ -630,7 +650,7 @@ public:
         auto finish_timing = [&](bool error) noexcept {
             LARGE_INTEGER ended{};
             if (timed && QueryPerformanceCounter(&ended))
-                settings_.measure_timing(static_cast<double>(ended.QuadPart - started.QuadPart) * qpc_us_per_tick_, n, error);
+                settings_.measure_timing(static_cast<double>(ended.QuadPart - started.QuadPart) * qpc_us_per_tick_, n, sample_rate_, error);
         };
         if (!context_) {
             if (src.u32BufferFlags == BUFFER_SILENT) {
@@ -643,11 +663,13 @@ public:
             if (src.u32BufferFlags == BUFFER_SILENT) input = silence_.get();
             // Consistent atomic pair; the watcher never touches DSP state.
             uint64_t control = 0, scene = 0;
-            if (settings_.snapshot(control, scene)) {
+            uint32_t hp=0, room=0;
+            if (settings_.snapshot(control, scene, hp, room)) {
                 (void)dgx_apo_update_live(context_, control);
                 (void)dgx_apo_update_scene(context_, scene);
+                (void)dgx_apo_set_headphone_strength_v1(context_,hp);
+                (void)dgx_apo_set_room_depth_v1(context_,room);
             }
-            (void)dgx_apo_set_headphone_strength_v1(context_,settings_.headphone_strength());
             dgx_apo_set_scene_metering(context_, metering ? 1 : 0);
             if (dgx_apo_process(context_, input, binaural, n) < 0) {
                 if (processing_errors_ != UINT32_MAX) ++processing_errors_;
@@ -671,7 +693,7 @@ public:
         if (output_channels_ == 2 && binaural != output) {
             std::memmove(output, binaural, n * 2 * sizeof(float));
         }
-        if (context_ && n != 0) settings_.mark_processed(dgx_apo_live_settled(context_), dgx_apo_scene_settled(context_));
+        if (context_ && n != 0) settings_.mark_processed(dgx_apo_live_settled(context_), dgx_apo_scene_settled(context_), dgx_apo_casque_settled_v1(context_));
         if (processed_blocks_ != UINT32_MAX) ++processed_blocks_;
         finish_timing(false);
         dst.u32ValidFrameCount = n;

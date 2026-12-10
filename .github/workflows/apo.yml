@@ -11,6 +11,7 @@ on:
       - 'tools/install_lab_cert.ps1'
       - 'tools/uninstall_lab.ps1'
       - 'tools/trace_apo.ps1'
+      - 'tools/derive_hrtf_96.py'
       - 'tools/test_eq_presets.ps1'
       - 'tools/test_cleanup_residues.ps1'
       - 'tools/test_meter_ui.ps1'
@@ -28,6 +29,11 @@ on:
       - '.github/workflows/apo.yml'
       - 'Cargo.toml'
   workflow_dispatch:
+    inputs:
+      publish_lab_package:
+        description: "Expose a signed lab package only after explicit development approval"
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -72,10 +78,15 @@ jobs:
               if ($LASTEXITCODE -ne 0) { throw "Human HRTF import failed: $subject $layout" }
             }
           }
+          $names = @('51','71','51D2','71D2','51H3','71H3','51H4','71H4')
+          foreach ($n in $names) {
+            python tools/derive_hrtf_96.py "artifacts/apo/generated/$n.raw" "artifacts/apo/generated/${n}R96.raw"
+            if ($LASTEXITCODE -ne 0) { throw "96 kHz FIR conversion failed: $n" }
+          }
           $lines = @('#pragma once','#include <stdint.h>')
-          foreach ($n in '51','71','51D2','71D2','51H3','71H3','51H4','71H4') {
+          foreach ($n in ($names + @($names | ForEach-Object { "${_}R96" }))) {
             $bytes = [IO.File]::ReadAllBytes("$PWD/artifacts/apo/generated/$n.raw")
-            if ($bytes.Length -ne 65536) { throw "Bad profile size" }
+            if ($bytes.Length -ne $(if ($n.EndsWith("R96")) {131072} else {65536})) { throw "Bad profile size" }
             $lines += "static const uint8_t kProfile$n[] = {"
             for ($i=0; $i -lt $bytes.Length; $i+=32) {
               $lines += (($bytes[$i..($i+31)] | ForEach-Object { $_.ToString() }) -join ',') + ','
@@ -120,6 +131,8 @@ jobs:
         run: |
           $env:DGX_MEASURED_PROFILE = "$PWD/artifacts/apo/generated/71.raw"
           $env:DGX_ALTERNATE_PROFILE = "$PWD/artifacts/apo/generated/71D2.raw"
+          $env:DGX_MEASURED_PROFILE_96 = "$PWD/artifacts/apo/generated/71R96.raw"
+          $env:DGX_ALTERNATE_PROFILE_96 = "$PWD/artifacts/apo/generated/71D2R96.raw"
           $env:DGX_PROFILE_H3 = "$PWD/artifacts/apo/generated/71H3.raw"
           $env:DGX_PROFILE_H4 = "$PWD/artifacts/apo/generated/71H4.raw"
           cargo test --release -p dgx-apo-ffi -- --nocapture
@@ -177,7 +190,7 @@ jobs:
           Copy-Item artifacts/apo/DgxApo.dll,artifacts/apo/DgxApoSmoke.exe,artifacts/apo/DgxLive.exe,artifacts/apo/DgxApo-imports.txt,artifacts/apo/DgxApo.pdb,artifacts/apo/DgxHrtfTest.html apo-package/
           curl.exe --fail --location https://www.apache.org/licenses/LICENSE-2.0.txt -o apo-package/LICENSE-SADIE.txt
           if ($LASTEXITCODE -ne 0) { throw "License download failed" }
-          'SADIE II D1 (KU100), D2 (KEMAR), H3 and H4 (measured human subjects), University of York Audio Lab. Apache 2.0. Derived by selecting directions, adding LFE routing and padding. https://doi.org/10.5281/zenodo.10886409' | Set-Content apo-package/NOTICE.txt
+          'SADIE II D1 (KU100), D2 (KEMAR), H3 and H4 (measured human subjects), University of York Audio Lab. Apache 2.0. Derived by selecting directions, adding LFE routing and padding. 96 kHz filters are band-limited interpolations of these 48 kHz files, not original 96 kHz measurements. https://doi.org/10.5281/zenodo.10886409' | Set-Content apo-package/NOTICE.txt
           foreach ($subject in 'D1','D2','H3','H4') { Add-Content apo-package/NOTICE.txt "$subject SHA256 $((Get-FileHash "$subject.sofa" -Algorithm SHA256).Hash.ToLowerInvariant())" }
           @'
           No driver installation or registration. DgxLive.exe --list enumerates existing outputs.
@@ -263,7 +276,10 @@ jobs:
           $sign = Get-ChildItem -Path $roots -Filter signtool.exe -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match '\\x64\\' } | Sort-Object FullName -Descending | Select-Object -First 1
           if (-not $cat -or -not $sign) { throw 'Signing tools missing' }
           & tools/sign_lab.ps1 -Source artifacts/integrated -Destination artifacts/lab-signed -Inf2Cat $cat.FullName -SignTool $sign.FullName
+      # Signing is exercised in CI, but do not distribute installable packages
+      # automatically on development commits or draft pull requests.
       - uses: actions/upload-artifact@v4
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_lab_package == true }}
         with:
           name: dgx-virtual-headphone-test-signed-isolated-lab-only
           path: artifacts/lab-signed/

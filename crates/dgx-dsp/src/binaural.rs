@@ -1,11 +1,34 @@
 //! Direct causal FIR convolution with externally prepared HRTF coefficients.
 //! Channel order: FL, FR, FC, LFE, BL, BR, SL, SR (Windows 7.1 surround).
+// Independent accumulators expose a packed f64 multiply/add loop to LLVM
+// without unsafe code, target-specific intrinsics or changing the old engine.
+// Both slices have equal lengths. Newest sample is the last history element.
+#[inline]
+fn dot_reverse(history:&[f64],kernel:&[f64])->f64 {
+    debug_assert_eq!(history.len(),kernel.len());
+    let (h4,tail)=kernel.as_chunks::<4>();
+    let (oldest,bulk)=history.split_at(tail.len());
+    let (x4,empty)=bulk.as_chunks::<4>();
+    debug_assert!(empty.is_empty());
+    let mut acc=[0.0_f64;4];
+    for (x,h) in x4.iter().rev().zip(h4) {
+        acc[0]+=x[3]*h[0];
+        acc[1]+=x[2]*h[1];
+        acc[2]+=x[1]*h[2];
+        acc[3]+=x[0]*h[3];
+    }
+    let mut sum=(acc[0]+acc[1])+(acc[2]+acc[3]);
+    for (&x,&h) in oldest.iter().rev().zip(tail) {sum+=x*h;}
+    sum
+}
+
 pub struct Binaural<const TAPS: usize> {
     kernels: Box<[f64]>,
     history: Box<[f64]>,
     cursor: usize,
     channels: usize,
     remaining_signal: [usize; 8],
+    active_taps:[usize;16],
 }
 
 impl<const TAPS: usize> Binaural<TAPS> {
@@ -19,7 +42,7 @@ impl<const TAPS: usize> Binaural<TAPS> {
         coefficients: impl IntoIterator<Item = f64>,
         channels: usize,
     ) -> Option<Self> {
-        if TAPS == 0 || TAPS > 512 || !matches!(channels, 6 | 8) {
+        if TAPS == 0 || TAPS > 1024 || !matches!(channels, 6 | 8) {
             return None;
         }
         let count = 16 * TAPS;
@@ -34,6 +57,12 @@ impl<const TAPS: usize> Binaural<TAPS> {
         if stored.len() != count {
             return None;
         }
+        // Preserve the established <=512-tap execution order. On the
+        // extended engine, omit only exactly zero padded tails (including
+        // the one-tap LFE path), not quiet measured coefficients.
+        let active_taps=core::array::from_fn(|k| if TAPS<=512 {TAPS} else {
+            stored[k*TAPS..(k+1)*TAPS].iter().rposition(|v|*v!=0.0).map_or(0,|i|i+1)
+        });
         let mut history = Vec::new();
         history.try_reserve_exact(8 * TAPS).ok()?;
         history.resize(8 * TAPS, 0.0);
@@ -43,6 +72,7 @@ impl<const TAPS: usize> Binaural<TAPS> {
             cursor: 0,
             channels,
             remaining_signal: [0; 8],
+            active_taps,
         })
     }
 
@@ -109,31 +139,33 @@ impl<const TAPS: usize> Binaural<TAPS> {
     fn process_frame(&mut self, frame: &[f32], stereo: &mut [f32; 2]) {
         let mut sum = [0.0_f64; 2];
         for (ch, sample) in frame.iter().take(self.channels).enumerate() {
-            let value = if sample.is_finite() {
-                f64::from(*sample)
-            } else {
-                0.0
-            };
+            let value = if sample.is_finite() { f64::from(*sample) } else { 0.0 };
             self.history[ch * TAPS + self.cursor] = value;
             // Skip exactly silent histories only. The last nonzero input
             // remains audible for all TAPS samples, across callback boundaries.
             if value != 0.0 {
-                self.remaining_signal[ch] = TAPS;
+                self.remaining_signal[ch] = self.active_taps[ch*2].max(self.active_taps[ch*2+1]);
             } else {
                 self.remaining_signal[ch] = self.remaining_signal[ch].saturating_sub(1);
             }
-            if self.remaining_signal[ch] == 0 {
-                continue;
-            }
+            if self.remaining_signal[ch] == 0 { continue; }
             // Two contiguous spans of the cyclic history, newest first.
             // Retain the original per-ear accumulation order without a wrap
             // branch or coefficient indexing inside the convolution loop.
             let history = &self.history[ch * TAPS..(ch + 1) * TAPS];
             let (newest, oldest) = history.split_at(self.cursor + 1);
             for (ear, acc) in sum.iter_mut().enumerate() {
-                let kernel = &self.kernels[(ch * 2 + ear) * TAPS..(ch * 2 + ear + 1) * TAPS];
-                for (&x, &h) in newest.iter().rev().chain(oldest.iter().rev()).zip(kernel) {
-                    *acc += x * h;
+                let k=ch*2+ear;
+                let kernel=&self.kernels[k*TAPS..k*TAPS+self.active_taps[k]];
+                if TAPS>512 {
+                    let first=kernel.len().min(newest.len());
+                    let (h1,h2)=kernel.split_at(first);
+                    *acc+=dot_reverse(&newest[newest.len()-first..],h1);
+                    *acc+=dot_reverse(&oldest[oldest.len()-h2.len()..],h2);
+                } else {
+                    for (&x, &h) in newest.iter().rev().chain(oldest.iter().rev()).zip(kernel) {
+                        *acc += x * h;
+                    }
                 }
             }
         }
@@ -147,6 +179,28 @@ impl<const TAPS: usize> Binaural<TAPS> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn four_lane_reverse_dot_matches_scalar_for_all_remainders() {
+        for n in 0..1030 {
+            let x:Vec<f64>=(0..n).map(|i|(i as f64*0.137).sin()).collect();
+            let h:Vec<f64>=(0..n).map(|i|(i as f64*0.037).cos()*0.02).collect();
+            let expected:f64=x.iter().rev().zip(&h).map(|(a,b)|a*b).sum();
+            assert!((dot_reverse(&x,&h)-expected).abs()<1e-10);
+        }
+    }
+
+    #[test]
+    fn extended_fir_skips_only_exact_padding_and_retains_delayed_samples() {
+        let taps=(0..16*1024).map(|i|if i==600 {0.5} else if i==1024+601 {0.25} else {0.});
+        let mut b=Binaural::<1024>::from_coefficients(taps,8).unwrap();
+        let mut input=vec![[0.0;8];2100]; input[0][0]=1.;input[1100][0]=0.5;
+        let mut out=vec![[0.0;2];2100];
+        for (x,y) in input.chunks(97).zip(out.chunks_mut(97)){assert!(b.process(x,y));}
+        assert_eq!(out[600],[0.5,0.]);assert_eq!(out[601],[0.,0.25]);
+        assert_eq!(out[1700],[0.25,0.]);assert_eq!(out[1701],[0.,0.125]);
+        assert_eq!(out.iter().filter(|v|**v!=[0.;2]).count(),4);
+    }
 
     #[test]
     fn ring_matches_direct_convolution_across_wraps() {
@@ -192,18 +246,16 @@ mod tests {
         input[9][7] = 1.0;
         input[12][0] = 0.5;
         let mut output = [[0.0; 2]; 19];
-        for (i, o) in input.chunks(3).zip(output.chunks_mut(3)) {
-            assert!(dsp.process(i, o));
+        for (i,o) in input.chunks(3).zip(output.chunks_mut(3)) { assert!(dsp.process(i,o)); }
+        for (i,frame) in output.iter().enumerate() {
+            assert_eq!(frame[0], if i==7 {0.5} else {0.0});
+            assert_eq!(frame[1], if i==9 {0.25} else {0.0});
         }
-        for (i, frame) in output.iter().enumerate() {
-            assert_eq!(frame[0], if i == 7 { 0.5 } else { 0.0 });
-            assert_eq!(frame[1], if i == 9 { 0.25 } else { 0.0 });
-        }
-        let mut tail = [[0.0; 2]; 2];
-        assert!(dsp.process(&[[0.0; 8]; 2], &mut tail));
-        assert_eq!(tail, [[0.25, 0.0], [0.0, 0.0]]);
+        let mut tail = [[0.0;2];2];
+        assert!(dsp.process(&[[0.0;8];2],&mut tail));
+        assert_eq!(tail, [[0.25,0.0],[0.0,0.0]]);
         dsp.reset();
-        assert_eq!(dsp.remaining_signal, [0; 8]);
+        assert_eq!(dsp.remaining_signal,[0;8]);
     }
 
     #[test]
