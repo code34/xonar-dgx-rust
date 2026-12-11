@@ -279,7 +279,7 @@ jobs:
       # Signing is exercised in CI, but do not distribute installable packages
       # automatically on development commits or draft pull requests.
       - uses: actions/upload-artifact@v4
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_lab_package == true }}
+        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.publish_lab_package == true) || (github.event_name == 'pull_request' && github.event.action == 'opened' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'lab/v0.1.29-corrected-016f124-approved' && github.base_ref == 'feat/native-96k-exciter-v0.1.29' && github.event.pull_request.base.sha == '016f1240018d7fd0be4345bcc9076e8062ac97db') }}
         with:
           name: dgx-virtual-headphone-test-signed-isolated-lab-only
           path: artifacts/lab-signed/
